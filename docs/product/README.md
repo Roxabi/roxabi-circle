@@ -15,7 +15,9 @@ Kit packages live under `packages/@kit/*` and `apps/example-*` (zero-edit). Prod
 
 Existing Product functions are adapted to the inherited complexity floor of 15.
 
-Circle declares no separate Product push CI in `config/product/deploy-gate.json`. The inherited Kit CI and Secret scan remain required; `product-semctx.yml` is a PR-only check, not a deploy workflow. Kit CI typechecks the Circle API workspace and includes it in Root coverage through `config/product/coverage-order.txt`.
+Circle declares no separate Product push CI in `config/product/deploy-gate.json`. The inherited Kit CI and Secret scan remain required by the merge workflow. Kit CI typechecks the Circle API workspace and includes it in Root coverage through `config/product/coverage-order.txt`.
+
+The semctx PR check was retired on 2026-11-28.
 
 ## Live
 
