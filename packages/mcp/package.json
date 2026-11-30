@@ -27,8 +27,8 @@
     "zod": "^4.6.7"
   },
   "peerDependencies": {
-    "@cloudflare/workers-oauth-provider": "^1.2.4",
-    "fastmcp": "^4.24.5"
+    "@cloudflare/workers-oauth-provider": "^1.4.0",
+    "fastmcp": "^4.30.0"
   },
   "peerDependenciesMeta": {
     "@cloudflare/workers-oauth-provider": {
@@ -39,9 +39,9 @@
     }
   },
   "devDependencies": {
-    "@cloudflare/workers-oauth-provider": "^1.2.4",
-    "@cloudflare/workers-types": "^5.20261107.1",
-    "fastmcp": "^4.24.5",
-    "vitest": "^5.1.0"
+    "@cloudflare/workers-oauth-provider": "^1.4.0",
+    "@cloudflare/workers-types": "^5.20261127.1",
+    "fastmcp": "^4.30.0",
+    "vitest": "^5.1.2"
   }
 }
