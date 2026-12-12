@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, expectTypeOf, it, vi } from 'vitest'
+import type { SlackChannelAudienceOutcome, SlackChannelAudiencePolicyOutcome } from '../types'
 import { createHarness, type FakeSlack, install } from './harness'
 
 const CHANNEL = 'C123'
@@ -354,6 +355,21 @@ describe('checkChannelAudience with the private_workspace_bots policy', () => {
       expect(h.fake.of('chat.postMessage')).toHaveLength(0)
     },
   )
+
+  it('adds channel_not_private to the outcome type only for a call that names the policy', async () => {
+    const h = await setup()
+    h.fake.on('conversations.info', channel())
+    h.fake.on('conversations.members', members([MEMBER]))
+    h.fake.on('users.info', user(MEMBER))
+    const strict = h.slack.checkChannelAudience(h.input)
+    expectTypeOf(strict).resolves.toEqualTypeOf<SlackChannelAudienceOutcome>()
+    expect(await strict).toEqual(ok)
+
+    h.fake.on('conversations.info', channel())
+    const opted = h.slack.checkChannelAudience({ ...h.input, audiencePolicy: POLICY })
+    expectTypeOf(opted).resolves.toEqualTypeOf<SlackChannelAudiencePolicyOutcome>()
+    expect(await opted).toEqual(notPrivate)
+  })
 
   it.each([
     ['public channel, default contract', {}, undefined, ok],

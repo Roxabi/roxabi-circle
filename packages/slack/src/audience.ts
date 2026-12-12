@@ -4,8 +4,11 @@ import { type Conversation, readUsableChannel, SLACK_CURSOR } from './channels'
 import { CHANNEL_ID, SLACK_ID } from './config'
 import { installationAt, type SlackContext } from './store'
 import type {
+  Slack,
+  SlackChannelAudienceInput,
   SlackChannelAudienceOutcome,
   SlackChannelAudiencePolicy,
+  SlackChannelAudiencePolicyOutcome,
   SlackFailure,
   SlackInstallationRef,
 } from './types'
@@ -41,7 +44,7 @@ const external = { status: 'permanent', code: 'external_member' } as const
 const guest = { status: 'permanent', code: 'guest_member' } as const
 const notPrivate = { status: 'permanent', code: 'channel_not_private' } as const
 
-type Refusal = Exclude<SlackChannelAudienceOutcome, { status: 'ok' }>
+type Refusal = Exclude<SlackChannelAudiencePolicyOutcome, { status: 'ok' }>
 type Policy = SlackChannelAudiencePolicy | undefined
 
 function refuseRead(failure: SlackFailure): Refusal {
@@ -140,17 +143,10 @@ function classifyChannel(channel: Conversation, policy: Policy): Refusal | null 
   return policy && channel.is_private !== true ? notPrivate : null
 }
 
-export async function checkChannelAudience(
+async function checkChannelAudience(
   ctx: SlackContext,
-  {
-    slackChannelId,
-    orgId,
-    installationId,
-    generation,
-    audiencePolicy,
-  }: SlackInstallationRef &
-    Readonly<{ slackChannelId: string; audiencePolicy?: SlackChannelAudiencePolicy }>,
-): Promise<SlackChannelAudienceOutcome> {
+  { slackChannelId, orgId, installationId, generation, audiencePolicy }: SlackChannelAudienceInput,
+): Promise<SlackChannelAudiencePolicyOutcome> {
   if (typeof slackChannelId !== 'string' || !CHANNEL_ID.test(slackChannelId)) return unreadable
   // An unknown policy never opts in.
   if (audiencePolicy !== undefined && audiencePolicy !== 'private_workspace_bots') return unreadable
@@ -171,4 +167,16 @@ export async function checkChannelAudience(
   // The generation may have changed while the last provider answer was in flight.
   if ((await installationAt(ctx.db, ref))?.status !== 'active') return unreadable
   return { status: 'ok', value: { kind: 'internal_only' } }
+}
+
+/** Binds both contracts: only a call that names a policy can receive `channel_not_private`. */
+export function channelAudience(ctx: SlackContext): Slack['checkChannelAudience'] {
+  function check(
+    input: SlackInstallationRef & Readonly<{ slackChannelId: string; audiencePolicy?: undefined }>,
+  ): Promise<SlackChannelAudienceOutcome>
+  function check(input: SlackChannelAudienceInput): Promise<SlackChannelAudiencePolicyOutcome>
+  function check(input: SlackChannelAudienceInput) {
+    return checkChannelAudience(ctx, input)
+  }
+  return check
 }

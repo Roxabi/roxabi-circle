@@ -1,5 +1,5 @@
 import { createDb } from '@kit/db'
-import { checkChannelAudience } from './audience'
+import { channelAudience } from './audience'
 import { beginAuthorization, completeAuthorization } from './authorize'
 import { openBot } from './bot'
 import { checkChannel, listChannels } from './channels'
@@ -56,7 +56,7 @@ export function createSlack(options: SlackOptions): Slack {
     unlinkUser: (input) => unlinkUser(ctx, input),
     listChannels: (input) => listChannels(ctx, input),
     checkChannel: (input) => checkChannel(ctx, input),
-    checkChannelAudience: (input) => checkChannelAudience(ctx, input),
+    checkChannelAudience: channelAudience(ctx),
     postMessage: (input) => postMessage(ctx, input),
     readChannelHistory: (input) => readChannelHistory(ctx, input),
     mentionOnChannel: (input) => mentionOnChannel(ctx, input),

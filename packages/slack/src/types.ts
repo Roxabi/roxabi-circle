@@ -88,23 +88,24 @@ export type SlackChannelView = Readonly<{
  * Absent, only full workspace members and this installation's bot are admitted.
  */
 export type SlackChannelAudiencePolicy = 'private_workspace_bots'
+export type SlackChannelAudienceInput = SlackInstallationRef &
+  Readonly<{ slackChannelId: string; audiencePolicy?: SlackChannelAudiencePolicy }>
 /** An audience verdict without member identity or provider payload. */
 export type SlackChannelAudienceOutcome =
   | Readonly<{ status: 'ok'; value: Readonly<{ kind: 'internal_only' }> }>
   | Readonly<{
       status: 'permanent'
-      code:
-        | 'guest_member'
-        | 'external_member'
-        | 'channel_not_private'
-        | 'audience_too_large'
-        | 'audience_unreadable'
+      code: 'guest_member' | 'external_member' | 'audience_too_large' | 'audience_unreadable'
     }>
   | Readonly<{
       status: 'retryable'
       code: 'audience_unreadable'
       retryAfterSeconds?: number
     }>
+/** A call that names a policy may also be refused because the channel is not private. */
+export type SlackChannelAudiencePolicyOutcome =
+  | SlackChannelAudienceOutcome
+  | Readonly<{ status: 'permanent'; code: 'channel_not_private' }>
 export type SlackPlainText = Readonly<{
   type: 'plain_text'
   text: string
@@ -256,10 +257,11 @@ export type Slack = Readonly<{
   checkChannel(
     input: SlackInstallationRef & Readonly<{ slackChannelId: string }>,
   ): Promise<SlackOutcome<SlackChannelView>>
+  /** Without a policy, the strict outcome type is unchanged. */
   checkChannelAudience(
-    input: SlackInstallationRef &
-      Readonly<{ slackChannelId: string; audiencePolicy?: SlackChannelAudiencePolicy }>,
+    input: SlackInstallationRef & Readonly<{ slackChannelId: string; audiencePolicy?: undefined }>,
   ): Promise<SlackChannelAudienceOutcome>
+  checkChannelAudience(input: SlackChannelAudienceInput): Promise<SlackChannelAudiencePolicyOutcome>
   readChannelHistory(
     input: SlackInstallationRef &
       Readonly<{
