@@ -26,7 +26,7 @@ import { resolveTreeIdentity } from './resolve-tree-identity.ts'
 import { weightsFromBlobs } from './root-gate-coverage-measure.ts'
 import { DEFAULT_WEIGHT, weightedParts } from './root-gate-coverage-weights.ts'
 import { joinShards } from './root-gate-join'
-import { stageParts } from './root-gate-parts'
+import { partMarginWarning, stageParts } from './root-gate-parts'
 import { gateEnv, gateFlags, recipeTasks, rootGateLaunch } from './root-gate-recipe'
 import {
   joinTooling,
@@ -2383,6 +2383,54 @@ function weightedPartitionPlanning() {
   assert.equal(weights[native[0]] + weights[native[1]], 20, 'native shard has both heavy files')
 }
 
+function partTimeoutMargin() {
+  const start = 1_800_000_000
+  const warn = (elapsedMs: number, startedAt: string | undefined = `${start}`, timeout = '5') =>
+    partMarginWarning(
+      { COVERAGE_PART_STARTED_AT: startedAt, COVERAGE_PART_TIMEOUT_MINUTES: timeout },
+      start * 1000 + elapsedMs,
+      'apps/example-api',
+      2,
+      3,
+    )
+  // A five-minute part crosses 75 % of its timeout after 225 whole seconds.
+  assert.equal(warn(224_000), undefined)
+  assert.equal(warn(225_000), undefined)
+  assert.equal(warn(225_999), undefined)
+  assert.equal(
+    warn(226_000),
+    '::warning title=Coverage part timeout margin::apps/example-api coverage part 2/3 ran 226 s since job start, over the 225 s threshold (75 %25 of its 5-minute timeout). Raise the declared count in config/product/coverage-partitions.txt (up to 6) or recalibrate config/product/coverage-file-weights.json.',
+  )
+  // The threshold follows the timeout the job runs under.
+  assert.equal(warn(270_000, undefined, '6'), undefined)
+  assert.match(
+    warn(271_000, `${start}`, '6') ?? '',
+    / ran 271 s since job start, over the 270 s threshold \(75 %25 of its 6-minute timeout\)\./,
+  )
+  // No start time, or one that cannot be this live job's, warns of nothing.
+  for (const startedAt of [
+    '',
+    ' ',
+    'abc',
+    `${start}.5`,
+    `-${start}`,
+    `0${start}`,
+    `${start}\n`,
+    `${start + 300}`,
+    `${start - 75}`,
+  ]) {
+    assert.equal(warn(226_000, startedAt), undefined, JSON.stringify(startedAt))
+  }
+  assert.equal(
+    partMarginWarning({}, start * 1000 + 226_000, 'apps/example-api', 2, 3),
+    undefined,
+    'missing start time',
+  )
+  for (const timeout of ['', '0', '5.5', 'five', '-5']) {
+    assert.equal(warn(226_000, `${start}`, timeout), undefined, JSON.stringify(timeout))
+  }
+}
+
 function partitionVitest() {
   withFixture(`bun ${gateFlags.join(' ')} run scripts/kit/test-coverage.ts`, (fixture, env) => {
     const kit = command(
@@ -2713,8 +2761,36 @@ function partitionVitest() {
       0,
     )
     const part = (i: number) => join(raw, `coverage-raw-12345-1-apps__example-api-${i}-of-2`)
-    for (const i of [1, 2]) {
-      requireSuccess(invoke('--ci-coverage-part', 'apps/example-api', `${i}/2`, '--raw', part(i)))
+    // A part 230 s into its five-minute job warns once; the margin never changes its outcome.
+    const timedPart = (i: number, elapsed: number) =>
+      command(
+        fixture,
+        {
+          ...env,
+          COVERAGE_PART_STARTED_AT: `${Math.floor(Date.now() / 1000) - elapsed}`,
+          COVERAGE_PART_TIMEOUT_MINUTES: '5',
+        },
+        process.execPath,
+        [
+          'run',
+          'validate:full',
+          '--',
+          '--ci-coverage-part',
+          'apps/example-api',
+          `${i}/2`,
+          '--raw',
+          part(i),
+        ],
+      )
+    const warnings = (output: string) =>
+      output.split('\n').filter((line) => line.startsWith('::warning ')).length
+    for (const [i, elapsed, warned] of [
+      [1, 230, 1],
+      [2, 0, 0],
+    ] as const) {
+      const result = timedPart(i, elapsed)
+      requireSuccess(result)
+      assert.equal(warnings(result.stdout), warned, result.stdout)
       if (i === 1) {
         const summary = JSON.parse(
           readFileSync(join(fixture, 'coverage/example-api/coverage-summary.json'), 'utf8'),
@@ -2722,11 +2798,9 @@ function partitionVitest() {
         assert.ok(summary.total.lines.pct < 90, 'a real partial report is below the full floor')
       }
     }
-    assert.notEqual(
-      invoke('--ci-coverage-part', 'apps/example-api', '1/2', '--raw', part(1)).status,
-      0,
-      'existing raw staging cannot be reused',
-    )
+    const reused = timedPart(1, 230)
+    assert.notEqual(reused.status, 0, 'existing raw staging cannot be reused')
+    assert.equal(warnings(reused.stdout), 1, reused.stdout)
     const receipt = join(fixture, 'root-coverage-apps__example-api.json')
     const merge = () =>
       invoke('--ci-coverage-merge', 'apps/example-api', '--raw', raw, '--receipt', receipt)
@@ -3041,6 +3115,7 @@ joinAdmission()
 emptyPartitionJoin()
 declaredPartitions()
 weightedPartitionPlanning()
+partTimeoutMargin()
 partitionVitest()
 console.log('PASS full execution, plan, fail-fast and join admission guards')
 console.log('PASS coverage listing modes refused in full and Coverage group')

@@ -3,7 +3,7 @@ title: 'ADR-0023 — CI coverage partitions for heavy Apps'
 status: proposed
 normative: false
 date: 2026-11-14
-amended: 2026-12-11
+amended: 2026-12-12
 axial: false
 related:
   - docs/kit/architecture/adr/0001-primary-axis-packages-compose-apps.md
@@ -18,6 +18,7 @@ supersedes_notes: >
   2026-12-08: Balanced part membership by versioned file durations, with native fallback and unchanged merge proof.
   2026-12-11: Packed unpartitioned Product Apps with Kit workspaces and made partition selection optional, with isolated hosted self-proof.
   2026-12-11: Allow five or six parts for a Product App and spell out the Product PR job budget (go-silex/unkillable-kit#633).
+  2026-12-12: A part warns when it ends less than 25 % under its job timeout; the warning changes no outcome (go-silex/unkillable-kit#684).
 summary: 'CI coverage partitions for heavy Apps; full floors apply at merge'
 ---
 
@@ -86,6 +87,7 @@ check still applies. The merge independently proves the native file inventory.
 A successful part writes one blob and the exclusive-create manifest `part-<index>-<count>.json`.
 The manifest holds `version`, `kind`, `workspace`, `index`, `count`, the CI identity, `vitestVersion`, `blobSha256`, `exitCode` and `complete`.
 A failed part writes no manifest and uploads nothing.
+A part that ends past 75 % of its job timeout also emits one warning annotation asking for a higher count or recalibrated weights; it changes no exit status, RAW evidence or merge.
 
 This RAW evidence never authorizes and never enters the receipts directory.
 It is uploaded as `coverage-raw-<run>-<attempt>-<workspace__>-<index>-of-<count>`, which the join's `root-coverage-<run>-<attempt>-*` receipt pattern cannot match, and is retained for one day.
