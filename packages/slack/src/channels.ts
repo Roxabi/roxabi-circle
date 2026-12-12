@@ -117,7 +117,7 @@ const conversation = z.object({
   is_org_shared: z.boolean().optional(),
   is_pending_ext_shared: z.boolean().optional(),
 })
-type Conversation = z.infer<typeof conversation>
+export type Conversation = z.infer<typeof conversation>
 
 /** IM/MPIM entries are dropped before parsing: they carry D IDs and no channel name. */
 const direct = z.union([

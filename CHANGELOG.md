@@ -9,6 +9,16 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 - Pre-push self-tests now accept a symlinked temporary directory on macOS. Cases that
   create non-UTF-8 filenames run on Linux, where those names can be created.
 
+### Slack
+
+- `@kit/slack` `checkChannelAudience` accepts `audiencePolicy: 'private_workspace_bots'` for
+  one call. In a private, unshared channel it also admits active bots of the installation's
+  workspace; a public channel is refused as `channel_not_private`. Workspace membership does
+  not show who runs a bot or where it processes data. Calls without the option are unchanged
+  (go-silex/unkillable-kit#682).
+- **Product action:** None unless opting in. Code that handles every audience refusal code by
+  name must also handle `channel_not_private`.
+
 ## unkillable-kit/v0.34.1 — 2026-12-12
 
 ### Telemetry

@@ -1,9 +1,14 @@
 import * as z from 'zod'
 import { type BotAccess, botCall, openBot, settle } from './bot'
-import { readUsableChannel, SLACK_CURSOR } from './channels'
+import { type Conversation, readUsableChannel, SLACK_CURSOR } from './channels'
 import { CHANNEL_ID, SLACK_ID } from './config'
 import { installationAt, type SlackContext } from './store'
-import type { SlackChannelAudienceOutcome, SlackFailure, SlackInstallationRef } from './types'
+import type {
+  SlackChannelAudienceOutcome,
+  SlackChannelAudiencePolicy,
+  SlackFailure,
+  SlackInstallationRef,
+} from './types'
 
 const MAX_PAGES = 3
 const MAX_MEMBERS = 25
@@ -34,8 +39,10 @@ const unreadable = { status: 'permanent', code: 'audience_unreadable' } as const
 const tooLarge = { status: 'permanent', code: 'audience_too_large' } as const
 const external = { status: 'permanent', code: 'external_member' } as const
 const guest = { status: 'permanent', code: 'guest_member' } as const
+const notPrivate = { status: 'permanent', code: 'channel_not_private' } as const
 
 type Refusal = Exclude<SlackChannelAudienceOutcome, { status: 'ok' }>
+type Policy = SlackChannelAudiencePolicy | undefined
 
 function refuseRead(failure: SlackFailure): Refusal {
   if (failure.status === 'permanent') return unreadable
@@ -90,17 +97,20 @@ async function checkMember(
   ctx: SlackContext,
   access: BotAccess,
   id: string,
+  policy: Policy,
 ): Promise<Refusal | null> {
   const response = settle(await botCall(ctx, access, 'users.info', { form: { user: id } }))
   if (response.status !== 'ok') return refuseRead(response)
   const parsed = memberInfo.safeParse(response.value)
   if (!parsed.success || parsed.data.user.id !== id) return incomplete
-  return classifyMember(parsed.data.user, access.row)
+  return classifyMember(parsed.data.user, access.row, policy)
 }
 
+/** Every disqualifying signal is checked before a bot can be admitted. */
 function classifyMember(
   user: z.infer<typeof memberInfo>['user'],
   { teamId, botUserId }: BotAccess['row'],
+  policy: Policy,
 ): Refusal | null {
   if (user.is_stranger || user.is_external || (user.team_id && user.team_id !== teamId))
     return external
@@ -108,28 +118,14 @@ function classifyMember(
   if (user.team_id !== teamId) return incomplete
   if (user.deleted) return unreadable
   if (user.id === botUserId) return user.is_bot === true ? null : incomplete
-  if (user.is_bot === true) return unreadable
+  if (user.is_bot === true) return policy === 'private_workspace_bots' ? null : unreadable
   return user.is_bot === false && user.is_restricted === false && user.is_ultra_restricted === false
     ? null
     : incomplete
 }
 
-export async function checkChannelAudience(
-  ctx: SlackContext,
-  {
-    slackChannelId,
-    orgId,
-    installationId,
-    generation,
-  }: SlackInstallationRef & Readonly<{ slackChannelId: string }>,
-): Promise<SlackChannelAudienceOutcome> {
-  if (typeof slackChannelId !== 'string' || !CHANNEL_ID.test(slackChannelId)) return unreadable
-  const ref = { orgId, installationId, generation }
-  const access = await openBot(ctx, ref)
-  if (access.status !== 'ok') return refuseRead(access)
-  const checked = await readUsableChannel(ctx, access.value, slackChannelId)
-  if (checked.status !== 'ok') return refuseRead(checked)
-  const channel = checked.value
+/** Refuses a shared or untyped channel, and a public one under the policy, before any listing. */
+function classifyChannel(channel: Conversation, policy: Policy): Refusal | null {
   if (
     channel.is_shared ||
     channel.is_ext_shared ||
@@ -141,11 +137,35 @@ export async function checkChannelAudience(
   }
   const isChannel = channel.is_channel || (channel.is_group && channel.is_mpim === false)
   if (channel.is_shared !== false || !isChannel) return incomplete
+  return policy && channel.is_private !== true ? notPrivate : null
+}
+
+export async function checkChannelAudience(
+  ctx: SlackContext,
+  {
+    slackChannelId,
+    orgId,
+    installationId,
+    generation,
+    audiencePolicy,
+  }: SlackInstallationRef &
+    Readonly<{ slackChannelId: string; audiencePolicy?: SlackChannelAudiencePolicy }>,
+): Promise<SlackChannelAudienceOutcome> {
+  if (typeof slackChannelId !== 'string' || !CHANNEL_ID.test(slackChannelId)) return unreadable
+  // An unknown policy never opts in.
+  if (audiencePolicy !== undefined && audiencePolicy !== 'private_workspace_bots') return unreadable
+  const ref = { orgId, installationId, generation }
+  const access = await openBot(ctx, ref)
+  if (access.status !== 'ok') return refuseRead(access)
+  const checked = await readUsableChannel(ctx, access.value, slackChannelId)
+  if (checked.status !== 'ok') return refuseRead(checked)
+  const refused = classifyChannel(checked.value, audiencePolicy)
+  if (refused) return refused
 
   const members = await listMembers(ctx, access.value, slackChannelId)
   if (members.status !== 'ok') return members
   for (const id of members.value) {
-    const refusal = await checkMember(ctx, access.value, id)
+    const refusal = await checkMember(ctx, access.value, id, audiencePolicy)
     if (refusal) return refusal
   }
   // The generation may have changed while the last provider answer was in flight.

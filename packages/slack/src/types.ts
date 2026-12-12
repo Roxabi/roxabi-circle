@@ -83,12 +83,22 @@ export type SlackChannelView = Readonly<{
   isPrivate: boolean
   isShared: boolean
 }>
+/**
+ * Per-call opt-in: a private channel may also hold active bots of the installation's workspace.
+ * Absent, only full workspace members and this installation's bot are admitted.
+ */
+export type SlackChannelAudiencePolicy = 'private_workspace_bots'
 /** An audience verdict without member identity or provider payload. */
 export type SlackChannelAudienceOutcome =
   | Readonly<{ status: 'ok'; value: Readonly<{ kind: 'internal_only' }> }>
   | Readonly<{
       status: 'permanent'
-      code: 'guest_member' | 'external_member' | 'audience_too_large' | 'audience_unreadable'
+      code:
+        | 'guest_member'
+        | 'external_member'
+        | 'channel_not_private'
+        | 'audience_too_large'
+        | 'audience_unreadable'
     }>
   | Readonly<{
       status: 'retryable'
@@ -247,7 +257,8 @@ export type Slack = Readonly<{
     input: SlackInstallationRef & Readonly<{ slackChannelId: string }>,
   ): Promise<SlackOutcome<SlackChannelView>>
   checkChannelAudience(
-    input: SlackInstallationRef & Readonly<{ slackChannelId: string }>,
+    input: SlackInstallationRef &
+      Readonly<{ slackChannelId: string; audiencePolicy?: SlackChannelAudiencePolicy }>,
   ): Promise<SlackChannelAudienceOutcome>
   readChannelHistory(
     input: SlackInstallationRef &

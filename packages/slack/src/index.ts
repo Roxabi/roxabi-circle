@@ -7,6 +7,7 @@ export type {
   SlackBlock,
   SlackCallback,
   SlackChannelAudienceOutcome,
+  SlackChannelAudiencePolicy,
   SlackChannelView,
   SlackErrorCode,
   SlackFailure,

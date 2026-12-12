@@ -3,7 +3,7 @@ title: 'ADR-0021 — Installations Slack et Channel de notifications'
 status: accepted
 normative: true
 date: 2026-10-22
-amended: 2026-12-10
+amended: 2026-12-12
 axial: false
 related:
   - AGENTS.md
@@ -23,6 +23,7 @@ related:
   - 'Roxabi/roxabi-boilerplate-cf#462'
 summary: 'Slack installations, User links and notification Channel'
 supersedes_notes: >
+  2026-12-12: Audience privée ouverte aux bots du workspace, par appel. Amendement accepté.
   2026-12-10: Contrôle atomique de l’autorité à l’installation Slack. Amendement accepté.
   2026-12-10: Vérification bornée de l’audience d’un canal Slack. Amendement accepté.
   2026-12-09: Lecture bornée de l'historique Slack, scopes history opt-in. Amendement accepté.
@@ -127,18 +128,22 @@ Pas de lecture cross-org : l'installation est rechargée par Organization, ident
 
 Pour un envoi réservé aux membres internes, l’App appelle `checkChannelAudience` dans la tentative,
 sur les mêmes Organization, génération de Slack installation et canal. Seul `internal_only` permet
-de continuer. `postMessage` ne lance pas cette vérification. Pas de nouveau scope, d’opt-in ni de
+de continuer. `postMessage` ne lance pas cette vérification. Pas de nouveau scope, d’option ni de
 réinstallation : `channels:read`, `groups:read` et `users:read` suffisent.
 
-Un canal partagé ou en cours de partage donne `external_member`. Trois pages de
-`conversations.members` tolèrent les pages courtes sans parcours illimité. Au plus 25 appels
-`users.info`, un par membre, bornent le coût sans cache ni rafale. Un curseur restant à la borne
-ou une liste de plus de 25 membres donne `audience_too_large`.
+Un canal partagé ou en cours de partage donne `external_member`. Au plus trois pages de
+`conversations.members` et 25 appels `users.info`, sans cache ; un curseur restant à la borne ou
+plus de 25 membres donne `audience_too_large`. Un invité donne `guest_member`, un membre d’un autre
+workspace `external_member`, une lecture incomplète ou en échec `audience_unreadable` : 429
+retryable, `missing_scope` et `not_in_channel` permanents. Aucune identité de membre ne sort.
 
-Un invité donne `guest_member`, un membre d’un autre workspace `external_member`. Seuls les
-membres à part entière du workspace et le bot de l’installation sont admis. Une lecture incomplète
-ou en échec donne `audience_unreadable`. `missing_scope` et `not_in_channel` restent permanents ;
-un 429 reste retryable pour l’App. Aucune identité de membre ne sort de la vérification.
+Par défaut, seuls les membres à part entière du workspace et le bot de l’installation sont admis.
+Amendement du 2026-12-12 : par appel, `audiencePolicy: 'private_workspace_bots'` laisse les
+managers d’un canal privé choisir ses apps, sans liste d’identités ; une valeur inconnue est
+refusée sans appel. Le canal doit être privé ; un canal public donne `channel_not_private`, même
+sans autre bot. Un autre compte n’entre que si Slack le marque bot du workspace de l’installation ;
+supprimé, invité ou externe, il reste refusé. Contrôles, humains admis et succès ne changent pas.
+Ce rattachement ne dit ni qui exploite le bot, ni où il traite les données.
 
 Le verdict porte sur les membres listés, pas sur tous les lecteurs possibles d’un canal public.
 Lecture et envoi ne sont pas atomiques ; l’App ne conserve pas le verdict entre tentatives.
@@ -163,9 +168,9 @@ Aucun champ Slack n’est imposé au cœur ; tous les imports de `@kit/notificat
 
 Preflight and result details: [non-normative design note](../design-notes/0021-slack.md#préflight-et-résultats).
 
-| Préflight / résultat   | Traitement                                                                                                                                                                                                                                 |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| DM sans identité Slack | L’App passe le User relu et la génération courante au Channel. `postMessage` résout l’identité avant le DM. Si elle est introuvable, l’App traduit `permanent/identity_unavailable` en `skipped`. Une panne transitoire reste `retryable`. |
+DM sans identité Slack : l’App passe le User relu et la génération courante au Channel.
+`postMessage` résout l’identité avant le DM. Si elle est introuvable, l’App traduit
+`permanent/identity_unavailable` en `skipped`. Une panne transitoire reste `retryable`.
 
 Le Workflow reçoit la référence stable `{orgId,kind:'user'|'organization',id}` de la Delivery, pas ce grand input ni un token. **Dans le callback de chaque tentative du step d’envoi, y compris retry natif**, l’App relit le User/email/emailVerified et les accès/règles courants, puis appelle le Channel ; Slack résout/revalide l’identité dans ce même chemin juste avant DM. Un résultat d’adresse, permission ou email obtenu dans un ancien step/checkpoint ne peut pas être réutilisé pour envoyer. En revanche, une reprise de persistance après un step d’envoi réussi ne doit pas reconstruire/réémettre cet effet réussi.
 
