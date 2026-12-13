@@ -2,7 +2,7 @@
  * Pending requests and proof completion over the `login_addresses` set (ADR-0031 D3 rule 3, D4).
  * Internal Kit writers: no App reaches them before the opt-in ships.
  */
-import { and, eq, gt, sql } from 'drizzle-orm'
+import { and, asc, eq, gt, sql } from 'drizzle-orm'
 import { baUser } from '../better-auth-schema'
 import type { KitRepoDb } from '../repos/db-type'
 import { hashVerificationIdentifier } from '../verification-identifier'
@@ -42,33 +42,44 @@ export async function recordLoginAddressRequest(
     })
 }
 
-/** Withdraws exactly this request after a failed send; a newer request of the same User stays. */
-export async function withdrawLoginAddressRequest(
-  db: KitRepoDb,
-  userId: string,
-  proof: string,
-): Promise<void> {
-  await db
-    .delete(loginAddressRequest)
-    .where(and(eq(loginAddressRequest.userId, userId), eq(loginAddressRequest.proof, proof)))
-}
-
-/** The holder's unexpired request, or `null`. It holds nothing. */
-export async function readPendingLoginAddress(
-  db: KitRepoDb,
-  userId: string,
-  now: number,
-): Promise<PendingLoginAddress | null> {
-  const [row] = await db
-    .select({
-      address: loginAddressRequest.address,
-      kind: loginAddressRequest.kind,
-      expiresAt: loginAddressRequest.expiresAt,
-    })
-    .from(loginAddressRequest)
-    .where(and(eq(loginAddressRequest.userId, userId), gt(loginAddressRequest.expiresAt, now)))
-    .limit(1)
-  return row ?? null
+/**
+ * The holder's addresses and the request that can still complete, read in one batch so a proof
+ * committing meanwhile shows either as pending or as verified (D6 `list`). `null`: no primary row.
+ */
+export async function readLoginAddressState(db: KitRepoDb, userId: string, now: number) {
+  const [held, requests] = await db.batch([
+    db
+      .select({
+        address: loginAddress.address,
+        kind: loginAddress.kind,
+        primaryVerified: baUser.emailVerified,
+      })
+      .from(loginAddress)
+      .innerJoin(baUser, eq(baUser.id, loginAddress.userId))
+      .where(eq(loginAddress.userId, userId))
+      .orderBy(asc(loginAddress.createdAt), asc(loginAddress.address)),
+    db
+      .select({
+        address: loginAddressRequest.address,
+        kind: loginAddressRequest.kind,
+        expiresAt: loginAddressRequest.expiresAt,
+      })
+      .from(loginAddressRequest)
+      .where(and(eq(loginAddressRequest.userId, userId), gt(loginAddressRequest.expiresAt, now)))
+      .limit(1),
+  ])
+  const primary = held.find((row) => row.kind === 'primary')
+  if (!primary) return null
+  const [request] = requests
+  // A primary request completes only while its address is the unverified primary (D4 item 7).
+  const live =
+    request?.kind === 'secondary' ||
+    (request?.address === primary.address && !primary.primaryVerified)
+  return {
+    primary: { address: primary.address, verified: primary.primaryVerified },
+    secondaries: held.filter((row) => row.kind === 'secondary').map(({ address }) => ({ address })),
+    pending: live && request ? request : null,
+  }
 }
 
 /** Whether the session acts for someone else: Impersonation or Organization representation. */
@@ -82,57 +93,75 @@ export async function isDelegatedSession(db: KitRepoDb, sessionId: string): Prom
 }
 
 /**
- * Completes the request whose proof digest is `proof`, for `userId` only, in one batch (D4 items 4
- * and 7). A secondary is recorded only while nobody holds the address and the primary is verified;
- * a primary proof sets `emailVerified` only while the request's address is still the User's
- * primary. The request is consumed only with that write. Otherwise nothing is written, so a stale,
- * foreign or losing proof never withdraws the current request.
+ * Completes the request whose proof digest is `proof`, for `userId` only (D4 items 4 and 7). One
+ * batch runs the ownership write, then consumes the request only when that write changed a row:
+ * `changes()` counts the previous statement of the batch. A secondary is recorded only while
+ * nobody holds the address and the primary is verified; a primary proof verifies only the User's
+ * current, unverified primary. Otherwise nothing is written, so a stale, foreign or losing proof
+ * never withdraws the current request.
  */
 export async function completeLoginAddressProof(
   db: KitRepoDb,
   { userId, proof, now }: { userId: string; proof: string; now: number },
 ): Promise<LoginAddressProofOutcome> {
-  const request = sql`login_address_request as r
+  const live = sql`login_address_request as r
     where r.proof = ${proof} and r.user_id = ${userId} and r.expires_at > ${now}`
-  const secondary = db
-    .insert(loginAddress)
-    .select(sql`
-      select r.address, r.user_id, 'secondary', ${now} from ${request} and r.kind = 'secondary'
-        and not exists (select 1 from login_address as held where held.address = r.address)
-        and exists (select 1 from "user" as u where u.id = r.user_id and u.email_verified = 1)`)
-    .returning({ address: loginAddress.address })
-  const primary = db
-    .update(baUser)
-    .set({ emailVerified: true, updatedAt: new Date(now) })
+  const consume = db
+    .delete(loginAddressRequest)
     .where(
       and(
-        eq(baUser.id, userId),
-        sql`exists (
-          select 1 from ${request} and r.kind = 'primary' and exists (
-            select 1 from login_address as held
-            where held.address = r.address and held.user_id = r.user_id and held.kind = 'primary'))`,
+        eq(loginAddressRequest.proof, proof),
+        eq(loginAddressRequest.userId, userId),
+        sql`changes() = 1`,
       ),
     )
-    .returning({ email: baUser.email })
-  // After either write, the User holds the requested address in the requested kind, verified.
-  const consume = db.delete(loginAddressRequest).where(
-    and(
-      eq(loginAddressRequest.proof, proof),
-      eq(loginAddressRequest.userId, userId),
-      gt(loginAddressRequest.expiresAt, now),
-      sql`exists (
-        select 1 from login_address as held join "user" as u on u.id = held.user_id
-        where held.address = ${loginAddressRequest.address}
-          and held.user_id = ${loginAddressRequest.userId}
-          and held.kind = ${loginAddressRequest.kind}
-          and (held.kind = 'secondary' or u.email_verified = 1))`,
-    ),
-  )
-  const [added, verified] = await db.batch([secondary, primary, consume])
-  const [secondaryRow] = added
-  if (secondaryRow) return { ok: true, address: secondaryRow.address, kind: 'secondary' }
-  const primaryAddress = verified[0] && loginAddressKey(verified[0].email)
-  if (primaryAddress) return { ok: true, address: primaryAddress, kind: 'primary' }
+  const [request] = await db
+    .select({ kind: loginAddressRequest.kind })
+    .from(loginAddressRequest)
+    .where(
+      and(
+        eq(loginAddressRequest.proof, proof),
+        eq(loginAddressRequest.userId, userId),
+        gt(loginAddressRequest.expiresAt, now),
+      ),
+    )
+    .limit(1)
+  // The kind picks the write; both writes recheck the request, so a replacement in between
+  // leaves nothing written.
+  if (request?.kind === 'primary') {
+    const [verified] = await db.batch([
+      db
+        .update(baUser)
+        .set({ emailVerified: true, updatedAt: new Date(now) })
+        .where(
+          and(
+            eq(baUser.id, userId),
+            eq(baUser.emailVerified, false),
+            sql`exists (
+              select 1 from ${live} and r.kind = 'primary' and exists (
+                select 1 from login_address as held
+                where held.address = r.address and held.user_id = r.user_id
+                  and held.kind = 'primary'))`,
+          ),
+        )
+        .returning({ email: baUser.email }),
+      consume,
+    ])
+    const address = verified[0] && loginAddressKey(verified[0].email)
+    return address ? { ok: true, address, kind: 'primary' } : { ok: false, reason: 'invalid' }
+  }
+  const [added] = await db.batch([
+    db
+      .insert(loginAddress)
+      .select(sql`
+        select r.address, r.user_id, 'secondary', ${now} from ${live} and r.kind = 'secondary'
+          and not exists (select 1 from login_address as held where held.address = r.address)
+          and exists (select 1 from "user" as u where u.id = r.user_id and u.email_verified = 1)`)
+      .returning({ address: loginAddress.address }),
+    consume,
+  ])
+  const [row] = added
+  if (row) return { ok: true, address: row.address, kind: 'secondary' }
   return { ok: false, reason: await refusal(db, userId, proof, now) }
 }
 

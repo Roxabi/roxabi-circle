@@ -17,8 +17,7 @@ import { LOGIN_ADDRESS_PROOF_LIMIT } from './plugin'
 
 afterEach(() => vi.restoreAllMocks())
 
-// The Kit mount answers every 5xx with its internal error body: the status tells a failed send.
-const failed = { status: 502, body: { error: { code: 'INTERNAL_ERROR' } } }
+const failed = { status: 424, body: { code: 'ADDRESS_PROOF_SEND_FAILED' } }
 
 describe('a proof send that fails or is refused', () => {
   it.each([
@@ -56,6 +55,12 @@ describe('a proof send that fails or is refused', () => {
 
     broken = false
     expect((await mount.requestAddress(ada.cookie, 'ada.work@example.test')).status).toBe(200)
+    // A later failed send neither records its request nor replaces the earlier one.
+    broken = true
+    expect(await mount.requestAddress(ada.cookie, 'ada.other@example.test')).toMatchObject(failed)
+    expect((await mount.list(ada.cookie)).body).toMatchObject({
+      pending: { address: 'ada.work@example.test' },
+    })
     expect(await mount.prove(ada.cookie, proofToken(delivered[0]))).toMatchObject({ status: 200 })
   })
 

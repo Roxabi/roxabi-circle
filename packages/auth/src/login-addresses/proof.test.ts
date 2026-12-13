@@ -28,7 +28,7 @@ describe('login address proof on the Kit mount', () => {
     const ada = await mount.holder('ada@example.test')
     const before = identitySnapshot(sqlite)
 
-    const requested = await mount.requestAddress(ada.cookie, 'Ada.Work@Example.TEST')
+    const requested = await mount.requestAddress(ada.cookie, '  Ada.Work@Example.TEST ')
     expect(requested).toMatchObject({
       status: 200,
       body: { pending: { address: 'ada.work@example.test', kind: 'secondary' } },
@@ -112,9 +112,14 @@ describe('login address proof on the Kit mount', () => {
       `${'a'.repeat(250)}@example.test`,
       'ada',
       'a@b@example.test',
-      ' ada.work@example.test',
       'ada work@example.test',
       'adä@example.test',
+      'ada..work@example.test',
+      '.ada@example.test',
+      'ada@example..test',
+      'ada@.example.test',
+      'ada@example',
+      'ada@-example.test',
     ]) {
       const reply = await mount.requestAddress(ada.cookie, email)
       expect(reply, email).toMatchObject({ status: 400, body: { code: 'ADDRESS_INVALID' } })
@@ -131,6 +136,29 @@ describe('login address proof on the Kit mount', () => {
     expect(offsite.status).toBe(403)
     expect(mount.sent).toEqual([])
     expect((await mount.list(ada.cookie)).body).toMatchObject({ pending: null })
+  })
+
+  it('a primary verified by another flow first leaves the primary proof without effect', async () => {
+    const sqlite = storeWithLoginAddresses()
+    const mount = loginAddressMount(sqlite)
+    const ada = await mount.holder('ada@example.test', false)
+    await mount.requestAddress(ada.cookie, 'ada@example.test')
+    // As a magic-link sign-in would: the primary is verified before the proof is used.
+    sqlite.prepare('UPDATE "user" SET email_verified = 1, updated_at = 7 WHERE id = ?').run(ada.id)
+    expect((await mount.list(ada.cookie)).body).toMatchObject({
+      primary: { verified: true },
+      pending: null,
+    })
+    expect(await mount.prove(ada.cookie, proofToken(mount.sent[0]))).toMatchObject({
+      status: 400,
+      body: invalid,
+    })
+    expect(sqlite.prepare('SELECT updated_at FROM "user" WHERE id = ?').get(ada.id)).toEqual({
+      updated_at: 7,
+    })
+    expect(sqlite.prepare('SELECT count(*) AS n FROM login_address_request').get()).toEqual({
+      n: 1,
+    })
   })
 
   it('an expired, superseded or foreign proof writes nothing and keeps the current request', async () => {

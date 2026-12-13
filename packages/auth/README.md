@@ -726,17 +726,21 @@ Routes are relative to the Better Auth `/api/auth` mount:
 | Request   | `POST /login-addresses/request` | Fresh holder      | `{ email, callbackURL }` | `{ pending: { address, kind, expiresAt } }`                                                                     |
 | Prove     | `POST /login-addresses/prove`   | Requesting holder | `{ token }`              | `{ address, kind, verified: true }`                                                                             |
 
-`kind` is `primary` or `secondary`. List hides expired pending requests. Only a holder's own
-browser session is accepted: an `Authorization` header is refused, as are Impersonation and
-Organization representation. The existing session guard also refuses disabled Users and stale
-credential generations. API keys, hosted MCP tokens and delegation cannot manage addresses.
+`kind` is `primary` or `secondary`. List reads addresses and the pending request together and
+shows only a request that can still complete: unexpired, and for a primary, while that address
+is still the unverified primary. Only a holder's own browser session is accepted: an
+`Authorization` header is refused, as are Impersonation and Organization representation. The
+existing session guard also refuses disabled Users and stale credential generations. API keys,
+hosted MCP tokens and delegation cannot manage addresses.
 
-Request accepts a valid printable ASCII mailbox with one `@` and no whitespace or delimiters,
-and stores and sends it lower-cased. While the primary is unverified, only a proof of that
-primary is accepted; once verified, a request adds a secondary. The response does not reveal
-whether another User holds the requested address. A User has at most one pending request: a new
-request replaces the earlier one, even if its send fails. Failed sends withdraw the new request.
-Expired requests remain stored until replaced or the User is deleted.
+Request trims surrounding whitespace, then accepts a printable ASCII mailbox with one `@`, no
+whitespace, quotes or delimiters, no empty dot-separated part, and a host of two or more
+letter, digit and hyphen labels. It stores and sends the address lower-cased. While the primary
+is unverified, only a proof of that primary is accepted; once verified, a request adds a
+secondary. The response does not reveal whether another User holds the requested address. The
+request is recorded only after its mail is sent: a refused or failed send records nothing and
+keeps any earlier request. A User has at most one pending request, and a sent request replaces
+the earlier one. Expired requests remain stored until replaced or the User is deleted.
 
 `callbackURL` identifies the App confirmation page, relative or absolute on a trusted origin.
 The Kit appends `token` and checks the resulting link against the token-link origin policy. The
@@ -745,23 +749,28 @@ the token: following the mail link with GET never consumes it. Tokens are valid 
 stored only as a digest and single-use.
 
 Proving a secondary succeeds only if no User holds it and the primary is still verified. Proving
-a primary verifies it only if it is still the User's primary. The proof and write commit together;
-there is no transfer or merge. Proof grants no session, sign-in, membership, invitation
-acceptance or primary change. Primary proof preserves Accounts, sessions and credential generation.
+a primary succeeds only while it is still the User's unverified primary; once another flow has
+verified it, the proof is invalid. A request is consumed only with the write it causes, and the
+two commit together; there is no transfer or merge. Proof grants no session, sign-in,
+membership, invitation acceptance or primary change. Primary proof preserves Accounts, sessions
+and credential generation.
 
-| HTTP | Code                      | Refusal                                                   |
-| ---- | ------------------------- | --------------------------------------------------------- |
-| 400  | `ADDRESS_INVALID`         | Invalid mailbox address                                   |
-| 400  | `ADDRESS_PROOF_INVALID`   | Expired, consumed, superseded or mismatched proof         |
-| 401  | `UNAUTHORIZED`            | Missing session or an `Authorization` header              |
-| 403  | `HOLDER_SESSION_REQUIRED` | Impersonation or Organization representation              |
-| 403  | `SESSION_NOT_FRESH`       | Request requires a fresh session                          |
-| 403  | `PRIMARY_NOT_VERIFIED`    | Another address requested while the primary is unverified |
-| 403  | `INVALID_CALLBACK_URL`    | Callback or token link fails origin policy                |
-| 409  | `ADDRESS_ALREADY_HELD`    | Holder already holds the requested verified address       |
-| 409  | `ADDRESS_UNAVAILABLE`     | Another User holds the address at completion              |
-| 429  | `RATE_LIMITED`            | A budget is full; `Retry-After` gives the wait            |
-| 502  | `INTERNAL_ERROR`          | Proof mail was refused or failed (5xx bodies are masked)  |
+| HTTP | Code                        | Refusal                                                   |
+| ---- | --------------------------- | --------------------------------------------------------- |
+| 400  | `ADDRESS_INVALID`           | Invalid mailbox address                                   |
+| 400  | `ADDRESS_PROOF_INVALID`     | Expired, consumed, superseded or mismatched proof         |
+| 401  | `UNAUTHORIZED`              | Missing session or an `Authorization` header              |
+| 403  | `HOLDER_SESSION_REQUIRED`   | Impersonation or Organization representation              |
+| 403  | `SESSION_NOT_FRESH`         | Request requires a fresh session                          |
+| 403  | `PRIMARY_NOT_VERIFIED`      | Another address requested while the primary is unverified |
+| 403  | `INVALID_CALLBACK_URL`      | Callback or token link fails origin policy                |
+| 409  | `ADDRESS_ALREADY_HELD`      | Holder already holds the requested verified address       |
+| 409  | `ADDRESS_UNAVAILABLE`       | Another User holds the address at completion              |
+| 424  | `ADDRESS_PROOF_SEND_FAILED` | Proof mail was refused or failed; nothing is recorded     |
+| 429  | `RATE_LIMITED`              | A budget is full; `Retry-After` gives the wait            |
+
+A failed send answers 424, not a 5xx: the Kit mount replaces every 5xx body with its internal
+error, which would hide the code.
 
 Proof mail alone carries `purpose: 'address-proof'` on `EmailPort.send`; ordinary sends carry no
 purpose. The optional field also allows `recovery`, reserved for the later lifecycle. Transports

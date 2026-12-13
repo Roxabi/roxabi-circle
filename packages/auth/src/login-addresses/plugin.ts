@@ -33,9 +33,8 @@ import {
   completeLoginAddressProof,
   isDelegatedSession,
   loginAddressProofDigest,
-  readPendingLoginAddress,
+  readLoginAddressState,
   recordLoginAddressRequest,
-  withdrawLoginAddressRequest,
 } from './requests'
 import { loginAddressKey } from './schema'
 
@@ -60,7 +59,7 @@ type HolderContext = {
 }
 
 function refuse(
-  status: 'BAD_REQUEST' | 'FORBIDDEN' | 'CONFLICT' | 'BAD_GATEWAY',
+  status: 'BAD_REQUEST' | 'FORBIDDEN' | 'CONFLICT' | 'FAILED_DEPENDENCY',
   code: string,
   message: string,
 ): APIError {
@@ -86,11 +85,31 @@ async function ownAddresses(db: KitRepoDb, userId: string) {
   return own
 }
 
+const HOST_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i
+
+/**
+ * Syntactically valid for a proof (D6 `ADDRESS_INVALID`): the transport's mailbox syntax, no empty
+ * dot-separated part on either side, and a host of two or more letter-digit-hyphen labels.
+ */
+function sendable(address: string): boolean {
+  if (!isValidMailboxAddress(address)) return false
+  const at = address.lastIndexOf('@')
+  const host = address.slice(at + 1).split('.')
+  return (
+    address
+      .slice(0, at)
+      .split('.')
+      .every((part) => part.length > 0) &&
+    host.length > 1 &&
+    host.every((label) => HOST_LABEL.test(label))
+  )
+}
+
 /** The normalized address the holder may request now, and its kind (D3, D4 items 1 and 2). */
 async function requestable(db: KitRepoDb, userId: string, email: string) {
-  // The transport's mailbox syntax inside the supported set (D3): no whitespace, so the e-mail
-  // bucket key of the normalized address is the one sign-in mail to it spends.
-  const address = isValidMailboxAddress(email) ? loginAddressKey(email) : null
+  // D3 trims before anything else; the supported set then needs printable ASCII.
+  const trimmed = email.trim()
+  const address = sendable(trimmed) ? loginAddressKey(trimmed) : null
   if (address === null) throw refuse('BAD_REQUEST', 'ADDRESS_INVALID', 'The address is not valid')
   const own = await ownAddresses(db, userId)
   if (!own.primary.verified) {
@@ -152,9 +171,10 @@ export function loginAddressProofPlugin(options: LoginAddressProofOptions, deps:
         { method: 'GET', use: [sessionMiddleware], requireHeaders: true },
         async (ctx) => {
           const userId = await holder(ctx, db)
-          const own = await ownAddresses(db, userId)
-          const pending = await readPendingLoginAddress(db, userId, Date.now())
-          return ctx.json({ primary: own.primary, secondaries: own.secondaries, pending })
+          const state = await readLoginAddressState(db, userId, Date.now())
+          // A User without its primary row means the set is not in force: fail closed (D10).
+          if (!state) throw new Error('login address store unavailable')
+          return ctx.json(state)
         },
       ),
       requestLoginAddress: createAuthEndpoint(
@@ -173,7 +193,6 @@ export function loginAddressProofPlugin(options: LoginAddressProofOptions, deps:
           await spendProofBudgets(db, userId, address)
           const proof = await loginAddressProofDigest(token)
           const expiresAt = Date.now() + ADDRESS_PROOF_EXPIRES_IN_SEC * 1000
-          await recordLoginAddressRequest(db, { userId, address, kind, proof, expiresAt })
           try {
             await sendAddressProofMail(deps.emailPort, {
               email: address,
@@ -183,13 +202,14 @@ export function loginAddressProofPlugin(options: LoginAddressProofOptions, deps:
               ...deps.tokenHref,
             })
           } catch {
-            // A refused or failed send records nothing verified and withdraws the request (D4.6).
-            await withdrawLoginAddressRequest(db, userId, proof)
+            // Recorded only once sent: a refused or failed send leaves no redeemable request and
+            // keeps the earlier one (D4 item 6). A 4xx, so the mount keeps the code (D6).
             console.warn(
               JSON.stringify({ level: 'warn', msg: 'login_address_proof_send_failed', userId }),
             )
-            throw refuse('BAD_GATEWAY', 'ADDRESS_PROOF_SEND_FAILED', 'The proof was not sent')
+            throw refuse('FAILED_DEPENDENCY', 'ADDRESS_PROOF_SEND_FAILED', 'The proof was not sent')
           }
+          await recordLoginAddressRequest(db, { userId, address, kind, proof, expiresAt })
           return ctx.json({ pending: { address, kind, expiresAt } })
         },
       ),
