@@ -4,6 +4,7 @@ import { beforeEach, expect, it, vi } from 'vitest'
 import { apiFetch } from '../lib/api'
 import { en } from '../messages/en'
 import { createApiDispatcher } from '../test/api-mock'
+import { createTestQueryClient } from '../test/query-client'
 import { renderWithAppProviders } from '../test/render'
 import { NotesPage } from './notes'
 
@@ -17,6 +18,34 @@ vi.mock('../lib/api', async () => ({
 }))
 
 beforeEach(() => localStorage.setItem('kit.locale', 'en'))
+
+it('hides the new create action when a refresh empties the list under confirmation', async () => {
+  const user = userEvent.setup()
+  const queryClient = createTestQueryClient()
+  let empty = false
+  vi.mocked(apiFetch).mockImplementation(
+    createApiDispatcher().on('GET', '/api/notes', () => ({
+      notes: empty ? [] : [{ id: 'n1', title: 'Only note', body: '', createdAt: 1 }],
+    })).fetch,
+  )
+  renderWithAppProviders(<NotesPage />, { queryClient })
+  const row = await screen.findByRole('row', { name: /Only note/ })
+  const status = screen.getByRole('status', { name: en.notes })
+  await user.click(within(row).getByRole('button', { name: en.delete }))
+  const dialog = screen.getByRole('alertdialog')
+
+  empty = true
+  await queryClient.invalidateQueries({ queryKey: ['notes'] })
+  await waitFor(() => expect(status).toHaveTextContent(en.empty))
+  expect(screen.getByRole('alertdialog')).toBe(dialog)
+  expect(screen.getByRole('status', { name: en.notes })).toBe(status)
+  expect(screen.queryByRole('button', { name: en.createNote })).not.toBeInTheDocument()
+
+  await user.click(within(dialog).getByRole('button', { name: en.cancel }))
+  await waitFor(() =>
+    expect(screen.getAllByRole('button', { name: en.createNote })).toHaveLength(2),
+  )
+})
 
 it('returns focus to the create control after deleting the last note', async () => {
   const user = userEvent.setup()
@@ -34,7 +63,7 @@ it('returns focus to the create control after deleting the last note', async () 
   renderWithAppProviders(<NotesPage />)
   await screen.findByText('Only note')
   const create = screen.getByRole('button', { name: en.createNote })
-  const status = screen.getByRole('status')
+  const status = screen.getByRole('status', { name: en.notes })
   const row = screen.getByRole('row', { name: /Only note/ })
   await user.click(within(row).getByRole('button', { name: en.delete }))
   expect(status).toHaveAttribute('aria-live', 'polite')
@@ -43,7 +72,7 @@ it('returns focus to the create control after deleting the last note', async () 
   await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
   expect(screen.queryByRole('row', { name: /Only note/ })).not.toBeInTheDocument()
   expect(create).toHaveFocus()
-  expect(screen.getByRole('status')).toBe(status)
+  expect(screen.getByRole('status', { name: en.notes })).toBe(status)
   expect(status).toHaveAttribute('aria-live', 'polite')
   expect(status).toHaveTextContent(en.empty)
 })

@@ -40,7 +40,8 @@ export function SortableTableHead({
         {children}
         <Icon className="size-3.5 opacity-70" aria-hidden />
       </button>
-      <span className="sr-only" aria-live="polite" aria-atomic="true">
+      {/* Implicit polite status keeps the table inside the modal's background mask. */}
+      <span className="sr-only" role="status" aria-atomic="true">
         {announcement}
       </span>
     </TableHead>

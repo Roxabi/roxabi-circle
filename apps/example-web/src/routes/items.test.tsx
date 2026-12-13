@@ -8,6 +8,7 @@ import type { MeResponse } from '../lib/auth'
 import { en } from '../messages/en'
 import { createApiDispatcher } from '../test/api-mock'
 import { createMe } from '../test/factories'
+import { createTestQueryClient } from '../test/query-client'
 import { renderWithAppProviders } from '../test/render'
 import { ItemsPage } from './items'
 
@@ -125,6 +126,33 @@ describe('ItemsPage deletion', () => {
     expect(within(dialog).getByText('TWO — Second item')).toBeInTheDocument()
     await user.click(within(dialog).getByRole('button', { name: en.delete }))
   }
+
+  it('hides the new create action when a refresh empties the list under confirmation', async () => {
+    const user = userEvent.setup()
+    const queryClient = createTestQueryClient()
+    let empty = false
+    fetchMock.mockImplementation(
+      createApiDispatcher().on('GET', '/api/items', () => ({ items: empty ? [] : [second] })).fetch,
+    )
+    renderWithAppProviders(<ItemsPage />, { queryClient, me: meWith([adminOrg]) })
+    const row = (await screen.findByText('Second item')).closest('tr')!
+    const status = screen.getByRole('status')
+    await user.click(within(row).getAllByRole('button')[1]!)
+    const dialog = screen.getByRole('alertdialog')
+
+    empty = true
+    await queryClient.invalidateQueries({ queryKey: ['items'] })
+    await screen.findByText(en.itemEmptyDescription)
+    expect(screen.getByRole('alertdialog')).toBe(dialog)
+    expect(screen.getByRole('status')).toBe(status)
+    expect(status).toHaveTextContent(en.itemEmptyTitle)
+    expect(screen.queryByRole('button', { name: en.itemCreate })).not.toBeInTheDocument()
+
+    await user.click(within(dialog).getByRole('button', { name: en.cancel }))
+    await waitFor(() =>
+      expect(screen.getAllByRole('button', { name: en.itemCreate })).toHaveLength(2),
+    )
+  })
 
   it('announces the empty state through the existing status after deleting the last item', async () => {
     let deleted = false

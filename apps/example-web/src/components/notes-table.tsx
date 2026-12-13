@@ -11,8 +11,8 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
-  StateAnnouncement,
   StateBlock,
+  StateRegion,
   Table,
   TableBody,
   TableCell,
@@ -190,82 +190,84 @@ export function NotesTable({
         ) : null}
       </CardHeader>
       <CardContent>
-        <StateAnnouncement>
-          {statusMessage(notes, hasSourceData, m.loading, m.empty)}
-        </StateAnnouncement>
-        {notes.isLoading ? (
-          <StateBlock state="loading" title={m.loading} />
-        ) : notes.isError ? (
-          <StateBlock
-            state="error"
-            className="border border-dashed border-destructive/40 py-12"
-            title={m.loadFailed}
-            description={apiErrorToMessage(notes.error, m)}
-            action={
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => {
-                  void notes.refetch()
-                }}
-              >
-                {m.retry}
-              </Button>
-            }
-          />
-        ) : !hasSourceData ? (
-          <StateBlock
-            state="empty"
-            className="border border-dashed border-border py-12"
-            icon={<Plus className="size-4" aria-hidden />}
-            title={m.empty}
-            description={m.notesDesc}
-            action={
-              <Button variant="secondary" size="sm" onClick={onCreate}>
-                <Plus />
-                {m.createNote}
-              </Button>
-            }
-          />
-        ) : rows.length === 0 ? (
-          <p className="py-8 text-center text-sm text-muted-foreground">{m.tableNoResults}</p>
-        ) : (
-          <Table>
-            <TableHeader>
-              {table.getHeaderGroups().map((hg) => (
-                <TableRow key={hg.id}>
-                  {hg.headers.map((header) => (
-                    <SortableTableHead
-                      key={header.id}
-                      header={header}
-                      sortHint={m.tableSortHint}
-                      className={header.column.id === 'actions' ? 'w-[100px]' : undefined}
-                    />
-                  ))}
-                </TableRow>
-              ))}
-            </TableHeader>
-            <TableBody>
-              {rows.map((row) => {
-                const selected = row.original.id === selectedNoteId
-                return (
-                  <TableRow
-                    key={row.original.id}
-                    ref={selected ? revealSelectedNote : undefined}
-                    aria-current={selected || undefined}
-                    data-state={selected ? 'selected' : undefined}
-                  >
-                    {row.getAllCells().map((cell) => (
-                      <TableCell key={cell.id}>
-                        <FlexRender cell={cell} />
-                      </TableCell>
+        <StateRegion
+          label={m.notes}
+          announcement={statusMessage(notes, hasSourceData, m.loading, m.empty)}
+        >
+          {notes.isLoading ? (
+            <StateBlock state="loading" title={m.loading} />
+          ) : notes.isError ? (
+            <StateBlock
+              state="error"
+              className="border border-dashed border-destructive/40 py-12"
+              title={m.loadFailed}
+              description={apiErrorToMessage(notes.error, m)}
+              action={
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    void notes.refetch()
+                  }}
+                >
+                  {m.retry}
+                </Button>
+              }
+            />
+          ) : !hasSourceData ? (
+            <StateBlock
+              state="empty"
+              className="border border-dashed border-border py-12"
+              icon={<Plus className="size-4" aria-hidden />}
+              title={m.empty}
+              description={m.notesDesc}
+              action={
+                <Button variant="secondary" size="sm" onClick={onCreate}>
+                  <Plus />
+                  {m.createNote}
+                </Button>
+              }
+            />
+          ) : rows.length === 0 ? (
+            <p className="py-8 text-center text-sm text-muted-foreground">{m.tableNoResults}</p>
+          ) : (
+            <Table>
+              <TableHeader>
+                {table.getHeaderGroups().map((hg) => (
+                  <TableRow key={hg.id}>
+                    {hg.headers.map((header) => (
+                      <SortableTableHead
+                        key={header.id}
+                        header={header}
+                        sortHint={m.tableSortHint}
+                        className={header.column.id === 'actions' ? 'w-[100px]' : undefined}
+                      />
                     ))}
                   </TableRow>
-                )
-              })}
-            </TableBody>
-          </Table>
-        )}
+                ))}
+              </TableHeader>
+              <TableBody>
+                {rows.map((row) => {
+                  const selected = row.original.id === selectedNoteId
+                  return (
+                    <TableRow
+                      key={row.original.id}
+                      ref={selected ? revealSelectedNote : undefined}
+                      aria-current={selected || undefined}
+                      data-state={selected ? 'selected' : undefined}
+                    >
+                      {row.getAllCells().map((cell) => (
+                        <TableCell key={cell.id}>
+                          <FlexRender cell={cell} />
+                        </TableCell>
+                      ))}
+                    </TableRow>
+                  )
+                })}
+              </TableBody>
+            </Table>
+          )}
+        </StateRegion>
       </CardContent>
     </Card>
   )

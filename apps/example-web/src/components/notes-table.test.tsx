@@ -100,10 +100,10 @@ describe('NotesTable on TanStack Table v9', () => {
     const user = userEvent.setup()
     renderWithAppProviders(<DeletableNotesTable />)
     await screen.findByRole('table')
-    const status = screen.getByRole('status')
+    const status = screen.getByRole('status', { name: en.notes })
     expect(status).toBeEmptyDOMElement()
     await user.click(screen.getByRole('button', { name: en.delete }))
-    expect(screen.getByRole('status')).toBe(status)
+    expect(screen.getByRole('status', { name: en.notes })).toBe(status)
     expect(status).toHaveTextContent(en.empty)
   })
 
@@ -119,9 +119,8 @@ describe('NotesTable on TanStack Table v9', () => {
     expect(title.closest('th')).toHaveAttribute('aria-sort', 'ascending')
     expect(body.closest('th')).not.toHaveAttribute('aria-sort')
     expect(body).toHaveAccessibleName(/Sort priority 2/)
-    expect(within(body.closest('th') as HTMLElement).getByText(/Sort priority 2/)).toHaveAttribute(
-      'aria-live',
-      'polite',
+    expect(within(body.closest('th') as HTMLElement).getByRole('status')).toHaveTextContent(
+      /Sort priority 2/,
     )
   })
 

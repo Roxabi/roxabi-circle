@@ -9,11 +9,29 @@ import {
 } from '../ui/empty'
 import { Spinner } from '../ui/spinner'
 
-export function StateAnnouncement({ children }: { children: string }) {
+export function StateAnnouncement({ children, label }: { children: string; label?: string }) {
   return (
-    <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+    <div role="status" aria-label={label} aria-live="polite" aria-atomic="true" className="sr-only">
       {children}
     </div>
+  )
+}
+
+export function StateRegion({
+  label,
+  announcement,
+  children,
+}: {
+  label: string
+  announcement: string
+  children: ReactNode
+}) {
+  // A modal hides the content container once. Replacements inherit that isolation.
+  return (
+    <>
+      <StateAnnouncement label={label}>{announcement}</StateAnnouncement>
+      <div>{children}</div>
+    </>
   )
 }
 

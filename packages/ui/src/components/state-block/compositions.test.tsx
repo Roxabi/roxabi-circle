@@ -5,7 +5,7 @@ import { expect, it, vi } from 'vitest'
 import { ConfirmationDialog } from '../confirmation-dialog/confirmation-dialog'
 import { SegmentedControl } from '../segmented-control/segmented-control'
 import { SortableTableHead } from '../sortable-table-head/sortable-table-head'
-import { StateAnnouncement, StateBlock } from './state-block'
+import { StateAnnouncement, StateBlock, StateRegion } from './state-block'
 
 function SortExample() {
   const [sorted, setSorted] = useState(false)
@@ -95,12 +95,13 @@ function StateModalExample() {
   const [message, setMessage] = useState('Empty')
   return (
     <>
-      <StateAnnouncement>{message}</StateAnnouncement>
-      <StateBlock
-        state="empty"
-        title="Empty"
-        action={<button type="button">Background action</button>}
-      />
+      <StateRegion label="List" announcement={message}>
+        <StateBlock
+          state="empty"
+          title="Empty"
+          action={<button type="button">Background action</button>}
+        />
+      </StateRegion>
       <button type="button" onClick={() => setOpen(true)}>
         Open dialog
       </button>
@@ -165,7 +166,7 @@ it('announces error text without exposing its action through the alert', () => {
 it('exposes only the text announcement, not a background state action, under a modal', async () => {
   const user = userEvent.setup()
   render(<StateModalExample />)
-  const status = screen.getByText('Empty', { selector: '[role="status"].sr-only' })
+  const status = screen.getByRole('status', { name: 'List' })
   await user.click(screen.getByRole('button', { name: 'Open dialog' }))
   expect(screen.queryByRole('button', { name: 'Background action' })).not.toBeInTheDocument()
   expect(screen.getByRole('status')).toBe(status)
@@ -177,7 +178,7 @@ it('exposes only the text announcement, not a background state action, under a m
 it('sorts by keyboard and announces the new direction', async () => {
   const user = userEvent.setup()
   render(<SortExample />)
-  const region = screen.getByText('', { selector: '[aria-live="polite"]' })
+  const region = screen.getByRole('status')
   expect(screen.getByRole('columnheader')).not.toHaveAttribute('aria-sort')
   await user.tab()
   await user.keyboard('{Enter}')

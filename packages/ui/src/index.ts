@@ -22,6 +22,7 @@ export {
   StateAnnouncement,
   StateBlock,
   type StateBlockProps,
+  StateRegion,
 } from './components/state-block/state-block'
 export * from './components/ui/alert'
 export * from './components/ui/alert-dialog'

@@ -194,8 +194,11 @@ from the action. `ConfirmationDialog` takes controlled `open`/`onOpenChange`, `t
 `description`, `labels` (`confirm`, `cancel`, `pending`), `onConfirm` and `onError`.
 Confirmation closes only after the action succeeds; rejection calls `onError` and keeps it open.
 Pass `returnFocusRef` with a connected fallback when the action can remove the opener.
-Keep `StateAnnouncement` mounted for loading, empty and forbidden transitions, and update
-its text-only content. It remains exposed under a modal without exposing block actions.
+Keep `StateRegion` mounted around the table and its replacement `StateBlock`. Pass an App
+`label` and a text `announcement` for loading, empty and forbidden states (otherwise `''`).
+Only the sibling `StateAnnouncement` stays live under a modal; controls added on refresh
+stay hidden from assistive technology until close. Keep explicit `aria-live` regions outside
+the replaceable content. `SortableTableHead` uses the implicit polite `status` role there.
 For error blocks, `announce={false}` suppresses their alert when the App provides its own.
 `SortableTableHead` accepts `direction`, `onSort`, `sortHint` and an App-localized
 `announcement` that changes with the sort; set `primary={false}` on secondary sorted columns

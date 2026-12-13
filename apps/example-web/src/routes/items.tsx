@@ -10,8 +10,8 @@ import {
   Field,
   FieldLabel,
   Input,
-  StateAnnouncement,
   StateBlock,
+  StateRegion,
   Table,
   TableBody,
   TableCell,
@@ -152,75 +152,79 @@ export function ItemsPage() {
         placeholder={m.itemSearchPlaceholder}
         className="max-w-sm"
       />
-      <StateAnnouncement>
-        {items.isLoading ? m.loading : !items.isError && rows.length === 0 ? m.itemEmptyTitle : ''}
-      </StateAnnouncement>
-      {items.isLoading ? (
-        <StateBlock state="loading" title={m.loading} />
-      ) : items.isError ? (
-        <StateBlock
-          state="error"
-          title={m.loadFailed}
-          description={apiErrorToMessage(items.error, m)}
-        />
-      ) : rows.length === 0 ? (
-        <StateBlock
-          state="empty"
-          title={m.itemEmptyTitle}
-          description={m.itemEmptyDescription}
-          action={
-            <Button type="button" onClick={() => setCreateOpen(true)}>
-              {m.itemCreate}
-            </Button>
-          }
-        />
-      ) : (
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>{m.itemCode}</TableHead>
-              <TableHead>{m.itemLabel}</TableHead>
-              <TableHead>{m.itemActive}</TableHead>
-              <TableHead className="w-28" />
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {rows.map((row) => (
-              <TableRow key={row.id}>
-                <TableCell className="font-mono text-sm">{row.code}</TableCell>
-                <TableCell className="font-medium">{row.label}</TableCell>
-                <TableCell>{row.active ? m.itemActiveYes : m.itemActiveNo}</TableCell>
-                <TableCell className="text-right">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    onClick={() => {
-                      setEditItem(row)
-                      editForm.setFieldValue('label', row.label)
-                      editForm.setFieldValue('description', row.description)
-                      editForm.setFieldValue('active', row.active)
-                    }}
-                  >
-                    <Pencil className="size-4" />
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    onClick={(event) => {
-                      deleteOpenerRef.current = event.currentTarget
-                      setPendingDelete(row)
-                    }}
-                  >
-                    <Trash2 className="size-4" />
-                  </Button>
-                </TableCell>
+      <StateRegion
+        label={m.itemsTitle}
+        announcement={
+          items.isLoading ? m.loading : !items.isError && rows.length === 0 ? m.itemEmptyTitle : ''
+        }
+      >
+        {items.isLoading ? (
+          <StateBlock state="loading" title={m.loading} />
+        ) : items.isError ? (
+          <StateBlock
+            state="error"
+            title={m.loadFailed}
+            description={apiErrorToMessage(items.error, m)}
+          />
+        ) : rows.length === 0 ? (
+          <StateBlock
+            state="empty"
+            title={m.itemEmptyTitle}
+            description={m.itemEmptyDescription}
+            action={
+              <Button type="button" onClick={() => setCreateOpen(true)}>
+                {m.itemCreate}
+              </Button>
+            }
+          />
+        ) : (
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>{m.itemCode}</TableHead>
+                <TableHead>{m.itemLabel}</TableHead>
+                <TableHead>{m.itemActive}</TableHead>
+                <TableHead className="w-28" />
               </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      )}
+            </TableHeader>
+            <TableBody>
+              {rows.map((row) => (
+                <TableRow key={row.id}>
+                  <TableCell className="font-mono text-sm">{row.code}</TableCell>
+                  <TableCell className="font-medium">{row.label}</TableCell>
+                  <TableCell>{row.active ? m.itemActiveYes : m.itemActiveNo}</TableCell>
+                  <TableCell className="text-right">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      onClick={() => {
+                        setEditItem(row)
+                        editForm.setFieldValue('label', row.label)
+                        editForm.setFieldValue('description', row.description)
+                        editForm.setFieldValue('active', row.active)
+                      }}
+                    >
+                      <Pencil className="size-4" />
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      onClick={(event) => {
+                        deleteOpenerRef.current = event.currentTarget
+                        setPendingDelete(row)
+                      }}
+                    >
+                      <Trash2 className="size-4" />
+                    </Button>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+      </StateRegion>
 
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
         <DialogContent>
