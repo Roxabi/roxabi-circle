@@ -1,4 +1,4 @@
-import { Button } from '@kit/ui'
+import { buttonVariants } from '@kit/ui'
 import type { ErrorComponentProps } from '@tanstack/react-router'
 import { Link } from '@tanstack/react-router'
 import { useLocale } from '../lib/locale'
@@ -19,12 +19,12 @@ export function RouteErrorComponent({ error }: ErrorComponentProps) {
         </pre>
       ) : null}
       <div className="flex flex-wrap items-center justify-center gap-2">
-        <Button type="button" variant="outline" render={<Link to="/" />}>
+        <Link to="/" className={buttonVariants({ variant: 'outline' })}>
           {m.navDashboard}
-        </Button>
-        <Button type="button" render={<a href={support} />}>
+        </Link>
+        <a href={support} className={buttonVariants()}>
           {m.errSupportCta}
-        </Button>
+        </a>
       </div>
     </div>
   )

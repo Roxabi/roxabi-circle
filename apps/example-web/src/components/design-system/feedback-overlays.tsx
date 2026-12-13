@@ -51,7 +51,12 @@ export function FeedbackOverlays() {
           <DemoBox title="Avatar + Skeleton">
             <div className="flex items-center gap-3">
               <Avatar>
-                <AvatarFallback>GX</AvatarFallback>
+                <AvatarFallback>
+                  {m.appTitle
+                    .split(' ')
+                    .map((word) => word[0])
+                    .join('')}
+                </AvatarFallback>
               </Avatar>
               <Avatar className="size-10">
                 <AvatarFallback>AD</AvatarFallback>
