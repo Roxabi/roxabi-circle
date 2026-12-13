@@ -204,12 +204,122 @@ describe('huddle read', () => {
     room(f).attached_file_ids = ['F9']
     expect(await readHuddle(provider(f), subject, input)).toEqual(none)
   })
-  it('refuses contradictory root timestamps for the original conversation', async () => {
+  it('accepts a documented direct-message response without team fields after proving attendance', async () => {
+    const f = fixture()
+    delete f.conversation.context_team_id
+    const call = provider(f)
+    expect(await readHuddle(call, subject, input)).toMatchObject({
+      status: 'ok',
+      value: { conversation: 'im', participantIds: ['U1', 'U2'] },
+    })
+    expect(call).toHaveBeenCalledWith(
+      'conversations.history',
+      expect.objectContaining({ channel: 'D1' }),
+    )
+    room(f).participant_history = ['U2']
+    expect(await readHuddle(provider(f), subject, input)).toEqual(none)
+  })
+  it.each(['mpim', 'channel'] as const)(
+    'requires workspace proof for %s conversations',
+    async (kind) => {
+      const f = fixture(kind)
+      delete f.conversation.context_team_id
+      expect(await readHuddle(provider(f), subject, input)).toEqual(none)
+    },
+  )
+  it('checks two share roots and accepts exactly one linked completed huddle', async () => {
     const f = fixture()
     f.canvas.shares = {
-      private: { D1: [{ thread_ts: '1700000000.123456' }, { thread_ts: '1700000001.000000' }] },
+      private: { D1: [{ thread_ts: '1700000000.123456' }, { thread_ts: '1700000100.123456' }] },
     }
-    expect(await readHuddle(provider(f), subject, input)).toEqual(none)
+    const base = provider(f)
+    const call = vi.fn<HuddleCall>(async (method, form) => {
+      if (method === 'conversations.history' && form.oldest === '1700000099.123456')
+        return {
+          status: 'ok',
+          value: {
+            messages: [
+              {
+                subtype: 'huddle_thread',
+                ts: '1700000100.123456',
+                room: { attached_file_ids: ['F9'] },
+              },
+            ],
+            has_more: false,
+          },
+        }
+      return base(method, form)
+    })
+    expect(await readHuddle(call, subject, input)).toMatchObject({
+      status: 'ok',
+      value: { participantIds: ['U1', 'U2'] },
+    })
+    expect(call.mock.calls.filter(([method]) => method === 'conversations.history')).toHaveLength(2)
+  })
+  it('refuses distinct linked completed huddles and incomplete or failing later history', async () => {
+    const f = fixture()
+    data(f).date_start = start + 120
+    f.canvas.shares = {
+      private: { D1: [{ thread_ts: '1700000000.123456' }, { thread_ts: '1700000100.123456' }] },
+    }
+    const first = (f.history.messages as Record<string, unknown>[])[0]
+    const second = {
+      ...first,
+      ts: '1700000100.123456',
+      room: {
+        ...room(f),
+        date_start: start + 100,
+        thread_root_ts: '1700000100.123456',
+        canvas_thread_ts: '1700000100.123456',
+      },
+    }
+    const base = provider(f)
+    const call = vi.fn<HuddleCall>(async (method, form) => {
+      if (method === 'conversations.history' && form.oldest === '1700000099.123456')
+        return { status: 'ok', value: { messages: [second], has_more: false } }
+      return base(method, form)
+    })
+    expect(await readHuddle(call, subject, input)).toEqual(none)
+    call.mockImplementation(async (method, form) => {
+      if (method === 'conversations.history' && form.oldest === '1700000099.123456')
+        return { status: 'ok', value: { messages: [], has_more: true } }
+      return base(method, form)
+    })
+    expect(await readHuddle(call, subject, input)).toEqual(none)
+    call.mockImplementation(async (method, form) => {
+      if (method === 'conversations.history' && form.oldest === '1700000099.123456')
+        return {
+          status: 'ok',
+          value: {
+            messages: [{ subtype: 'huddle_thread', ts: '1700000100.123456', room: {} }],
+            has_more: false,
+          },
+        }
+      return base(method, form)
+    })
+    expect(await readHuddle(call, subject, input)).toEqual(none)
+    call.mockImplementation(async (method, form) => {
+      if (method === 'conversations.history' && form.oldest === '1700000099.123456')
+        return { status: 'retryable', code: 'rate_limited' }
+      return base(method, form)
+    })
+    expect(await readHuddle(call, subject, input)).toEqual({
+      status: 'retryable',
+      code: 'rate_limited',
+    })
+  })
+  it('refuses more than three distinct share roots before reading history', async () => {
+    const f = fixture()
+    f.canvas.shares = {
+      private: {
+        D1: ['1700000000.1', '1700000001.1', '1700000002.1', '1700000003.1'].map((thread_ts) => ({
+          thread_ts,
+        })),
+      },
+    }
+    const call = provider(f)
+    expect(await readHuddle(call, subject, input)).toEqual(none)
+    expect(call).toHaveBeenCalledTimes(3)
   })
   it('uses a complete file roster only for a completed huddle', async () => {
     const f = fixture()
@@ -257,9 +367,16 @@ describe('huddle read', () => {
       },
     ],
     [
-      'no workspace proof',
+      'conflicting direct-message team',
       (f: Fixture) => {
         delete f.conversation.context_team_id
+        f.conversation.team_id = 'T999'
+      },
+    ],
+    [
+      'conflicting direct-message teams',
+      (f: Fixture) => {
+        f.conversation.team_id = 'T999'
       },
     ],
     [

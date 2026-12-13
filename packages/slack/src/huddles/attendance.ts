@@ -55,15 +55,15 @@ function collectRoots(entries: unknown, roots: Set<string>): boolean {
   return true
 }
 
-// A share's thread timestamp locates a root but cannot prove origin or attendance.
-function shareRoot(canvas: ObjectValue, channel: string): string | null | false {
+// Share timestamps locate roots but cannot prove origin or attendance.
+function shareRoots(canvas: ObjectValue, channel: string): string[] | false {
   const shares = record(canvas.shares)
   const roots = new Set<string>()
   for (const visibility of ['private', 'public']) {
     if (!collectRoots(record(shares?.[visibility])?.[channel], roots)) return false
   }
-  if (roots.size > 1) return false
-  return [...roots][0] ?? null
+  if (roots.size > 3) return false
+  return [...roots]
 }
 
 function roomTimes(room: ObjectValue, timing: Timing): number | null {
@@ -125,13 +125,7 @@ function roomAttendance(
   return participants ? { participants, huddleStart } : null
 }
 
-function historyAttendance(
-  history: ObjectValue,
-  context: Context,
-  subject: HuddleSubject,
-  input: HuddleRead,
-  root: string | null,
-): Attendance | null {
+function completeHistory(history: ObjectValue): unknown[] | null {
   const metadata = record(history.response_metadata)
   if (
     !Array.isArray(history.messages) ||
@@ -140,24 +134,57 @@ function historyAttendance(
     (metadata?.next_cursor != null && metadata.next_cursor !== '')
   )
     return null
+  return history.messages
+}
+
+function historyAttendance(
+  history: ObjectValue,
+  context: Context,
+  subject: HuddleSubject,
+  input: HuddleRead,
+  root: string | null,
+): Attendance | null | false {
+  const messages = completeHistory(history)
+  if (!messages) return false
   let match: Attendance | null = null
-  for (const raw of history.messages) {
+  for (const raw of messages) {
     const message = record(raw)
     if (message?.subtype !== 'huddle_thread') continue
+    if (root !== null && message.ts !== root) continue
     const room = record(message.room)
-    if (
-      !(
-        room &&
-        Array.isArray(room.attached_file_ids) &&
-        room.attached_file_ids.includes(input.canvasId)
-      )
-    )
-      continue
+    if (!(room && Array.isArray(room.attached_file_ids))) return false
+    if (!room.attached_file_ids.includes(input.canvasId)) continue
     const attendance = roomAttendance(message, room, context, subject, root)
-    if (!attendance || match) return null
+    if (!attendance || match) return false
     match = attendance
   }
   return match
+}
+
+async function searchRoots(
+  call: HuddleCall,
+  context: Context,
+  subject: HuddleSubject,
+  input: HuddleRead,
+  roots: readonly (string | null)[],
+): Promise<SlackOutcome<Attendance | null>> {
+  let match: Attendance | null = null
+  // Inspect only huddle metadata; ordinary message text and blocks are ignored.
+  for (const root of roots) {
+    const anchor = root === null ? context.timing.start : Number(root)
+    const radius = root === null ? 60 : 1
+    const history = await call('conversations.history', {
+      channel: context.channel,
+      oldest: String(Math.max(0, anchor - radius)),
+      latest: String(anchor + radius),
+      limit: '100',
+    })
+    if (history.status !== 'ok') return history
+    const attendance = historyAttendance(history.value, context, subject, input, root)
+    if (attendance === false || (attendance && match)) return absent()
+    if (attendance) match = attendance
+  }
+  return { status: 'ok', value: match }
 }
 
 export async function findAttendance(
@@ -169,17 +196,7 @@ export async function findAttendance(
   const direct = fileAttendance(context)
   if (direct === false) return absent()
   if (direct) return { status: 'ok', value: direct }
-  const root = shareRoot(context.canvas, context.channel)
-  if (root === false) return absent()
-  const anchor = root === null ? context.timing.start : Number(root)
-  const radius = root === null ? 60 : 1
-  // Inspect only huddle metadata; ordinary message text and blocks are ignored.
-  const history = await call('conversations.history', {
-    channel: context.channel,
-    oldest: String(Math.max(0, anchor - radius)),
-    latest: String(anchor + radius),
-    limit: '100',
-  })
-  if (history.status !== 'ok') return history
-  return { status: 'ok', value: historyAttendance(history.value, context, subject, input, root) }
+  const roots = shareRoots(context.canvas, context.channel)
+  if (roots === false) return absent()
+  return searchRoots(call, context, subject, input, roots.length ? roots : [null])
 }

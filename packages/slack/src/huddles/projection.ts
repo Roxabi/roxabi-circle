@@ -146,12 +146,13 @@ export function conversationKind(
   if (
     !conversation ||
     conversation.id !== context.channel ||
-    (conversation.context_team_id ?? conversation.team_id) !== subject.teamId ||
-    !agree(conversation.context_team_id, conversation.team_id)
+    !agree(conversation.context_team_id, subject.teamId) ||
+    !agree(conversation.team_id, subject.teamId)
   )
     return null
   const isChannel = conversation.is_channel === true || conversation.is_group === true
   if (conversation.is_im === true && conversation.is_mpim !== true && !isChannel) return 'im'
+  if ((conversation.context_team_id ?? conversation.team_id) !== subject.teamId) return null
   if (conversation.is_mpim === true && conversation.is_im !== true && !isChannel) return 'mpim'
   if (
     conversation.is_im !== true &&
