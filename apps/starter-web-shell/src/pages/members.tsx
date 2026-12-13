@@ -64,7 +64,7 @@ export function MembersPage() {
             <TableBody>
               {members.data.map((member) => (
                 <TableRow key={member.id}>
-                  <TableCell className="font-mono text-xs">
+                  <TableCell className="font-mono text-xs break-all whitespace-normal">
                     {member.userId}
                     {member.userId === subject ? (
                       <Badge variant="secondary" className="ml-2">
