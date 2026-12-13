@@ -104,21 +104,6 @@ export function SettingsPage() {
             <AccountProfileForm />
             <Separator />
             <div className="flex items-center justify-between gap-4">
-              <Label>{m.me}</Label>
-              <span className="font-mono text-xs text-muted-foreground">{me.data?.subject}</span>
-            </div>
-            <Separator />
-            <div className="flex items-center justify-between gap-4">
-              <Label>{m.authMethod}</Label>
-              <span className="text-muted-foreground">{me.data?.authMethod}</span>
-            </div>
-            <Separator />
-            <div className="flex items-center justify-between gap-4">
-              <Label>platformRole</Label>
-              <span className="text-muted-foreground">{me.data?.platformRole ?? 'null'}</span>
-            </div>
-            <Separator />
-            <div className="flex items-center justify-between gap-4">
               <Label>{m.navOrgs}</Label>
               <span className="text-muted-foreground">
                 {me.data?.orgs?.map((o) => o.slug).join(', ') || '—'}

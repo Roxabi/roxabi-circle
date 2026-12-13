@@ -31,7 +31,9 @@ describe('/sign-up beforeLoad', () => {
     const router = createTestRouter(routeTree, path, queryClient)
     await router.load()
     renderWithAppProviders(createElement(RouterProvider, { router }), { queryClient })
-    await screen.findByRole('heading', { name: /Welcome to Kit Kit|Bienvenue sur Kit Kit/ })
+    await screen.findByRole('heading', {
+      name: /Welcome to Unkillable Kit|Bienvenue sur Unkillable Kit/,
+    })
     return router
   }
 

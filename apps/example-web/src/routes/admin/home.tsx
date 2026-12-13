@@ -1,4 +1,4 @@
-import { Badge, Card, CardContent, CardDescription, CardHeader, CardTitle, Skeleton } from '@kit/ui'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle, Skeleton } from '@kit/ui'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { Boxes, Building2, Palette } from 'lucide-react'
@@ -62,13 +62,7 @@ export function AdminHomePage() {
               <Palette className="size-4" />
               {m.navDesignSystem}
             </CardDescription>
-            <CardTitle className="text-base font-medium">
-              {me.data?.platformRole ? (
-                <Badge variant="outline">{me.data.platformRole}</Badge>
-              ) : (
-                '—'
-              )}
-            </CardTitle>
+            <CardTitle className="text-base font-medium">{m.navDesignSystem}</CardTitle>
           </CardHeader>
           <CardContent>
             <Link
@@ -89,13 +83,6 @@ export function AdminHomePage() {
         <CardContent className="space-y-1 text-sm text-muted-foreground">
           <div>
             {m.email}: {me.data?.email ?? '—'}
-          </div>
-          <div>
-            {m.me}: <span className="font-mono text-xs">{me.data?.subject}</span>
-          </div>
-          <div>platformRole: {me.data?.platformRole ?? 'null'}</div>
-          <div>
-            {m.authMethod}: {me.data?.authMethod ?? '—'}
           </div>
         </CardContent>
       </Card>

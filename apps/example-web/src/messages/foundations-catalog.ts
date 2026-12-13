@@ -2,6 +2,12 @@ export type FoundationsMessages = {
   dsFoundations: string
   dsFoundationsDesc: string
   dsForms: string
+  dsTanstackDesc: string
+  dsFormExample: string
+  dsTableExample: string
+  dsMarkdownExample: string
+  dsFormExampleHint: string
+  dsTableExampleHint: string
   dsTabs: string
   dsTabsDesc: string
   dsTabsFirst: string
@@ -22,6 +28,12 @@ export const foundationsEn: FoundationsMessages = {
   dsFoundations: 'Foundations',
   dsFoundationsDesc: 'Color tokens, type, radius (shadcn CSS variables)',
   dsForms: 'Forms',
+  dsTanstackDesc: 'Explore forms, tables, formatted text and shortcuts.',
+  dsFormExample: 'Form example',
+  dsTableExample: 'Table example',
+  dsMarkdownExample: 'Formatted text',
+  dsFormExampleHint: 'Create notes from your workspace.',
+  dsTableExampleHint: 'Search, sort and filter your notes.',
   dsTabs: 'Tabs',
   dsTabsDesc: 'Switch between panels with the arrow keys.',
   dsTabsFirst: 'First',
@@ -42,6 +54,12 @@ export const foundationsFr: FoundationsMessages = {
   dsFoundations: 'Fondations',
   dsFoundationsDesc: 'Tokens couleur, typo, radius (CSS variables shadcn)',
   dsForms: 'Formulaires',
+  dsTanstackDesc: 'Découvrez les formulaires, tableaux, textes et raccourcis.',
+  dsFormExample: 'Exemple de formulaire',
+  dsTableExample: 'Exemple de tableau',
+  dsMarkdownExample: 'Texte mis en forme',
+  dsFormExampleHint: 'Créez des notes à partir de votre espace.',
+  dsTableExampleHint: 'Recherchez, triez et filtrez vos notes.',
   dsTabs: 'Onglets',
   dsTabsDesc: 'Changez de panneau avec les touches fléchées.',
   dsTabsFirst: 'Premier',

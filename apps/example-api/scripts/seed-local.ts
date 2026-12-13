@@ -19,6 +19,7 @@ import { createDb, type KitD1Database, type KitD1Statement } from '@kit/db'
 import { schema } from '../src/db/schema'
 import { EXAMPLE_APP_ID } from '../src/lib/app-id'
 import { SEED_NOTES, SEED_USERS } from '../src/seed/demo-data'
+import { seedSampleBoard } from '../src/seed/sample-board'
 import { seedDemoDatabase } from '../src/seed/seed-db'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -139,6 +140,7 @@ async function main() {
   try {
     const db = createDb(d1, schema)
     const result = await seedDemoDatabase(db, { reset: RESET, environment: 'development' })
+    await seedSampleBoard(db, Date.now())
     // Local demo opt-in only; preserve an explicit disablement when reseeding.
     await db
       .insert(organizationRepresentationApps)
