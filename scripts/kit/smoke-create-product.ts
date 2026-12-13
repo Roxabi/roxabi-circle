@@ -14,6 +14,7 @@ import { join, resolve } from 'node:path'
 import { finished } from 'node:stream/promises'
 import { CommandFailure, gateFlags, productCommands, readUtf8 } from './lib/create-product-process'
 import { hermeticGitEnv } from './lib/hermetic-git'
+import { checkProductMigrations } from './lib/product-migrations'
 import { tempDir } from './lib/self-test'
 
 const root = resolve(import.meta.dir, '../..')
@@ -239,12 +240,9 @@ async function smoke(realOrigin?: string) {
         }
       }
       await checkPoison()
-      const migrations = await commands.run(
-        'diff',
-        ['-qr', 'apps/starter-api/migrations', 'apps/sample-api/migrations'],
-        { cwd: tree, ...noOutput },
+      await checkProductMigrations(tree, 'apps/sample-api', join(tmp, `${label}-schema`), (args) =>
+        commands.checked('bun', args, { cwd: tree, env }),
       )
-      assert.equal(migrations.code, 0, `${label} migration bytes`)
       // Path-mode dogfood exercises the actual generated Product, not a hand-planted fixture.
       await commands.checked(
         'bun',
