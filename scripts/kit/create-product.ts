@@ -395,6 +395,10 @@ async function main(args: string[]) {
     await commands.checked('bun', ['install'])
     for (const app of appPaths) await gitInherit('add', '--', `${app}/package.json`)
     await commands.checked('bun', [...gateFlags, 'scripts/kit/configure-product-dependabot.ts'])
+    // The commit hook checks formatting without rewriting files: format generated files first.
+    const format = ['x', '--no-install', 'biome', 'check', '--write', '--files-ignore-unknown=true']
+    const generated = [...appPaths, 'config/product/deploy-gate.json', 'docs/product']
+    await commands.checked('bun', [...format, '--no-errors-on-unmatched', '--', ...generated])
     await commands.checked('bun', ['run', 'zero-edit'])
     await gitInherit(
       'add',
