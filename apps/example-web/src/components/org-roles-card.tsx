@@ -1,12 +1,4 @@
 import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
   Badge,
   Button,
   Card,
@@ -14,6 +6,7 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
+  ConfirmationDialog,
   Input,
   Label,
   Select,
@@ -24,7 +17,7 @@ import {
   SelectValue,
   Skeleton,
 } from '@kit/ui'
-import { useMemo, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { apiErrorToMessage } from '../lib/api'
 import { useLocale } from '../lib/locale'
@@ -45,6 +38,25 @@ export function OrgRolesCard({ orgId, roles }: { orgId: string; roles: OrgRolesQ
   const [newRoleKey, setNewRoleKey] = useState('')
   const [newRoleName, setNewRoleName] = useState('')
   const [pendingDeleteRoleId, setPendingDeleteRoleId] = useState<string | null>(null)
+  const mounted = useRef(false)
+  const currentOrg = useRef(orgId)
+  useLayoutEffect(() => {
+    currentOrg.current = orgId
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [orgId])
+  const deleteOpenerRef = useRef<HTMLButtonElement>(null)
+  const roleKeyRef = useRef<HTMLInputElement>(null)
+  const deleteReturnFocusRef = useMemo(
+    () => ({
+      get current() {
+        return deleteOpenerRef.current?.isConnected ? deleteOpenerRef.current : roleKeyRef.current
+      },
+    }),
+    [],
+  )
   /** Optimistic grant access while PATCH is in flight — key `${roleId}:${moduleId}`. */
   const [optimisticAccess, setOptimisticAccess] = useState<Record<string, OrgRoleGrantInput>>({})
 
@@ -88,6 +100,7 @@ export function OrgRolesCard({ orgId, roles }: { orgId: string; roles: OrgRolesQ
               <Label htmlFor="role-key">{m.orgRoleKey}</Label>
               <Input
                 id="role-key"
+                ref={roleKeyRef}
                 value={newRoleKey}
                 onChange={(e) => setNewRoleKey(e.target.value)}
                 placeholder="lead"
@@ -164,7 +177,10 @@ export function OrgRolesCard({ orgId, roles }: { orgId: string; roles: OrgRolesQ
                             size="sm"
                             variant="outline"
                             disabled={deleteRole.isPending}
-                            onClick={() => setPendingDeleteRoleId(r.id)}
+                            onClick={(event) => {
+                              deleteOpenerRef.current = event.currentTarget
+                              setPendingDeleteRoleId(r.id)
+                            }}
                           >
                             {m.delete}
                           </Button>
@@ -248,46 +264,34 @@ export function OrgRolesCard({ orgId, roles }: { orgId: string; roles: OrgRolesQ
         </CardContent>
       </Card>
 
-      <AlertDialog
+      <ConfirmationDialog
         open={!!pendingDeleteRoleId}
         onOpenChange={(v) => {
           if (!v) setPendingDeleteRoleId(null)
         }}
+        title={m.delete}
+        description={m.confirmDeleteRole}
+        labels={{ confirm: m.delete, cancel: m.cancel, pending: m.loading }}
+        returnFocusRef={deleteReturnFocusRef}
+        onConfirm={async () => {
+          if (!pendingDeleteRoleId) return
+          await deleteRole.mutateAsync(pendingDeleteRoleId)
+          if (mounted.current && currentOrg.current === orgId) toast.success(m.roleDeleted)
+        }}
+        onError={(e) => {
+          if (mounted.current && currentOrg.current === orgId)
+            toast.error(m.error, { description: apiErrorToMessage(e, m) })
+        }}
       >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{m.delete}</AlertDialogTitle>
-            <AlertDialogDescription>{m.confirmDeleteRole}</AlertDialogDescription>
-          </AlertDialogHeader>
-          {pendingDeleteRole ? (
-            <p className="text-sm font-medium">
-              {pendingDeleteRole.name}{' '}
-              <span className="font-mono text-xs text-muted-foreground">
-                ({pendingDeleteRole.key})
-              </span>
-            </p>
-          ) : null}
-          <AlertDialogFooter>
-            <AlertDialogCancel>{m.cancel}</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              disabled={deleteRole.isPending}
-              onClick={() =>
-                pendingDeleteRoleId &&
-                deleteRole.mutate(pendingDeleteRoleId, {
-                  onSuccess: () => {
-                    toast.success(m.roleDeleted)
-                    setPendingDeleteRoleId(null)
-                  },
-                  onError: (e) => toast.error(m.error, { description: apiErrorToMessage(e, m) }),
-                })
-              }
-            >
-              {m.delete}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+        {pendingDeleteRole ? (
+          <p className="text-sm font-medium">
+            {pendingDeleteRole.name}{' '}
+            <span className="font-mono text-xs text-muted-foreground">
+              ({pendingDeleteRole.key})
+            </span>
+          </p>
+        ) : null}
+      </ConfirmationDialog>
     </>
   )
 }

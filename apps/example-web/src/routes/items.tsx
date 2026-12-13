@@ -1,28 +1,17 @@
 import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
   Button,
+  ConfirmationDialog,
   Dialog,
   DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  Empty,
-  EmptyContent,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyTitle,
   Field,
   FieldLabel,
   Input,
-  Skeleton,
+  StateBlock,
+  StateRegion,
   Table,
   TableBody,
   TableCell,
@@ -34,7 +23,7 @@ import {
 import { useForm } from '@tanstack/react-form'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Pencil, Plus, Trash2 } from 'lucide-react'
-import { useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { PageHeader } from '../components/app-shell'
 import { apiErrorToMessage, apiFetch } from '../lib/api'
@@ -50,6 +39,16 @@ export function ItemsPage() {
   const [editItem, setEditItem] = useState<Item | null>(null)
   const [pendingDelete, setPendingDelete] = useState<Item | null>(null)
   const [q, setQ] = useState('')
+  const createRef = useRef<HTMLButtonElement>(null)
+  const deleteOpenerRef = useRef<HTMLButtonElement>(null)
+  const deleteReturnFocusRef = useMemo(
+    () => ({
+      get current() {
+        return deleteOpenerRef.current?.isConnected ? deleteOpenerRef.current : createRef.current
+      },
+    }),
+    [],
+  )
 
   const itemsQueryKey = ['items', q] as const
 
@@ -103,9 +102,7 @@ export function ItemsPage() {
     onSuccess: async () => {
       await qc.invalidateQueries({ queryKey: itemsQueryKey })
       toast.success(m.itemDeleted)
-      setPendingDelete(null)
     },
-    onError: (e) => toast.error(m.error, { description: apiErrorToMessage(e, m) }),
   })
 
   const createForm = useForm({
@@ -143,7 +140,7 @@ export function ItemsPage() {
         title={m.itemsTitle}
         description={m.itemsDescription}
         actions={
-          <Button type="button" onClick={() => setCreateOpen(true)}>
+          <Button ref={createRef} type="button" onClick={() => setCreateOpen(true)}>
             <Plus className="size-4" />
             {m.itemCreate}
           </Button>
@@ -155,66 +152,79 @@ export function ItemsPage() {
         placeholder={m.itemSearchPlaceholder}
         className="max-w-sm"
       />
-      {items.isLoading ? (
-        <Skeleton className="h-40 w-full" />
-      ) : items.isError ? (
-        <p className="text-sm text-destructive">{apiErrorToMessage(items.error, m)}</p>
-      ) : rows.length === 0 ? (
-        <Empty>
-          <EmptyHeader>
-            <EmptyTitle>{m.itemEmptyTitle}</EmptyTitle>
-            <EmptyDescription>{m.itemEmptyDescription}</EmptyDescription>
-          </EmptyHeader>
-          <EmptyContent>
-            <Button type="button" onClick={() => setCreateOpen(true)}>
-              {m.itemCreate}
-            </Button>
-          </EmptyContent>
-        </Empty>
-      ) : (
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>{m.itemCode}</TableHead>
-              <TableHead>{m.itemLabel}</TableHead>
-              <TableHead>{m.itemActive}</TableHead>
-              <TableHead className="w-28" />
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {rows.map((row) => (
-              <TableRow key={row.id}>
-                <TableCell className="font-mono text-sm">{row.code}</TableCell>
-                <TableCell className="font-medium">{row.label}</TableCell>
-                <TableCell>{row.active ? m.itemActiveYes : m.itemActiveNo}</TableCell>
-                <TableCell className="text-right">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    onClick={() => {
-                      setEditItem(row)
-                      editForm.setFieldValue('label', row.label)
-                      editForm.setFieldValue('description', row.description)
-                      editForm.setFieldValue('active', row.active)
-                    }}
-                  >
-                    <Pencil className="size-4" />
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    onClick={() => setPendingDelete(row)}
-                  >
-                    <Trash2 className="size-4" />
-                  </Button>
-                </TableCell>
+      <StateRegion
+        label={m.itemsTitle}
+        announcement={
+          items.isLoading ? m.loading : !items.isError && rows.length === 0 ? m.itemEmptyTitle : ''
+        }
+      >
+        {items.isLoading ? (
+          <StateBlock state="loading" title={m.loading} />
+        ) : items.isError ? (
+          <StateBlock
+            state="error"
+            title={m.loadFailed}
+            description={apiErrorToMessage(items.error, m)}
+          />
+        ) : rows.length === 0 ? (
+          <StateBlock
+            state="empty"
+            title={m.itemEmptyTitle}
+            description={m.itemEmptyDescription}
+            action={
+              <Button type="button" onClick={() => setCreateOpen(true)}>
+                {m.itemCreate}
+              </Button>
+            }
+          />
+        ) : (
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>{m.itemCode}</TableHead>
+                <TableHead>{m.itemLabel}</TableHead>
+                <TableHead>{m.itemActive}</TableHead>
+                <TableHead className="w-28" />
               </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      )}
+            </TableHeader>
+            <TableBody>
+              {rows.map((row) => (
+                <TableRow key={row.id}>
+                  <TableCell className="font-mono text-sm">{row.code}</TableCell>
+                  <TableCell className="font-medium">{row.label}</TableCell>
+                  <TableCell>{row.active ? m.itemActiveYes : m.itemActiveNo}</TableCell>
+                  <TableCell className="text-right">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      onClick={() => {
+                        setEditItem(row)
+                        editForm.setFieldValue('label', row.label)
+                        editForm.setFieldValue('description', row.description)
+                        editForm.setFieldValue('active', row.active)
+                      }}
+                    >
+                      <Pencil className="size-4" />
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      onClick={(event) => {
+                        deleteOpenerRef.current = event.currentTarget
+                        setPendingDelete(row)
+                      }}
+                    >
+                      <Trash2 className="size-4" />
+                    </Button>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+      </StateRegion>
 
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
         <DialogContent>
@@ -324,22 +334,20 @@ export function ItemsPage() {
         </DialogContent>
       </Dialog>
 
-      <AlertDialog open={!!pendingDelete} onOpenChange={(o) => !o && setPendingDelete(null)}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{m.itemDeleteConfirmTitle}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {pendingDelete ? `${pendingDelete.code} — ${pendingDelete.label}` : ''}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{m.cancel}</AlertDialogCancel>
-            <AlertDialogAction onClick={() => pendingDelete && deleteItem.mutate(pendingDelete.id)}>
-              {m.delete}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <ConfirmationDialog
+        open={!!pendingDelete}
+        onOpenChange={(open) => {
+          if (!open) setPendingDelete(null)
+        }}
+        title={m.itemDeleteConfirmTitle}
+        description={pendingDelete ? `${pendingDelete.code} — ${pendingDelete.label}` : ''}
+        labels={{ confirm: m.delete, cancel: m.cancel, pending: m.loading }}
+        returnFocusRef={deleteReturnFocusRef}
+        onConfirm={async () => {
+          if (pendingDelete) await deleteItem.mutateAsync(pendingDelete.id)
+        }}
+        onError={(e) => toast.error(m.error, { description: apiErrorToMessage(e, m) })}
+      />
     </div>
   )
 }

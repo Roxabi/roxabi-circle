@@ -19,6 +19,7 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 
 ### Example App
 
+- Added accessible state blocks, confirmation dialogs, sortable headers and segmented controls to `@kit/ui`, with Example App adoption.
 - Removed the legacy showcase domain from production configuration. Public signup stays closed,
   and an Example App web deployment now requires an explicit API URL.
 - Task comment drafts stay with the Organization and task they were written for.
