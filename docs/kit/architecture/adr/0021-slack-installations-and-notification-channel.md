@@ -3,7 +3,7 @@ title: 'ADR-0021 — Installations Slack et Channel de notifications'
 status: accepted
 normative: true
 date: 2026-10-22
-amended: 2026-12-12
+amended: 2026-12-13
 axial: false
 related:
   - AGENTS.md
@@ -23,6 +23,7 @@ related:
   - 'Roxabi/roxabi-boilerplate-cf#462'
 summary: 'Slack installations, User links and notification Channel'
 supersedes_notes: >
+  2026-12-13: Accès utilisateur personnel opt-in aux huddles. Amendement accepté.
   2026-12-12: Audience privée ouverte aux bots du workspace, par appel. Amendement accepté.
   2026-12-10: Contrôle atomique de l’autorité à l’installation Slack. Amendement accepté.
   2026-12-10: Vérification bornée de l’audience d’un canal Slack. Amendement accepté.
@@ -40,19 +41,18 @@ Les notes de conception liées sont non normatives ; les décisions restent cont
 
 ## Mention d’un User
 
-Le Package implémente la mention ; l’App d’exemple n’en demande pas dans ses envois.
+Le Package permet à une Organization destination de mentionner un User ; l’App d’exemple ne l’utilise pas.
+Le Channel reçoit la référence User stable de l’App, relue dans la tentative, jamais un identifiant Slack ou un checkpoint comme adresse.
 
-Une Organization destination peut nommer un User par une mention Slack réelle. C’est une capacité du Kit. L’entrée du Channel porte la référence User stable de l’App, relue dans la tentative. Un identifiant Slack issu d’un checkpoint antérieur n’est pas une adresse.
-
-Dans la même tentative, le Kit résout dans cet ordre : liaison OIDC explicite, sinon email vérifié sur le workspace de l’installation.
-Une mention appelle `users.info` dans cette tentative pour les deux branches, liaison OIDC comprise. Le DM n’appelle `users.info` que pour un hint email. Un identifiant stocké, même lié, n’est pas revalidé sans cet appel.
-Une panne transitoire, dont un 429, suit la règle DM : `retryable`, aucun POST, aucune mention.
-Seule l’absence ou le rejet définitif d’identité donne le nom du User en texte échappé, sans mention. Le champ email n’entre ni dans le post, ni dans le fallback, ni dans un bloc, ni dans un libellé, ni dans le journal, ni dans l’audit. Un nom absent n’est pas remplacé par l’email.
-La mention est typée. Seul un identifiant revalidé dans cette tentative devient `<@U…>`. Le texte non fiable reste échappé.
-`<!channel>`, `<!here>`, `<!everyone>`, une mention de groupe et leurs formes à libellé (`<!channel|…>`, `<!subteam^…|…>`) restent impossibles : le rendu n’émet pas ces jetons, et l’échappement empêche un texte appelant de les produire. Pas de ping de masse.
-Une mention révèle aux lecteurs du canal, invités et membres Slack Connect compris, que ce User a une identité Slack dans ce workspace. L’audit enregistre la mention et la génération, jamais l’email.
-Preuves : l’OIDC prime sur l’email et les deux branches appellent `users.info` ; un compte désactivé ou un identifiant qui n’est plus le sien n’est pas mentionné ; un 429 ou une panne n’émet pas de mention et reste `retryable`.
-Un email non vérifié ne résout pas. Le post, le fallback, les blocs, le libellé, le journal et l’audit n’ont pas d’email. Une entrée qui porte un identifiant Slack est refusée. `<!channel>`, `<!here>`, `<!everyone>`, `<!subteam^` et leurs formes à libellé ne sont jamais émis.
+Dans la même tentative, la liaison OIDC explicite prime sur l’email vérifié du workspace.
+Les deux branches de mention appellent `users.info` ; le DM ne l’appelle que pour un hint email.
+Un compte désactivé ou une identité rejetée n’est pas mentionné. Un 429 ou une panne transitoire reste `retryable`, sans POST.
+Seule une identité absente ou définitivement rejetée donne le nom échappé, jamais l’email, comme fallback.
+L’email n’entre ni dans le post, le fallback, les blocs, les libellés, le journal ou l’audit.
+Seul un identifiant revalidé devient `<@U…>` ; le texte non fiable est échappé.
+Les mentions de masse ou de groupe, avec ou sans libellé, ne sont jamais émises.
+La mention révèle l’identité Slack aux lecteurs du canal, invités et membres Slack Connect compris.
+L’audit enregistre la mention et la génération, jamais l’email.
 
 ## Contexte et décision
 
@@ -108,15 +108,13 @@ Pour `kind:'user'`, il reçoit le User App courant, résout/revalide lui-même l
 
 ### Lecture d'historique
 
-Amendement accepté le 2026-12-09. Le statut de l'ADR reste `accepted`.
-
-`readChannelHistory` lit une page de l'historique d'un Slack channel déjà accepté par `checkChannel` pour cette Slack installation. La fenêtre est `[oldest, latest)` : `oldest` inclus, `latest` exclu.
+Amendement accepté le 2026-12-09. `readChannelHistory` lit une page d'un Slack channel accepté par `checkChannel`, dans `[oldest, latest)` : `oldest` inclus, `latest` exclu.
 
 `conversations.history` est appelé avec `inclusive=true`, puis tout message dont `ts < oldest` ou `ts >= latest` est écarté. La page fait 100 messages par défaut et 200 au plus. Le curseur suivant est scellé sur le Deployment, l'Organization, l'installation et la génération. Un curseur d'une autre installation, ou un curseur de liste, ne part pas chez Slack.
 
 Pour chaque message de cette page dont `reply_count` est positif, un appel `conversations.replies` de la même taille ramène les réponses du fil qui sont dans la fenêtre. Le curseur de réponses n'est pas suivi. Une réponse dont le parent est hors fenêtre n'est pas découverte.
 
-La sortie porte l'horodatage, l'horodatage de fil, le subtype, l'identifiant Slack de l'auteur, le texte, le nombre de réponses et les identifiants de fichiers. Jamais le contenu d'un fichier, jamais le corps fournisseur. Une métadonnée n'est relue que comme type d'événement et identifiant opaque.
+La sortie porte horodatage, fil, subtype, auteur Slack, texte, nombre de réponses et identifiants de fichiers, jamais leur contenu ni le corps fournisseur. Une métadonnée ne porte que type et identifiant opaque.
 
 `postMessage` accepte une métadonnée optionnelle : `eventType` (`[A-Za-z0-9_-]{1,64}`) et `id` (`[A-Za-z0-9_-]{1,128}`). Le corps envoyé est `{ event_type, event_payload: { id } }`. Aucun autre champ.
 
@@ -126,27 +124,44 @@ Pas de lecture cross-org : l'installation est rechargée par Organization, ident
 
 ### Vérification de l’audience d’un canal Slack
 
-Pour un envoi réservé aux membres internes, l’App appelle `checkChannelAudience` dans la tentative,
-sur les mêmes Organization, génération de Slack installation et canal. Seul `internal_only` permet
-de continuer. `postMessage` ne lance pas cette vérification. Pas de nouveau scope ni de
-réinstallation : `channels:read`, `groups:read` et `users:read` suffisent.
+Pour un envoi interne, l’App appelle `checkChannelAudience` dans la tentative avec les mêmes
+Organization, génération d’installation et canal ; seul `internal_only` permet de continuer.
+`postMessage` ne le lance pas. Sans nouveau scope ni réinstallation, `channels:read`,
+`groups:read` et `users:read` suffisent.
 
-Un canal partagé ou en cours de partage donne `external_member`. Au plus trois pages de
-`conversations.members` et 25 appels `users.info`, sans cache ; un curseur restant à la borne ou
-plus de 25 membres donne `audience_too_large`. Un invité donne `guest_member`, un membre d’un autre
-workspace `external_member`, une lecture incomplète ou en échec `audience_unreadable` : 429
-retryable, `missing_scope` et `not_in_channel` permanents. Aucune identité de membre ne sort.
+Canal partagé ou en cours de partage : `external_member`. Au plus trois pages
+`conversations.members` et 25 `users.info`, sans cache ; curseur restant ou plus de 25 membres :
+`audience_too_large`. Invité : `guest_member` ; membre d’un autre workspace : `external_member` ;
+lecture incomplète ou en échec : `audience_unreadable`. 429 reste retryable,
+`missing_scope` et `not_in_channel` permanents. Aucune identité de membre ne sort.
 
-Par défaut, seuls les membres à part entière et le bot de l’installation sont admis.
-Amendement 2026-12-12 : un second argument `{ audiencePolicy: 'private_workspace_bots' }` laisse
-les managers d’un canal privé choisir ses apps sans liste d’identités ; une valeur inconnue est
-refusée sans appel. Un canal public donne `audience_unreadable`, même sans autre bot. Un autre
-compte n’entre que si Slack le marque bot du workspace de l’installation, ce qui ne dit ni qui
-l’exploite ni où il traite les données ; supprimé, invité ou externe, il est refusé. Entrée,
-contrôles, humains, codes et résultat restent ; un champ homonyme de l’entrée n’est jamais lu.
+Par défaut seuls les membres à part entière et le bot de l’installation sont admis.
+Amendement 2026-12-12 : `{ audiencePolicy: 'private_workspace_bots' }` en second argument
+laisse les managers choisir les apps d’un canal privé ; valeur inconnue refusée sans appel.
+Un canal public donne `audience_unreadable`, même sans autre bot. Les autres comptes doivent
+être marqués bots du workspace de l’installation ; supprimés, invités et externes sont refusés.
+Cela ne prouve ni l’exploitant ni le lieu de traitement du bot. Les autres contrôles et résultats
+restent inchangés ; un champ homonyme dans l’entrée n’est pas lu.
 
-Le verdict porte sur les membres listés, pas sur tous les lecteurs possibles d’un canal public.
+Le verdict porte sur les membres listés, pas tous les lecteurs possibles d’un canal public.
 Lecture et envoi ne sont pas atomiques ; l’App ne conserve pas le verdict entre tentatives.
+
+### Accès personnel aux huddles
+
+Amendement accepté le 2026-12-13. `@kit/slack/huddles` est serveur et opt-in, sans changement
+des scopes bot ou OIDC ni migration Kit. L'App possède session, state OAuth expirant à usage
+unique, consentements, stockage et droits de destination. Le Package échange le code sur
+l'origine Slack fixe, vérifie app, équipe, identité et scopes utilisateur, et ne retourne qu'un
+token chiffré lié au Deployment, à l'Organization, à l'installation et sa génération, au
+workspace, au User, User Slack, membership et consentement. La révocation ne touche que ce token.
+
+Les scopes sont `files:read`, et `read` et `history` pour `im`, `mpim`, `channels` et `groups`.
+L'App vérifie le grant actif avant chaque appel de découverte ou relecture ; une révocation
+concurrente ne rappelle pas un appel déjà parti. La découverte bornée retourne des références ;
+la relecture exige le canevas exact, sa transcription liée, la conversation et une preuve
+fournisseur complète de présence, à défaut celle d'un huddle terminé lié au canevas.
+Preuve absente ou ambiguë : aucun document ; aucun texte de message ordinaire ne sort.
+Tests sur fournisseur simulé, sans parcours sur compte réel attesté.
 
 ### `@kit/slack/notifications` : interface spécialisée, cœur minimal
 
