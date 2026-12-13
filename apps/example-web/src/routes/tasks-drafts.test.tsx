@@ -119,7 +119,10 @@ it('separates drafts for the same task across organizations', async () => {
 })
 
 it('refreshes only the submitted target and preserves a draft written after switching', async () => {
-  const { promise, resolve } = Promise.withResolvers<unknown>()
+  let resolve!: (value: unknown) => void
+  const promise = new Promise<unknown>((done) => {
+    resolve = done
+  })
   const { user, queryClient } = setup(() => promise)
   const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
   await user.click(await screen.findByText('Task a'))
