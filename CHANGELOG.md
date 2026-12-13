@@ -18,6 +18,18 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
   `config/product/coverage-partitions.txt` (up to 6) or recalibrate its
   `config/product/coverage-file-weights.json` entry before the part times out.
 
+### Slack
+
+- `@kit/slack` `checkChannelAudience` accepts an optional second argument,
+  `{ audiencePolicy: 'private_workspace_bots' }`, for one call. In a private, unshared channel
+  it also admits active bots of the installation's workspace; a public channel is refused as
+  `audience_unreadable`. Workspace membership does not show who runs a bot or where it
+  processes data. The input and outcome types are unchanged, and calls without the second
+  argument keep their behaviour (go-silex/unkillable-kit#682).
+- **Product action:** None unless the method is passed by reference where the caller supplies a
+  second argument, such as `addresses.map(slack.checkChannelAudience)`. Then wrap it as
+  `(input) => slack.checkChannelAudience(input)`.
+
 ## unkillable-kit/v0.34.1 — 2026-12-12
 
 ### Telemetry

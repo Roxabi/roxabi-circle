@@ -56,7 +56,7 @@ export function createSlack(options: SlackOptions): Slack {
     unlinkUser: (input) => unlinkUser(ctx, input),
     listChannels: (input) => listChannels(ctx, input),
     checkChannel: (input) => checkChannel(ctx, input),
-    checkChannelAudience: (input) => checkChannelAudience(ctx, input),
+    checkChannelAudience: (input, options) => checkChannelAudience(ctx, input, options),
     postMessage: (input) => postMessage(ctx, input),
     readChannelHistory: (input) => readChannelHistory(ctx, input),
     mentionOnChannel: (input) => mentionOnChannel(ctx, input),
