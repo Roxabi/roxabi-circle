@@ -4,6 +4,10 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 
 ## Unreleased
 
+### Example App
+
+- Task comment drafts stay with the Organization and task they were written for.
+
 ### Tooling
 
 - Pre-push self-tests now accept a symlinked temporary directory on macOS. Cases that
