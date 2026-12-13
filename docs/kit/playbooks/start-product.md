@@ -84,7 +84,7 @@ A product has one parent and does not add a remote to its grandparent. Kit HEAD 
 ## Project foundations and first issue
 
 1. Decide the authentication surfaces (session cookie or `sk_`), and choose organization modules and roles if the product is multi-tenant ([ADR-0003](../architecture/adr/0003-multi-tenant-rbac-modules.md)).
-2. Compose `@kit/ui` in `apps/<product>-web`; product CSS token overrides are allowed. Inventory environment variables for the product apps, not only `example-api`.
+2. Compose `@kit/ui` in `apps/<product>-web`; see the [theme recipe](../ui-kit.md#product-theme-recipe). Inventory Product App environment variables for API and UI.
 3. Capture the product brief in `docs/product/*`, then open the tracker and GitHub issues.
    The product agent entry point is `docs/product/AGENTS.md`; the kit `AGENTS.md` routes agents to it when present.
 4. Implement under `apps/<product>-*` and Product workflows. For APIs, [sync Kit schema](../kit-schema-sync.md#happy-path-greenfield) to keep recorded sets; Kit `validate:full` does not check the Product manifest. If Better Auth is mounted without `audit`, run once with `--modules` naming `core`, `audit` and every recorded set (see [mount contract](../product-consumer-contract.md#better-auth-mount)).
