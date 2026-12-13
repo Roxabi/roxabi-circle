@@ -8,6 +8,7 @@
     "apps/example-web/",
     "apps/starter-api/",
     "apps/starter-web/",
+    "apps/starter-web-shell/",
     "apps/mcp-example/",
     "config/kit/",
     "scripts/kit/",
@@ -21,6 +22,7 @@
     "example-web",
     "starter-api",
     "starter-web",
+    "starter-web-shell",
     "mcp-example"
   ],
   "protected_files": [

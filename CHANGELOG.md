@@ -41,6 +41,11 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 
 ### Tooling
 
+- `create-product --web-shell` generates the web App from the new Kit App `apps/starter-web-shell`:
+  an application shell on `@kit/ui` with sign-in and sign-out, an Organization switcher that drops
+  cached App data, App-defined sidebar navigation, theme and language choices, and loading, error
+  and not-found pages. Its identity lives in `src/identity/`. `--web` still generates the minimal
+  starter. Products carry the new Kit App after an upgrade unless they declare it omitted.
 - Pre-commit checks staged content without rewriting the index or worktree. Formatting and lint
   errors stop the commit with a fix command.
 - **Product action:** Fix the reported files and stage them before retrying the commit.

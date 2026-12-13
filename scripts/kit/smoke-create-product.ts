@@ -80,7 +80,7 @@ async function smoke(realOrigin?: string) {
       const base = await git(tree, 'rev-parse', 'HEAD')
       async function plantPoison() {
         // Ignored local files must never be copied, even if the Product path is ignored too.
-        for (const kind of ['api', 'web']) {
+        for (const kind of ['api', 'web', 'web-shell']) {
           mkdirSync(join(tree, `apps/starter-${kind}/.turbo`), { recursive: true })
           for (const path of poisonPaths) {
             writeFileSync(join(tree, `apps/starter-${kind}`, path), `${poison}${kind}\n`)
@@ -197,13 +197,15 @@ async function smoke(realOrigin?: string) {
         )
         for (const kind of ['web', 'mcp']) {
           const app = join(tree, `apps/sample-${kind}`)
-          if (flags.includes(`--${kind}`))
+          if (flags.some((flag) => flag.startsWith(`--${kind}`)))
             assert.ok(
               statSync(join(app, 'package.json'), { throwIfNoEntry: false })?.isFile(),
               `${label} missing ${kind === 'mcp' ? 'MCP' : kind}`,
             )
           else assert.ok(!existsSync(app), `${label} unexpected ${kind === 'mcp' ? 'MCP' : kind}`)
         }
+        const shell = existsSync(join(tree, 'apps/sample-web/src/identity/identity.ts'))
+        assert.equal(shell, flags.includes('--web-shell'), `${label} web starter profile`)
       }
       checkApps()
       async function checkPoison() {
@@ -252,6 +254,7 @@ async function smoke(realOrigin?: string) {
     }
     await runCase('api', 'example/sample-api', false)
     await runCase('web', 'example/sample-web', false, ['--web'])
+    await runCase('web-shell', 'example/sample-web-shell', false, ['--web-shell'])
     await runCase('mcp', 'example/sample-mcp', false, ['--mcp'])
     const failure = await clone('gh-failure')
     const bin = join(tmp, 'bin')

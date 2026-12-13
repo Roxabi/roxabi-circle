@@ -1,0 +1,5 @@
+@import "@kit/ui/base.css";
+@import "./identity/tokens.css";
+
+@source "../../../packages/ui/src/**/*.{ts,tsx}";
+@source "./**/*.{ts,tsx}";
