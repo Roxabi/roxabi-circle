@@ -5,6 +5,7 @@ export type SegmentedControlProps = {
   label: string
   value: string
   onValueChange: (value: string) => void
+  onReselect?: (value: string) => void
   items: readonly { value: string; label: ReactNode; disabled?: boolean }[]
   className?: string
 }
@@ -13,6 +14,7 @@ export function SegmentedControl({
   label,
   value,
   onValueChange,
+  onReselect,
   items,
   className,
 }: SegmentedControlProps) {
@@ -22,6 +24,7 @@ export function SegmentedControl({
       value={[value]}
       onValueChange={(next) => {
         if (next[0] !== undefined) onValueChange(next[0])
+        else onReselect?.(value)
       }}
       variant="outline"
       spacing={0}

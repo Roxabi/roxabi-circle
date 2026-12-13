@@ -178,6 +178,29 @@ it('focuses the fallback after confirmation removes the opener', async () => {
   expect(screen.getByRole('button', { name: 'Create' })).toHaveFocus()
 })
 
+it('signals reselect without clearing the selected segment', async () => {
+  const user = userEvent.setup()
+  const onReselect = vi.fn()
+  const onValueChange = vi.fn()
+  render(
+    <SegmentedControl
+      label="Filter"
+      value="one"
+      onValueChange={onValueChange}
+      onReselect={onReselect}
+      items={[
+        { value: 'one', label: 'One' },
+        { value: 'two', label: 'Two' },
+      ]}
+    />,
+  )
+  const one = screen.getByRole('button', { name: 'One' })
+  await user.click(one)
+  expect(one).toHaveAttribute('aria-pressed', 'true')
+  expect(onValueChange).not.toHaveBeenCalled()
+  expect(onReselect).toHaveBeenCalledWith('one')
+})
+
 it('keeps one segment selected and navigates with arrow keys', async () => {
   const user = userEvent.setup()
   render(<SegmentsExample />)

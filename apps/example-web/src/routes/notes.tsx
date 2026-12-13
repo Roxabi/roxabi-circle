@@ -2,7 +2,7 @@ import { Button, ConfirmationDialog } from '@kit/ui'
 import { useHotkey } from '@tanstack/react-hotkeys'
 import { useSearch } from '@tanstack/react-router'
 import { Plus } from 'lucide-react'
-import { type MouseEvent, useMemo, useRef, useState } from 'react'
+import { type MouseEvent, useCallback, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { PageHeader } from '../components/app-shell'
 import { NotesCreateDialog } from '../components/notes-create-dialog'
@@ -53,6 +53,11 @@ export function NotesPage() {
     { preventDefault: true },
   )
 
+  const openDelete = useCallback((note: Note, opener: HTMLButtonElement) => {
+    deleteOpenerRef.current = opener
+    setPendingDelete(note)
+  }, [])
+
   function openCreate(event: MouseEvent<HTMLButtonElement>) {
     openerRef.current = event.currentTarget
     setOpen(true)
@@ -75,10 +80,7 @@ export function NotesPage() {
         key={JSON.stringify([noteId, reveal])}
         notes={notes}
         selectedNoteId={noteId}
-        onDelete={(note, opener) => {
-          deleteOpenerRef.current = opener
-          setPendingDelete(note)
-        }}
+        onDelete={openDelete}
         onCreate={openCreate}
       />
 

@@ -126,6 +126,26 @@ describe('ItemsPage deletion', () => {
     await user.click(within(dialog).getByRole('button', { name: en.delete }))
   }
 
+  it('announces the empty state through the existing status after deleting the last item', async () => {
+    let deleted = false
+    fetchMock.mockImplementation(
+      createApiDispatcher()
+        .on('GET', '/api/items', () => ({ items: deleted ? [] : [second] }))
+        .on('DELETE', '/api/items/i2', () => {
+          deleted = true
+          return {}
+        }).fetch,
+    )
+    wrap(meWith([adminOrg]), <ItemsPage />)
+    await screen.findByText('Second item')
+    const status = screen.getByRole('status')
+    await confirmSecond()
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    expect(screen.getByRole('status')).toBe(status)
+    expect(status).toHaveAttribute('aria-live', 'polite')
+    expect(status).toHaveTextContent(en.itemEmptyTitle)
+  })
+
   it('retains the item and confirmation on failure without an unhandled rejection', async () => {
     const error = new Error('delete failed')
     const errorToast = vi.spyOn(toast, 'error').mockImplementation(() => '')

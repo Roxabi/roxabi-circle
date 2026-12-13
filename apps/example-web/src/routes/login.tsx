@@ -135,6 +135,10 @@ export function LoginPage() {
             setError(null)
             if (value === 'magic') setMagicSent(false)
           }}
+          onReselect={(value) => {
+            setError(null)
+            if (value === 'magic') setMagicSent(false)
+          }}
           className="w-full [&>button]:flex-1"
         />
 

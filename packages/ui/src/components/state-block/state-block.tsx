@@ -9,6 +9,14 @@ import {
 } from '../ui/empty'
 import { Spinner } from '../ui/spinner'
 
+export function StateAnnouncement({ children }: { children: ReactNode }) {
+  return (
+    <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+      {children}
+    </div>
+  )
+}
+
 export type StateBlockProps = {
   state: 'loading' | 'empty' | 'error' | 'forbidden'
   title: ReactNode
@@ -32,6 +40,7 @@ export function StateBlock({
     <Empty
       className={className}
       role={announce ? (state === 'error' ? 'alert' : 'status') : undefined}
+      aria-live={announce && state !== 'error' ? 'polite' : undefined}
     >
       <EmptyHeader>
         {icon || state === 'loading' ? (

@@ -194,13 +194,14 @@ a polite status. `ConfirmationDialog` takes controlled `open`/`onOpenChange`, `t
 `description`, `labels` (`confirm`, `cancel`, `pending`), `onConfirm` and `onError`.
 Confirmation closes only after the action succeeds; rejection calls `onError` and keeps it open.
 Pass `returnFocusRef` with a connected fallback when the action can remove the opener.
-For transitions from a populated list, keep an App-owned status region mounted and use
-`announce={false}` on loading and empty blocks to avoid duplicate announcements.
+For transitions from a populated list, keep `StateAnnouncement` mounted, update its text,
+and use `announce={false}` on loading and empty blocks to avoid duplicate announcements.
 `SortableTableHead` accepts `direction`, `onSort`, `sortHint` and an App-localized
 `announcement` that changes with the sort; set `primary={false}` on secondary sorted columns
 and include their priority in the announcement. Use `TableHead` for unsortable columns.
 `SegmentedControl` takes a group `label`, `items`, `value` and `onValueChange`; it keeps
-one selection and supports arrow-key focus. All text is supplied by the App.
+one selection and supports arrow-key focus. Optional `onReselect(value)` runs when the selected
+segment is activated again, without clearing it. All text is supplied by the App.
 Existing `Empty`, `AlertDialog`, `TableHead` and `ToggleGroup` remain available for other compositions.
 `Tabs` + `TabsList` + `TabsTrigger` + `TabsContent` switch local panels.
 Set `activateOnFocus={false}` on `TabsList` for manual activation.

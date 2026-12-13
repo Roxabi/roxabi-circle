@@ -18,7 +18,11 @@ export {
   SortableTableHead,
   type SortableTableHeadProps,
 } from './components/sortable-table-head/sortable-table-head'
-export { StateBlock, type StateBlockProps } from './components/state-block/state-block'
+export {
+  StateAnnouncement,
+  StateBlock,
+  type StateBlockProps,
+} from './components/state-block/state-block'
 export * from './components/ui/alert'
 export * from './components/ui/alert-dialog'
 export * from './components/ui/avatar'

@@ -17,7 +17,7 @@ import {
   SelectValue,
   Skeleton,
 } from '@kit/ui'
-import { useMemo, useRef, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { apiErrorToMessage } from '../lib/api'
 import { useLocale } from '../lib/locale'
@@ -38,6 +38,15 @@ export function OrgRolesCard({ orgId, roles }: { orgId: string; roles: OrgRolesQ
   const [newRoleKey, setNewRoleKey] = useState('')
   const [newRoleName, setNewRoleName] = useState('')
   const [pendingDeleteRoleId, setPendingDeleteRoleId] = useState<string | null>(null)
+  const mounted = useRef(false)
+  const currentOrg = useRef(orgId)
+  useLayoutEffect(() => {
+    currentOrg.current = orgId
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [orgId])
   const deleteOpenerRef = useRef<HTMLButtonElement>(null)
   const roleKeyRef = useRef<HTMLInputElement>(null)
   const deleteReturnFocusRef = useMemo(
@@ -267,9 +276,12 @@ export function OrgRolesCard({ orgId, roles }: { orgId: string; roles: OrgRolesQ
         onConfirm={async () => {
           if (!pendingDeleteRoleId) return
           await deleteRole.mutateAsync(pendingDeleteRoleId)
-          toast.success(m.roleDeleted)
+          if (mounted.current && currentOrg.current === orgId) toast.success(m.roleDeleted)
         }}
-        onError={(e) => toast.error(m.error, { description: apiErrorToMessage(e, m) })}
+        onError={(e) => {
+          if (mounted.current && currentOrg.current === orgId)
+            toast.error(m.error, { description: apiErrorToMessage(e, m) })
+        }}
       >
         {pendingDeleteRole ? (
           <p className="text-sm font-medium">

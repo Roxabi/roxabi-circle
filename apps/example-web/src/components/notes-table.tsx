@@ -11,6 +11,7 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  StateAnnouncement,
   StateBlock,
   Table,
   TableBody,
@@ -134,6 +135,7 @@ export function NotesTable({
     features: listTableFeatures,
     data,
     columns,
+    getRowId: (row) => row.id,
     state: {
       globalFilter,
       columnFilters,
@@ -188,9 +190,9 @@ export function NotesTable({
         ) : null}
       </CardHeader>
       <CardContent>
-        <div role="status" className="sr-only" aria-atomic="true">
+        <StateAnnouncement>
           {statusMessage(notes, hasSourceData, m.loading, m.empty)}
-        </div>
+        </StateAnnouncement>
         {notes.isLoading ? (
           <StateBlock announce={false} state="loading" title={m.loading} />
         ) : notes.isError ? (
@@ -249,7 +251,7 @@ export function NotesTable({
                 const selected = row.original.id === selectedNoteId
                 return (
                   <TableRow
-                    key={row.id}
+                    key={row.original.id}
                     ref={selected ? revealSelectedNote : undefined}
                     aria-current={selected || undefined}
                     data-state={selected ? 'selected' : undefined}

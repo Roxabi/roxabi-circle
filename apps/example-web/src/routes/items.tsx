@@ -10,6 +10,7 @@ import {
   Field,
   FieldLabel,
   Input,
+  StateAnnouncement,
   StateBlock,
   Table,
   TableBody,
@@ -151,9 +152,9 @@ export function ItemsPage() {
         placeholder={m.itemSearchPlaceholder}
         className="max-w-sm"
       />
-      <div role="status" className="sr-only" aria-atomic="true">
+      <StateAnnouncement>
         {items.isLoading ? m.loading : !items.isError && rows.length === 0 ? m.itemEmptyTitle : ''}
-      </div>
+      </StateAnnouncement>
       {items.isLoading ? (
         <StateBlock announce={false} state="loading" title={m.loading} />
       ) : items.isError ? (
