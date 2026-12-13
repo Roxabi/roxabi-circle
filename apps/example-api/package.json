@@ -6,7 +6,8 @@
   "type": "module",
   "kitBetterAuth": "src/lib/better-auth.ts",
   "scripts": {
-    "dev": "wrangler dev",
+    "dev": "wrangler dev --local",
+    "dev:ai": "wrangler dev",
     "types": "wrangler types src/worker-configuration.d.ts --include-env=false",
     "typecheck": "wrangler types src/worker-configuration.d.ts --include-env=false --check && bun check --no-script --no-pretty -p tsconfig.json",
     "test": "vitest run",

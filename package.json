@@ -7,7 +7,8 @@
   ],
   "packageManager": "bun@1.4.5",
   "scripts": {
-    "dev": "turbo dev",
+    "dev": "turbo dev --filter=@kit/example-api --filter=@kit/example-web",
+    "smoke:quickstart": "bun --no-env-file --config=config/kit/bunfig.gates.toml --no-install scripts/kit/smoke-quickstart.ts",
     "build": "turbo build",
     "lint": "biome check --error-on-warnings . && bun --no-env-file --config=config/kit/bunfig.gates.toml --no-install run scripts/kit/check-vitest-workers.ts",
     "lint:fix": "biome check --write .",
