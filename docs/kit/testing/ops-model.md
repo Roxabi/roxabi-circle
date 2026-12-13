@@ -52,14 +52,13 @@ still requires the Package coverage receipts.
 
 Quality jobs and `ci` request five-minute timeouts; these neither prove the budget nor change Product timeouts. Root `package.json` owns the gate. Never remove controls, lower floors or weaken isolation to meet the budget.
 
-The Kit plan refuses over 20 jobs, GitHub Free's organization-wide concurrency limit; Products are exempt. Queueing still counts.
+The Kit plan refuses over 20 jobs, GitHub Free's organization-wide concurrency limit; Products are exempt.
 
 Measurement includes queueing, checkout, install, controls, reports, artifacts, receipts, join and cleanup. Cancellation, `always()` and cleanup can outlive timeouts; only hosted job and workflow timestamps with complete success prove ≤300 seconds.
 
 Record runner, cache and exit status. Distinguish cold task/transform caches from warm runs; a download hit is not a task hit. Kit and Product each need hosted proof.
 
 See the [shared Vitest worker policy](../testing.md) for CI defaults and Product adoption.
-`COVERAGE_CHANGED_BASE` is local and cannot execute Root.
 
 The Bun coverage plan checks inheritance and zero-edit with full Git history before install or
 matrix expansion. All producers depend on it; coverage uses Node. Final `ci` requires plan
@@ -77,9 +76,11 @@ Kit pushes, dispatch and local runs keep the full bar; Product push plans valida
 
 Unpartitioned Kit workspaces and Product Apps share ~90 s coverage groups; unmeasured
 Product Apps default to 30 s. Each runs native Vitest sequentially with its isolation, floors and
-workers. A Product verdict needs a positive measured floor. Each selected partitioned App gets
-weighted or natively sharded parts, merge and receipt. Local monolithic coverage is
-the reference ([ADR-0023](../architecture/adr/0023-ci-coverage-partitions.md)).
+workers. Each selected partitioned App gets weighted or natively sharded parts, merge and
+receipt. Keep each part 25 % under its timeout; past 75 % it warns but keeps its result:
+raise the count (up to 6) or recalibrate weights. Timing excludes job setup, upload and cleanup
+(seconds). Local monolithic coverage is the reference
+([ADR-0023](../architecture/adr/0023-ci-coverage-partitions.md)).
 
 Each workspace emits a receipt; a failed member turns the group red without stopping later ones. Before the next run clears `coverage/`, its report moves to a workspace-qualified path; receipts and reports stay separate.
 
@@ -91,10 +92,9 @@ with exact per-workspace receipt inventory and bindings. It accepts a skipped pa
 only when the recomputed selection is empty, including on full events; ordinary coverage keeps
 its PR-only empty-skip rule. Failed or cancelled producers do not pass.
 
-Kit-only `coverage-app-proof.yml` exercises the reusable workflow with two parts of
+Kit-only `coverage-app-proof.yml` runs the reusable workflow with two parts of
 `apps/mcp-example` on main pushes, dispatch and targeted PRs. Its isolated receipts cannot
-authorize the Root join or replace repository adoption proof. Only hosted measurements prove
-latency or billed usage.
+authorize the Root join or replace repository adoption proof.
 
 Receipt binding detects stale, foreign or incomplete execution, not malicious trusted workflow changes. The pinned artifact downloader fails on digest mismatch; digest validation does not replace the receipt join.
 

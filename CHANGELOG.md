@@ -9,6 +9,15 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 - Pre-push self-tests now accept a symlinked temporary directory on macOS. Cases that
   create non-UTF-8 filenames run on Linux, where those names can be created.
 
+### CI
+
+- A coverage part that ends less than 25 % under its five-minute job timeout emits one warning
+  annotation naming the App, part, duration and threshold. The part's result, RAW evidence and
+  merge are unchanged (go-silex/unkillable-kit#684).
+- **Product action:** None unless a part warns. Then raise that App's count in
+  `config/product/coverage-partitions.txt` (up to 6) or recalibrate its
+  `config/product/coverage-file-weights.json` entry before the part times out.
+
 ## unkillable-kit/v0.34.1 — 2026-12-12
 
 ### Telemetry

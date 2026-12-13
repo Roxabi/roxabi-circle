@@ -775,8 +775,10 @@ function kitJobBudget() {
   assert.equal(partitions.uses, './.github/workflows/coverage-app.yml')
   assert.equal(partitions.with?.indices, `\${{ toJson(matrix.partition.indices) }}`)
   assert.deepEqual(Object.keys(appWorkflow.jobs).sort(), ['merge', 'part'])
+  // One timeout value, so the axis adds no part job.
   assert.deepEqual(appWorkflow.jobs.part.strategy?.matrix, {
     index: `\${{ fromJson(inputs.indices) }}`,
+    'timeout-minutes': [5],
   })
   assert.equal(appWorkflow.jobs.merge.strategy?.matrix, undefined)
   assert.deepEqual(dependencies(appWorkflow.jobs.merge), ['part'])
