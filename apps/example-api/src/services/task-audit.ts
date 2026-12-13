@@ -24,7 +24,11 @@ export async function recordTaskMutation(
 
 export async function recordTaskCreationAudit(db: KitDb, event: TaskMutationEvent): Promise<void> {
   await runTaskMutationHook(
-    { afterMutation: async (fired) => appendAudit(db, taskMutationAudit(fired)) },
+    {
+      afterMutation: async (fired) => {
+        await appendAudit(db, taskMutationAudit(fired))
+      },
+    },
     event,
   )
 }
