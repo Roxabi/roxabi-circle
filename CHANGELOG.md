@@ -4,6 +4,11 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 
 ## Unreleased
 
+### Example app
+
+- The demo now uses Unkillable Kit branding, clearer copy, a styled missing-page screen and
+  sample work for the suggested account.
+
 ### Tooling
 
 - Pre-push self-tests now accept a symlinked temporary directory on macOS. Cases that
