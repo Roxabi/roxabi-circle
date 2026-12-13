@@ -17,7 +17,7 @@
 pre-commit:
   commands:
     kit:
-      # One process restores the index if file-length/trufflehog fail (Roxabi/roxabi-boilerplate-cf#148).
+      # Run the checks and staged formatter in order.
       run: bash -c 'unset BUN_OPTIONS "${!BUN_CONFIG_@}"; exec bun "$@"' -- --no-env-file --config=config/kit/bunfig.gates.toml --no-install scripts/kit/lefthook-pre-commit.ts
 
 commit-msg:

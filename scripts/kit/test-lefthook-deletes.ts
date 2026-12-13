@@ -16,6 +16,7 @@ import {
 import { constants as osConstants, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { gateFlags } from './lib/hook-runtime.ts'
+import { lengthWitness, waitForSignal } from './lib/lefthook-test-witness.ts'
 
 const root = resolve(import.meta.dirname, '../..')
 const biome = join(root, 'node_modules/.bin/biome')
@@ -66,8 +67,6 @@ function preCommitCheckout(checkout: string) {
     'config/kit/bunfig.gates.toml',
     'lefthook.yml',
     'scripts/kit/lefthook-pre-commit.ts',
-    'scripts/kit/lefthook-snapshot-deletes.ts',
-    'scripts/kit/lefthook-restore-deletes.ts',
     'scripts/kit/lib/hook-runtime.ts',
   ]) {
     copyFileSync(join(root, file), join(checkout, file))
@@ -87,36 +86,10 @@ function preCommitCheckout(checkout: string) {
     'init',
   )
   atCheckout('rm', '-q', 'gone.txt')
+  writeFileSync(join(checkout, 'concurrent.txt'), 'concurrent\n')
   return atCheckout
 }
 
-function lengthWitness(tail: string, after = 'process.exit(0)'): string {
-  const shell = `
-test "$QG_FILE_MODE" = staged
-test -s .git/lefthook-index-tree
-git checkout HEAD -- gone.txt
-test -z "$(git diff --cached --name-status)"
-${tail}`
-  return `const check = Bun.spawn(['bash', '-ec', ${JSON.stringify(shell)}], {
-  stdin: 'inherit', stdout: 'inherit', stderr: 'inherit',
-});
-const status = await check.exited;
-if (status) process.exit(status);
-${after}
-`
-}
-
-const waitForSignal = `
-for (const [signal, status] of Object.entries({
-  SIGHUP: 129, SIGINT: 130, SIGTERM: 143, SIGQUIT: 131, SIGPIPE: 141,
-})) process.once(signal, () => process.exit(status));
-const marker = process.env.HOOK_SIGNAL_READY;
-await Bun.write(marker + '.tmp', process.cwd() + '\\n');
-require('node:fs').renameSync(marker + '.tmp', marker);
-if (process.env.HOOK_SIGNAL_RELEASE) {
-  while (!await Bun.file(process.env.HOOK_SIGNAL_RELEASE).exists()) await Bun.sleep(5);
-} else setInterval(() => {}, 1000);
-`
 function checkLengthScrub(): void {
   const checkout = join(cwd, 'length-scrub')
   const atCheckout = preCommitCheckout(checkout)
@@ -299,7 +272,7 @@ try {
   put('git-config', '[maintenance]\n\tauto = false\n[gc]\n\tauto = 0')
   writeFileSync(
     join(bin, 'bunx'),
-    '#!/bin/sh\n[ "$1" = biome ] || exit 1\nshift\nexec "$BIOME_TEST_BIN" "$@"\n',
+    '#!/bin/sh\n[ "$1" = biome ] || exit 1\nshift\nif [ -n "$HOOK_STAGE_PATH" ]; then git add -- "$HOOK_STAGE_PATH"; fi\nexec "$BIOME_TEST_BIN" "$@"\n',
     { mode: 0o755 },
   )
   git('init', '-q', '--template=')
@@ -338,7 +311,7 @@ try {
   check('M still staged in mixed', () => assert.ok(status.includes('M\tkeep.txt')))
 
   console.log('== fail-path restores D ==')
-  check('failed pre-commit gate restores D and removes the snapshot', () => {
+  check('failed pre-commit preserves concurrent staging and deletion', () => {
     const checkout = join(cwd, 'pre-commit')
     const atCheckout = preCommitCheckout(checkout)
     writeFileSync(join(checkout, 'scripts/kit/check_file_length.ts'), lengthWitness('exit 23\n'))
@@ -347,8 +320,24 @@ try {
       cwd: checkout,
     })
     assert.equal(failed.status, 23, failed.stderr)
-    assert.equal(atCheckout('diff', '--cached', '--name-status'), 'D\tgone.txt')
+    assert.equal(atCheckout('diff', '--cached', '--name-status'), 'A\tconcurrent.txt\nD\tgone.txt')
     assert.equal(existsSync(join(checkout, '.git/lefthook-index-tree')), false)
+  })
+
+  check('successful pre-commit preserves concurrent staging and deletion', () => {
+    const checkout = join(cwd, 'pre-commit')
+    const atCheckout = (...args: string[]) => git('-C', checkout, ...args)
+    atCheckout('rm', '--cached', '-q', 'concurrent.txt')
+    writeFileSync(join(checkout, 'scripts/kit/check_file_length.ts'), lengthWitness('exit 0\n'))
+    writeFileSync(join(checkout, 'scripts/kit/trufflehog-check.ts'), '')
+    writeFileSync(join(checkout, 'scripts/kit/lefthook-biome-staged.ts'), '')
+    const result = spawnSync(process.execPath, bunArgs('pre-commit', checkout), {
+      ...opts,
+      cwd: checkout,
+    })
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(atCheckout('diff', '--cached', '--name-status'), 'A\tconcurrent.txt\nD\tgone.txt')
+    assert.equal(readFileSync(join(checkout, 'concurrent.txt'), 'utf8'), 'concurrent\n')
   })
 
   const signalCheckout = join(cwd, 'pre-commit')
@@ -360,16 +349,20 @@ try {
   for (const signal of signals) {
     atSignalCheckout('checkout', 'HEAD', '--', 'gone.txt')
     atSignalCheckout('rm', '-q', 'gone.txt')
+    atSignalCheckout('rm', '--cached', '-q', '--ignore-unmatch', 'concurrent.txt')
     const { status, ready } = await interrupt(
       bunArgs('pre-commit', signalCheckout),
       signalCheckout,
       env,
       signal,
     )
-    check(`pre-commit restores the index and removes its snapshot on ${signal}`, () => {
+    check(`pre-commit preserves concurrent staging and deletion on ${signal}`, () => {
       assert.equal(ready, signalCheckout, 'gate must reach the changed index')
       assert.equal(status, 128 + osConstants.signals[signal])
-      assert.equal(atSignalCheckout('diff', '--cached', '--name-status'), 'D\tgone.txt')
+      assert.equal(
+        atSignalCheckout('diff', '--cached', '--name-status'),
+        'A\tconcurrent.txt\nD\tgone.txt',
+      )
       assert.equal(existsSync(join(signalCheckout, '.git/lefthook-index-tree')), false)
     })
   }
@@ -382,6 +375,7 @@ try {
   writeFileSync(join(signalCheckout, 'scripts/kit/lefthook-biome-staged.ts'), '')
   atSignalCheckout('checkout', 'HEAD', '--', 'gone.txt')
   atSignalCheckout('rm', '-q', 'gone.txt')
+  atSignalCheckout('rm', '--cached', '-q', '--ignore-unmatch', 'concurrent.txt')
   const parentPipe = await interrupt(
     bunArgs('pre-commit', signalCheckout),
     signalCheckout,
@@ -389,10 +383,13 @@ try {
     'SIGPIPE',
     'driver',
   )
-  check('parent-only SIGPIPE restores the index without running later gates', () => {
+  check('parent-only SIGPIPE preserves staging without running later gates', () => {
     assert.equal(parentPipe.ready, signalCheckout)
     assert.equal(parentPipe.status, 141)
-    assert.equal(atSignalCheckout('diff', '--cached', '--name-status'), 'D\tgone.txt')
+    assert.equal(
+      atSignalCheckout('diff', '--cached', '--name-status'),
+      'A\tconcurrent.txt\nD\tgone.txt',
+    )
     assert.equal(existsSync(join(signalCheckout, '.git/lefthook-index-tree')), false)
     assert.equal(existsSync(later), false)
   })
@@ -402,44 +399,6 @@ try {
     checkLengthScrub,
   )
   check('commit-msg and pre-push launch Bun without inherited overrides', checkOtherHookLaunches)
-  if (process.platform === 'linux') {
-    check('linked worktree snapshot and restore preserve non-UTF-8 Git directory bytes', () => {
-      const linked = join(temp, 'linked')
-      execFileSync(
-        'bash',
-        [
-          '-ec',
-          String.raw`
-base=$(printf 'base-\377')
-git init -q --template= "$base"; printf 'gone\n' >"$base/gone.txt"
-git -C "$base" add gone.txt; git -C "$base" -c user.email=kit@example.com -c user.name=kit commit -q -m init
-git -C "$base" worktree add -q --detach "$1" HEAD
-`,
-          'fixture',
-          linked,
-        ],
-        { ...opts, cwd: temp },
-      )
-      const atLinked = (...args: string[]) => git('-C', linked, ...args)
-      const linkedOpts = { ...opts, cwd: linked }
-      const snapshot = Buffer.concat([
-        Buffer.from(`${temp}/`),
-        Buffer.from('base-\xff/.git/worktrees/linked/lefthook-index-tree', 'latin1'),
-      ])
-      atLinked('rm', '-q', 'gone.txt')
-      const tree = atLinked('write-tree')
-      const saved = spawnSync(process.execPath, bunArgs('snapshot-deletes'), linkedOpts)
-      assert.equal(saved.status, 0, saved.stderr)
-      assert.equal(readFileSync(snapshot, 'utf8'), `${tree}\n`)
-      atLinked('checkout', 'HEAD', '--', 'gone.txt')
-      assert.equal(atLinked('diff', '--cached', '--name-status'), '')
-      const restored = spawnSync(process.execPath, bunArgs('restore-deletes'), linkedOpts)
-      assert.equal(restored.status, 0, restored.stderr)
-      assert.equal(atLinked('diff', '--cached', '--name-status'), 'D\tgone.txt')
-      assert.equal(existsSync(snapshot), false)
-    })
-  }
-
   check('commit-msg reads a relative message from cwd even when PWD is stale', () => {
     const actual = join(cwd, 'message-cwd')
     mkdirSync(actual)
@@ -520,15 +479,45 @@ git -C "$base" worktree add -q --detach "$1" HEAD
   const beforeWorktree = text('format.json')
   const beforeIndex = git('show', ':format.json')
   git('mv', 'rename-old.txt', 'rename-new.txt')
-  hook('biome-staged')
+  const mixedIndex = git('write-tree')
+  const refusedMixed = spawnSync(process.execPath, bunArgs('biome-staged'), opts)
+  check('mixed staged and unstaged paths are refused without changing index or worktree', () => {
+    assert.equal(refusedMixed.status, 1)
+    assert.match(refusedMixed.stderr, /staged paths have unstaged changes/)
+    assert.equal(git('write-tree'), mixedIndex)
+    assert.equal(text('literal[1].txt'), 'literal restaged')
+    assert.equal(git('show', ':literal[1].txt'), 'literal staged')
+    assert.equal(text('format.json'), beforeWorktree)
+  })
+  git(
+    '--literal-pathspecs',
+    'checkout-index',
+    '-f',
+    '--',
+    'artifacts/tracked.txt',
+    'artifacts/added.txt',
+    'literal[1].txt',
+    magic,
+    newline,
+  )
+  put('concurrent-format.txt', 'staged during formatting')
+  const formatted = spawnSync(process.execPath, bunArgs('biome-staged'), {
+    ...opts,
+    env: { ...env, HOOK_STAGE_PATH: 'concurrent-format.txt' },
+  })
+  check('concurrent staging during formatting survives', () => {
+    assert.equal(formatted.status, 0, formatted.stderr)
+    assert.equal(git('show', ':concurrent-format.txt'), 'staged during formatting')
+    assert.equal(text('concurrent-format.txt'), 'staged during formatting')
+  })
   status = git('diff', '--cached', '--name-status', '-M')
   const inIndex = (path: string) => git('show', `:${path}`)
   check('ignored indexed M restaged', () => {
-    assert.equal(inIndex('artifacts/tracked.txt'), 'tracked restaged')
+    assert.equal(inIndex('artifacts/tracked.txt'), 'tracked staged')
     assert.ok(status.includes('M\tartifacts/tracked.txt'))
   })
   check('ignored indexed A restaged', () => {
-    assert.equal(inIndex('artifacts/added.txt'), 'added restaged')
+    assert.equal(inIndex('artifacts/added.txt'), 'added staged')
     assert.ok(status.includes('A\tartifacts/added.txt'))
   })
   check('ignored untracked neighbor remains unindexed', () => {
@@ -540,20 +529,18 @@ git -C "$base" worktree add -q --detach "$1" HEAD
     assert.notEqual(result.status, 0)
   })
   check('literal glob filename restaged', () =>
-    assert.equal(inIndex('literal[1].txt'), 'literal restaged'),
+    assert.equal(inIndex('literal[1].txt'), 'literal staged'),
   )
   check('glob-matching tracked neighbor stays unstaged', () =>
     assert.equal(inIndex('literal1.txt'), 'neighbor baseline'),
   )
   check('pathspec magic filename restaged literally', () =>
-    assert.equal(inIndex(magic), 'magic restaged'),
+    assert.equal(inIndex(magic), 'magic staged'),
   )
   check('magic-matching tracked neighbor stays unstaged', () =>
     assert.equal(inIndex('magic1.txt'), 'magic neighbor baseline'),
   )
-  check('newline filename restaged intact', () =>
-    assert.equal(inIndex(newline), 'newline restaged'),
-  )
+  check('newline filename restaged intact', () => assert.equal(inIndex(newline), 'newline staged'))
   const afterWorktree = text('format.json')
   const afterIndex = inIndex('format.json')
   check('real Biome changes staged fixture', () => {

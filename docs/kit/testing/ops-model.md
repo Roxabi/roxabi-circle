@@ -16,7 +16,7 @@ GitHub CI     → same applicable gates    # guardrail only
 merge-on-green (current exact-head authorization receipt + checks)
 ```
 
-After Biome, pre-commit restages indexed ACMR paths literally using tracked-only updates, including indexed ignored files. It excludes ignored untracked neighbors and preserves staged deletions. `test:lefthook-deletes` exercises these boundaries.
+Pre-commit refuses to format if any indexed ACMR path has unstaged changes; stage or stash those changes first. Otherwise Biome formats those paths and applies the formatting changes from a temporary index to the live index. Literal paths, ignored untracked neighbors and staged deletions are preserved; conflicting concurrent changes make the apply fail. The hook never restores an old index snapshot. `test:lefthook-deletes` exercises these boundaries.
 
 | Layer                               | Role                                                                                                    | Cost expectation                             |
 | ----------------------------------- | ------------------------------------------------------------------------------------------------------- | -------------------------------------------- |

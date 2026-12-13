@@ -5,9 +5,6 @@ const root = resolve(import.meta.dirname, '../..')
 const hookEnv = { ...process.env, PWD: root }
 const gate = (name: string) =>
   run('bun', [...gateFlags(root), `scripts/kit/${name}.ts`], { cwd: root, env: hookEnv })
-const snapshot = gate('lefthook-snapshot-deletes')
-if (snapshot !== 0) process.exit(snapshot)
-
 const env: NodeJS.ProcessEnv = { ...hookEnv, QG_FILE_MODE: 'staged' }
 for (const name of [
   'QG_FILE_EXEMPTIONS',
@@ -22,7 +19,7 @@ for (const name of Object.keys(env)) {
   if (name.startsWith('BUN_CONFIG_')) delete env[name]
 }
 
-// The foreground check must not block signal delivery to the process holding the snapshot.
+// The foreground check must not block signal delivery to the driver.
 async function checkGate(command: string, args: string[], env: NodeJS.ProcessEnv): Promise<number> {
   try {
     return await Bun.spawn([command, ...args], {
@@ -49,7 +46,6 @@ const handlers = signals.map((signal) => {
       brokenPipe = true
       return
     }
-    gate('lefthook-restore-deletes')
     removeHandlers()
     process.kill(process.pid, signal)
   }
@@ -61,7 +57,6 @@ function removeHandlers(): void {
 }
 
 let check = 1
-let restore = 1
 try {
   check = await checkGate('bun', [...gateFlags(root), 'scripts/kit/check_file_length.ts'], env)
   if (check === 0 && !brokenPipe) {
@@ -69,7 +64,5 @@ try {
   }
 } finally {
   removeHandlers()
-  // The original EXIT trap runs under errexit: a failed restore takes precedence.
-  restore = gate('lefthook-restore-deletes')
 }
-process.exitCode = restore || (brokenPipe ? 141 : check) || gate('lefthook-biome-staged')
+process.exitCode = (brokenPipe ? 141 : check) || gate('lefthook-biome-staged')
