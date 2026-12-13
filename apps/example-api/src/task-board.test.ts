@@ -1,6 +1,7 @@
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { URL } from 'node:url'
 import { createDb } from '@kit/db'
 import { expect, it, onTestFinished } from 'vitest'
 import { getPlatformProxy, unstable_splitSqlQuery } from 'wrangler'
