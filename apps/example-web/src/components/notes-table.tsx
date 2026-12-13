@@ -43,6 +43,11 @@ const NO_NOTES: Note[] = []
 const revealSelectedNote = (row: HTMLTableRowElement | null) =>
   row?.scrollIntoView?.({ block: 'nearest' })
 
+function statusMessage(notes: NotesQuery, hasData: boolean, loading: string, empty: string) {
+  if (notes.isLoading) return loading
+  return !(notes.isError || hasData) ? empty : ''
+}
+
 export function NotesTable({
   selectedNoteId,
   notes,
@@ -51,7 +56,7 @@ export function NotesTable({
 }: {
   selectedNoteId?: string
   notes: NotesQuery
-  onDelete: (note: Note) => void
+  onDelete: (note: Note, opener: HTMLButtonElement) => void
   onCreate: MouseEventHandler<HTMLButtonElement>
 }) {
   const { m } = useLocale()
@@ -104,7 +109,7 @@ export function NotesTable({
                 size="icon-sm"
                 variant="ghost"
                 aria-label={m.delete}
-                onClick={() => onDelete(row.original)}
+                onClick={(event) => onDelete(row.original, event.currentTarget)}
               >
                 <Trash2 className="text-destructive" />
               </Button>
@@ -183,8 +188,11 @@ export function NotesTable({
         ) : null}
       </CardHeader>
       <CardContent>
+        <div role="status" className="sr-only" aria-atomic="true">
+          {statusMessage(notes, hasSourceData, m.loading, m.empty)}
+        </div>
         {notes.isLoading ? (
-          <StateBlock state="loading" title={m.loading} />
+          <StateBlock announce={false} state="loading" title={m.loading} />
         ) : notes.isError ? (
           <StateBlock
             state="error"
@@ -206,6 +214,7 @@ export function NotesTable({
         ) : !hasSourceData ? (
           <StateBlock
             state="empty"
+            announce={false}
             className="border border-dashed border-border py-12"
             icon={<Plus className="size-4" aria-hidden />}
             title={m.empty}

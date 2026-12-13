@@ -1,12 +1,47 @@
 import { RouterProvider } from '@tanstack/react-router'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { toast } from 'sonner'
 import { describe, expect, it, vi } from 'vitest'
 import { configureImpersonation, refreshImpersonation } from '../lib/impersonation'
 import { createAppQueryClient } from '../lib/query-client'
+import { en } from '../messages/en'
 import { routeTree } from '../routeTree'
 import { createMe } from '../test/factories'
 import { createTestRouter, renderWithAppProviders } from '../test/render'
+
+it('switches sign-in modes and resets the sent magic-link state', async () => {
+  localStorage.setItem('kit.locale', 'en')
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string) => {
+      const path = new URL(url, window.location.origin).pathname
+      if (path === '/api/me')
+        return Response.json(
+          { error: { code: 'UNAUTHORIZED', message: 'anonymous' }, requestId: 'r' },
+          { status: 401 },
+        )
+      if (path === '/health' || path === '/api/auth/sign-in/magic-link')
+        return Response.json({ ok: true })
+      throw new Error(`Unexpected request: ${path}`)
+    }),
+  )
+  const queryClient = createAppQueryClient()
+  const router = createTestRouter(routeTree, '/login', queryClient)
+  await router.load()
+  renderWithAppProviders(<RouterProvider router={router} />, { queryClient })
+  const user = userEvent.setup()
+  await user.click(await screen.findByRole('button', { name: en.loginModeMagic }))
+  const email = screen.getByLabelText(en.email)
+  await user.clear(email)
+  await user.type(email, 'person@example.com')
+  await user.click(screen.getByRole('button', { name: en.magicSubmit }))
+  await screen.findByRole('status')
+  await user.click(screen.getByRole('button', { name: en.loginModePassword }))
+  await user.click(screen.getByRole('button', { name: en.loginModeMagic }))
+  expect(screen.getByRole('button', { name: en.magicSubmit })).toBeVisible()
+  expect(screen.queryByRole('status')).not.toBeInTheDocument()
+})
 
 describe('password sign-in session', () => {
   async function signInAfterFocus(startingState: 'cold anonymous' | 'expiry to login') {

@@ -17,11 +17,21 @@ export function NotesPage() {
   const { noteId, reveal } = useSearch({ from: '/app/notes' })
   const [open, setOpen] = useState(false)
   const openerRef = useRef<HTMLElement>(null)
+  const deleteOpenerRef = useRef<HTMLElement>(null)
   const headerCreateRef = useRef<HTMLButtonElement>(null)
   const returnFocusRef = useMemo(
     () => ({
       get current() {
         const opener = openerRef.current
+        return opener?.isConnected ? opener : headerCreateRef.current
+      },
+    }),
+    [],
+  )
+  const deleteReturnFocusRef = useMemo(
+    () => ({
+      get current() {
+        const opener = deleteOpenerRef.current
         return opener?.isConnected ? opener : headerCreateRef.current
       },
     }),
@@ -65,7 +75,10 @@ export function NotesPage() {
         key={JSON.stringify([noteId, reveal])}
         notes={notes}
         selectedNoteId={noteId}
-        onDelete={setPendingDelete}
+        onDelete={(note, opener) => {
+          deleteOpenerRef.current = opener
+          setPendingDelete(note)
+        }}
         onCreate={openCreate}
       />
 
@@ -79,6 +92,7 @@ export function NotesPage() {
         title={m.delete}
         description={m.confirmDelete}
         labels={{ confirm: m.delete, cancel: m.cancel, pending: m.loading }}
+        returnFocusRef={deleteReturnFocusRef}
         onConfirm={async () => {
           if (!pendingDelete) return
           await deleteNote.mutateAsync(pendingDelete.id)

@@ -5,6 +5,7 @@ import { TableHead } from '../ui/table'
 export type SortableTableHeadProps = {
   children: ReactNode
   direction: 'ascending' | 'descending' | 'none'
+  primary?: boolean
   onSort: MouseEventHandler<HTMLButtonElement>
   sortHint: string
   label?: string
@@ -15,6 +16,7 @@ export type SortableTableHeadProps = {
 export function SortableTableHead({
   children,
   direction,
+  primary = true,
   onSort,
   sortHint,
   label,
@@ -24,7 +26,10 @@ export function SortableTableHead({
   const Icon =
     direction === 'ascending' ? ArrowUp : direction === 'descending' ? ArrowDown : ArrowUpDown
   return (
-    <TableHead className={className} aria-sort={direction}>
+    <TableHead
+      className={className}
+      aria-sort={primary && direction !== 'none' ? direction : undefined}
+    >
       <button
         type="button"
         className="inline-flex items-center gap-1 font-medium hover:text-foreground"

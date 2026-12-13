@@ -3,6 +3,7 @@ export type SortMessages = {
   tableSortAscending: string
   tableSortDescending: string
   tableSortNone: string
+  tableSortPriority: string
 }
 
 export const sortEn: SortMessages = {
@@ -10,6 +11,7 @@ export const sortEn: SortMessages = {
   tableSortAscending: 'Sorted ascending',
   tableSortDescending: 'Sorted descending',
   tableSortNone: 'Not sorted',
+  tableSortPriority: 'Sort priority {priority}',
 }
 
 export const sortFr: SortMessages = {
@@ -17,4 +19,5 @@ export const sortFr: SortMessages = {
   tableSortAscending: 'Tri croissant',
   tableSortDescending: 'Tri décroissant',
   tableSortNone: 'Non trié',
+  tableSortPriority: 'Priorité de tri {priority}',
 }

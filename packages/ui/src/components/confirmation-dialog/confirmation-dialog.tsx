@@ -1,4 +1,4 @@
-import { type ReactNode, useRef, useState } from 'react'
+import { type ReactNode, type RefObject, useRef, useState } from 'react'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -19,6 +19,7 @@ export type ConfirmationDialogProps = {
   labels: { confirm: string; cancel: string; pending: string }
   onConfirm: () => void | Promise<void>
   onError: (error: unknown) => void
+  returnFocusRef?: RefObject<HTMLElement | null>
 }
 
 export function ConfirmationDialog({
@@ -30,6 +31,7 @@ export function ConfirmationDialog({
   labels,
   onConfirm,
   onError,
+  returnFocusRef,
 }: ConfirmationDialogProps) {
   const [pending, setPending] = useState(false)
   const running = useRef(false)
@@ -54,7 +56,12 @@ export function ConfirmationDialog({
         if (!running.current) onOpenChange(next)
       }}
     >
-      <AlertDialogContent>
+      <AlertDialogContent
+        finalFocus={() => {
+          const target = returnFocusRef?.current
+          return target?.isConnected ? target : true
+        }}
+      >
         <AlertDialogHeader>
           <AlertDialogTitle>{title}</AlertDialogTitle>
           <AlertDialogDescription>{description}</AlertDialogDescription>

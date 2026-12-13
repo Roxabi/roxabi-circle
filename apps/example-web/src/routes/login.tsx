@@ -8,6 +8,7 @@ import {
   FieldLabel,
   Input,
   LocaleSwitcher,
+  SegmentedControl,
 } from '@kit/ui'
 import { useForm } from '@tanstack/react-form'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -121,34 +122,21 @@ export function LoginPage() {
           <p className="text-sm text-muted-foreground">{m.loginDesc}</p>
         </div>
 
-        <fieldset className="m-0 grid grid-cols-2 gap-1 rounded-lg border p-1">
-          <legend className="sr-only">{m.loginTitle}</legend>
-          <Button
-            type="button"
-            size="sm"
-            aria-pressed={mode === 'password'}
-            variant={mode === 'password' ? 'secondary' : 'ghost'}
-            onClick={() => {
-              setMode('password')
-              setError(null)
-            }}
-          >
-            {m.loginModePassword}
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            aria-pressed={mode === 'magic'}
-            variant={mode === 'magic' ? 'secondary' : 'ghost'}
-            onClick={() => {
-              setMode('magic')
-              setError(null)
-              setMagicSent(false)
-            }}
-          >
-            {m.loginModeMagic}
-          </Button>
-        </fieldset>
+        <SegmentedControl
+          label={m.loginTitle}
+          value={mode}
+          items={[
+            { value: 'password', label: m.loginModePassword },
+            { value: 'magic', label: m.loginModeMagic },
+          ]}
+          onValueChange={(value) => {
+            if (value !== 'password' && value !== 'magic') return
+            setMode(value)
+            setError(null)
+            if (value === 'magic') setMagicSent(false)
+          }}
+          className="w-full [&>button]:flex-1"
+        />
 
         {mode === 'password' ? (
           <form

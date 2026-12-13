@@ -1,6 +1,6 @@
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { expect, it, vi } from 'vitest'
 import { ConfirmationDialog } from '../confirmation-dialog/confirmation-dialog'
 import { SegmentedControl } from '../segmented-control/segmented-control'
@@ -53,6 +53,43 @@ function DialogExample({
   )
 }
 
+function RemovingDialogExample() {
+  const [open, setOpen] = useState(false)
+  const [exists, setExists] = useState(true)
+  const opener = useRef<HTMLButtonElement>(null)
+  const fallback = useRef<HTMLButtonElement>(null)
+  const returnFocusRef = useMemo(
+    () => ({
+      get current() {
+        return opener.current?.isConnected ? opener.current : fallback.current
+      },
+    }),
+    [],
+  )
+  return (
+    <>
+      <button ref={fallback} type="button">
+        Create
+      </button>
+      {exists ? (
+        <button ref={opener} type="button" onClick={() => setOpen(true)}>
+          Delete
+        </button>
+      ) : null}
+      <ConfirmationDialog
+        open={open}
+        onOpenChange={setOpen}
+        returnFocusRef={returnFocusRef}
+        title="Confirm"
+        description="Are you sure?"
+        labels={{ confirm: 'Confirm', cancel: 'Cancel', pending: 'Working' }}
+        onConfirm={() => setExists(false)}
+        onError={() => {}}
+      />
+    </>
+  )
+}
+
 function SegmentsExample() {
   const [value, setValue] = useState('one')
   return (
@@ -76,10 +113,13 @@ it.each(['loading', 'empty', 'error', 'forbidden'] as const)('announces the %s s
 it('sorts by keyboard and announces the new direction', async () => {
   const user = userEvent.setup()
   render(<SortExample />)
+  const region = screen.getByText('', { selector: '[aria-live="polite"]' })
+  expect(screen.getByRole('columnheader')).not.toHaveAttribute('aria-sort')
   await user.tab()
   await user.keyboard('{Enter}')
   expect(screen.getByRole('columnheader')).toHaveAttribute('aria-sort', 'ascending')
-  expect(screen.getByText('Name sorted ascending')).toHaveAttribute('aria-live', 'polite')
+  expect(region).toHaveTextContent('Name sorted ascending')
+  expect(screen.getByText('Name sorted ascending')).toBe(region)
 })
 
 it('moves focus into the dialog, cancels safely and restores focus', async () => {
@@ -105,10 +145,37 @@ it('runs confirmation only once while pending and closes on success', async () =
   const action = vi.fn(() => promise)
   render(<DialogExample action={action} initiallyOpen />)
   await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Confirm' }))
-  expect(screen.getByRole('button', { name: 'Working' })).toBeDisabled()
+  const working = screen.getByRole('button', { name: 'Working' })
+  expect(working).toBeDisabled()
+  await user.click(working)
   expect(action).toHaveBeenCalledTimes(1)
   finish()
   await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+})
+
+it('does not confirm on cancel or an outside press', async () => {
+  const user = userEvent.setup()
+  const action = vi.fn()
+  render(<DialogExample action={action} />)
+  const opener = screen.getByRole('button', { name: 'Open' })
+  await user.click(opener)
+  const overlay = document.querySelector<HTMLElement>('[data-slot="alert-dialog-overlay"]')
+  if (!overlay) throw new Error('Expected the backdrop')
+  await user.click(overlay)
+  expect(action).not.toHaveBeenCalled()
+  if (!screen.queryByRole('alertdialog')) await user.click(opener)
+  await user.click(screen.getByRole('button', { name: 'Cancel' }))
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+  expect(action).not.toHaveBeenCalled()
+})
+
+it('focuses the fallback after confirmation removes the opener', async () => {
+  const user = userEvent.setup()
+  render(<RemovingDialogExample />)
+  await user.click(screen.getByRole('button', { name: 'Delete' }))
+  await user.click(screen.getByRole('button', { name: 'Confirm' }))
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+  expect(screen.getByRole('button', { name: 'Create' })).toHaveFocus()
 })
 
 it('keeps one segment selected and navigates with arrow keys', async () => {

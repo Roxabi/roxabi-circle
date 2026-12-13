@@ -1,8 +1,10 @@
-import { act, waitFor } from '@testing-library/react'
+import { act, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { toast } from 'sonner'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { apiFetch } from '../lib/api'
 import { useOrgRoles } from '../lib/org-members'
+import { en } from '../messages/en'
 import { createTestQueryClient } from '../test/query-client'
 import { renderWithAppProviders } from '../test/render'
 import { OrgRolesCard } from './org-roles-card'
@@ -21,6 +23,44 @@ function Card({ orgId }: { orgId: string }) {
   const roles = useOrgRoles(orgId, true)
   return <OrgRolesCard key={orgId} orgId={orgId} roles={roles} />
 }
+
+it('keeps the confirmation on failure and deletes the role on retry', async () => {
+  let exists = true
+  let attempts = 0
+  const errorToast = vi.spyOn(toast, 'error').mockImplementation(() => '')
+  vi.mocked(apiFetch).mockImplementation((path, init) => {
+    if (init?.method === 'DELETE') {
+      attempts += 1
+      if (attempts === 1) return Promise.reject(new Error('failed'))
+      exists = false
+      return Promise.resolve({})
+    }
+    if (String(path).endsWith('/roles'))
+      return Promise.resolve({
+        roles: exists
+          ? [{ id: 'r1', key: 'custom', name: 'Custom', isSystem: false, grants: [] }]
+          : [],
+      })
+    throw new Error(`unexpected ${path}`)
+  })
+  try {
+    const view = renderWithAppProviders(<Card orgId="a" />)
+    const user = userEvent.setup()
+    await view.findByText('Custom')
+    await user.click(view.getByRole('button', { name: en.delete }))
+    const dialog = view.getByRole('alertdialog')
+    await user.click(within(dialog).getByRole('button', { name: en.delete }))
+    await waitFor(() => expect(errorToast).toHaveBeenCalledTimes(1))
+    expect(view.getByRole('alertdialog')).toBeInTheDocument()
+    expect(view.getAllByText('Custom')).toHaveLength(2)
+    await user.click(within(dialog).getByRole('button', { name: en.delete }))
+    await waitFor(() => expect(view.queryByRole('alertdialog')).not.toBeInTheDocument())
+    expect(view.queryByText('Custom')).not.toBeInTheDocument()
+    expect(view.getByLabelText(en.orgRoleKey)).toHaveFocus()
+  } finally {
+    errorToast.mockRestore()
+  }
+})
 
 it('does not carry a pending grant or draft to another Organization', async () => {
   let resolve!: (value: unknown) => void

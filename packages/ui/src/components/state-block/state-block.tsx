@@ -16,6 +16,7 @@ export type StateBlockProps = {
   icon?: ReactNode
   action?: ReactNode
   className?: string
+  announce?: boolean
 }
 
 export function StateBlock({
@@ -25,9 +26,13 @@ export function StateBlock({
   icon,
   action,
   className,
+  announce = true,
 }: StateBlockProps) {
   return (
-    <Empty className={className} role={state === 'error' ? 'alert' : 'status'}>
+    <Empty
+      className={className}
+      role={announce ? (state === 'error' ? 'alert' : 'status') : undefined}
+    >
       <EmptyHeader>
         {icon || state === 'loading' ? (
           <EmptyMedia variant="icon">

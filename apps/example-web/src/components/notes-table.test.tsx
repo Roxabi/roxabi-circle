@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -21,6 +21,21 @@ function LoadedNotesTable({ notes, selectedNoteId }: { notes: Note[]; selectedNo
       notes={query}
       selectedNoteId={selectedNoteId}
       onDelete={vi.fn()}
+      onCreate={vi.fn()}
+    />
+  )
+}
+
+function DeletableNotesTable() {
+  const client = useQueryClient()
+  const query = useQuery({
+    queryKey: ['deletable-notes-test'],
+    queryFn: () => Promise.resolve({ notes: [note('n1', 'Only note', '')] }),
+  })
+  return (
+    <NotesTable
+      notes={query}
+      onDelete={() => client.setQueryData(['deletable-notes-test'], { notes: [] })}
       onCreate={vi.fn()}
     />
   )
@@ -65,7 +80,7 @@ describe('NotesTable on TanStack Table v9', () => {
       note('n3', 'apple', ''),
     ])
     const title = titleHeader()
-    expect(title.ariaSort()).toBe('none')
+    expect(title.ariaSort()).toBeNull()
     expect(visibleTitles()).toEqual(['Banana', 'cherry', 'apple'])
 
     await user.click(title.button)
@@ -77,8 +92,37 @@ describe('NotesTable on TanStack Table v9', () => {
     expect(visibleTitles()).toEqual(['cherry', 'Banana', 'apple'])
 
     await user.click(title.button)
-    expect(title.ariaSort()).toBe('none')
+    expect(title.ariaSort()).toBeNull()
     expect(visibleTitles()).toEqual(['Banana', 'cherry', 'apple'])
+  })
+
+  it('keeps the live status node mounted when the last note is deleted', async () => {
+    const user = userEvent.setup()
+    renderWithAppProviders(<DeletableNotesTable />)
+    await screen.findByRole('table')
+    const status = screen.getByRole('status')
+    expect(status).toBeEmptyDOMElement()
+    await user.click(screen.getByRole('button', { name: en.delete }))
+    expect(screen.getByRole('status')).toBe(status)
+    expect(status).toHaveTextContent(en.empty)
+  })
+
+  it('marks only the primary sort and announces secondary sort priority', async () => {
+    const user = userEvent.setup()
+    await renderTable([note('n1', 'Same', 'B'), note('n2', 'Same', 'A')])
+    const title = titleHeader().button
+    const body = screen.getByRole('button', { name: `${en.body} — ${en.tableSortHint}` })
+    await user.click(title)
+    await user.keyboard('{Shift>}')
+    await user.click(body)
+    await user.keyboard('{/Shift}')
+    expect(title.closest('th')).toHaveAttribute('aria-sort', 'ascending')
+    expect(body.closest('th')).not.toHaveAttribute('aria-sort')
+    expect(body).toHaveAccessibleName(/Sort priority 2/)
+    expect(within(body.closest('th') as HTMLElement).getByText(/Sort priority 2/)).toHaveAttribute(
+      'aria-live',
+      'polite',
+    )
   })
 
   it('sorts digit-bearing titles in natural order, not raw string order', async () => {

@@ -20,14 +20,17 @@ export function SortableTableHead<T extends RowData>({
   if (!header.column.getCanSort()) return <TableHead className={className}>{label}</TableHead>
   const sorted = header.column.getIsSorted()
   const direction = sorted === 'asc' ? 'ascending' : sorted === 'desc' ? 'descending' : 'none'
-  const announcement = `${String(header.column.columnDef.header)}: ${sorted === 'asc' ? m.tableSortAscending : sorted === 'desc' ? m.tableSortDescending : m.tableSortNone}`
+  const index = header.column.getSortIndex()
+  const priority = sorted ? m.tableSortPriority.replace('{priority}', String(index + 1)) : ''
+  const announcement = `${String(header.column.columnDef.header)}: ${sorted === 'asc' ? m.tableSortAscending : sorted === 'desc' ? m.tableSortDescending : m.tableSortNone}${priority ? ` — ${priority}` : ''}`
   return (
     <KitSortableTableHead
       className={className}
       direction={direction}
+      primary={index === 0}
       onSort={(event) => header.column.getToggleSortingHandler()?.(event)}
       sortHint={sortHint}
-      label={`${String(header.column.columnDef.header)} — ${sortHint}`}
+      label={`${String(header.column.columnDef.header)} — ${sortHint}${sorted ? ` — ${announcement}` : ''}`}
       announcement={announcement}
     >
       {label}
