@@ -18,7 +18,7 @@ import {
 /** A proof token is valid for at most one hour (ADR-0031 D4). */
 export const ADDRESS_PROOF_EXPIRES_IN_SEC = 3600
 
-export type AddressProofRenderInput = {
+type AddressProofRenderInput = {
   kind: 'address-proof'
   to: string
   url: string

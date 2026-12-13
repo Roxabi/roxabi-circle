@@ -8,7 +8,7 @@ import type { KitRepoDb } from '../repos/db-type'
 import { hashVerificationIdentifier } from '../verification-identifier'
 import { loginAddress, loginAddressKey, loginAddressRequest } from './schema'
 
-export type LoginAddressRequestKind = 'primary' | 'secondary'
+type LoginAddressRequestKind = 'primary' | 'secondary'
 
 export type PendingLoginAddress = {
   address: string

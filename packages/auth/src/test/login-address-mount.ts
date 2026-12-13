@@ -11,7 +11,7 @@ import { type BetterAuthHandlerEnv, createBetterAuthHandler } from '../policy/be
 import type { KitRepoDb } from '../repos/db-type'
 
 export const origin = 'https://auth.example.test'
-export const password = 'p'.repeat(16)
+const password = 'p'.repeat(16)
 export const confirmPage = '/settings/addresses/confirm'
 
 export type SentMail = Parameters<AuthEmailPort['send']>[0]
@@ -114,7 +114,7 @@ export function loginAddressMount(
   return { db, auth, sent, call, holder, signIn, requestAddress, prove, list }
 }
 
-export function cookieHeader(setCookies: string[]): string {
+function cookieHeader(setCookies: string[]): string {
   return setCookies
     .map((cookie) => cookie.split(';', 1)[0]!)
     .filter((pair) => !pair.endsWith('='))

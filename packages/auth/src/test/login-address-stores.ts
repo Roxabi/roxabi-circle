@@ -7,7 +7,7 @@ import { onTestFinished } from 'vitest'
 import type { KitRepoDb } from '../repos/db-type'
 
 export const loginAddressesFile = '0036_login_addresses.sql'
-export const loginAddressRequestsFile = '0037_login_address_requests.sql'
+const loginAddressRequestsFile = '0037_login_address_requests.sql'
 
 /** Code points `String.prototype.trim` removes: the migration trims exactly these. */
 export const trimmedCodePoints = [
