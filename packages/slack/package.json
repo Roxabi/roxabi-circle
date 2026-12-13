@@ -16,6 +16,11 @@
       "import": "./src/drizzle-schema.ts",
       "default": "./src/drizzle-schema.ts"
     },
+    "./huddles": {
+      "types": "./src/huddles.ts",
+      "import": "./src/huddles.ts",
+      "default": "./src/huddles.ts"
+    },
     "./notifications": {
       "types": "./src/notifications.ts",
       "import": "./src/notifications.ts",

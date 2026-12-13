@@ -7,6 +7,7 @@ Server-only Slack capability for one deployment: an Organization connects one Sl
 - `@kit/slack`: `createSlack(options)` and the public types. Never import it from browser code.
 - `@kit/slack/schema`: `slackDrizzleSchema` and the four `slack_*` tables of the opt-in `slack` Kit schema set (`0030_slack.sql`).
 - `@kit/slack/notifications`: optional typed adapter for Notification delivery composition.
+- `@kit/slack/huddles`: separate, server-only personal opt-in for bounded huddle discovery and exact re-reading. It does not change bot or OIDC scopes.
 
 ## Composition
 
@@ -34,6 +35,14 @@ Server-only Slack capability for one deployment: an Organization connects one Sl
 - Slack channel history is off unless `options.history` is `true`. The installation then requests and checks `channels:history` and `groups:history`. `readChannelHistory` returns one page in `[oldest, latest)`, plus one bounded replies page per thread on that page. The success value carries message text; logs, audit events and errors do not. File results are identifiers only.
 - `checkChannelAudience({ orgId, installationId, generation, slackChannelId })` checks an addressable, unshared Slack channel before an App sends. Read at most 3 membership pages and inspect at most 25 member IDs, including the installation bot. Success (`status: 'ok'`, `value.kind: 'internal_only'`) means every listed member was verified as a full member of the workspace or this installation's bot. Refusals are `guest_member`, `external_member`, `audience_too_large`, or `audience_unreadable`; transient read errors are retryable refusals and can carry `retryAfterSeconds`. The result, logs and audit do not carry member identity. No `history` option, new scopes or reinstall is required.
 - `checkChannelAudience(input, { audiencePolicy: 'private_workspace_bots' })` is a per-call opt-in that lets the managers of a private channel choose the apps it holds. The channel must be private, addressable and unshared; a public channel is refused as permanent `audience_unreadable` before members are read, even without another bot. Besides full members and this installation's bot, it admits any account that Slack marks `is_bot: true` with the installation's `team_id`. A deleted, guest, external or other-workspace account, or one without `team_id`, is still refused. Every other check and bound, the refusal codes and the `SlackChannelAudienceOutcome` type are unchanged, and success is still `internal_only` without member identity. The input keeps its type, and only the optional second argument opts in: a field named `audiencePolicy` on the input is never read. An unknown policy value is refused as `audience_unreadable` before any Slack call. Without the second argument, the default contract above applies. Migration: a method reference passed where the caller supplies a second argument, such as `addresses.map(slack.checkChannelAudience)`, no longer type-checks; wrap it as `(input) => slack.checkChannelAudience(input)`.
+
+## Personal huddle access
+
+`createSlackHuddles` requests a separate Slack user authorization, only on demand. Its user scopes are `files:read`, `im:read`, `im:history`, `mpim:read`, `mpim:history`, `channels:read`, `channels:history`, `groups:read` and `groups:history`. These permit reading files and conversation metadata and history; the Package projects only huddle references, attendance proof and transcripts, not ordinary message text.
+
+The App must bind a one-use, expiring OAuth state to the current session and expected identity, consume it before `connect`, obtain consent and determine access itself. A grant is an encrypted user token bound to the Deployment, Organization, installation generation, workspace, User, Slack User, membership and consent ID. The App stores the envelope and calls `isActive` against current authority; every provider call during `list` and `read` rechecks it. A concurrent withdrawal after a check cannot recall an already-started request. `revoke` acts on the personal token only and does not check `isActive`, so the App can withdraw local authority first.
+
+Discovery returns references only; reading requires the exact linked canvas and transcript and sufficient provider attendance proof. Missing proof returns no document. The App must assess participant consent and destination access itself. The Package does not persist content or establish participant consent. These flows are tested with a fake provider, not verified against a live Slack account.
 
 ## Known limits
 

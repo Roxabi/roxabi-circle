@@ -20,6 +20,8 @@ export type SlackMethod =
   | 'chat.postMessage'
   | 'conversations.history'
   | 'conversations.replies'
+  | 'files.list'
+  | 'files.info'
 
 export type SlackCredential =
   | Readonly<{ kind: 'bot'; token: string }>
@@ -54,17 +56,25 @@ export async function callSlack(
   body: SlackBody,
 ): Promise<SlackResponse> {
   const json = 'json' in body
+  const get = method === 'files.list' || method === 'files.info'
+  const query = get && 'form' in body ? `?${new URLSearchParams(body.form)}` : ''
   let response: Response
   try {
-    response = await fetchImpl(`${SLACK_API_ORIGIN}/api/${method}`, {
-      method: 'POST',
+    response = await fetchImpl(`${SLACK_API_ORIGIN}/api/${method}${query}`, {
+      method: get ? 'GET' : 'POST',
       headers: {
         authorization: authorization(credential),
-        'content-type': json
-          ? 'application/json; charset=utf-8'
-          : 'application/x-www-form-urlencoded',
+        ...(get
+          ? {}
+          : {
+              'content-type': json
+                ? 'application/json; charset=utf-8'
+                : 'application/x-www-form-urlencoded',
+            }),
       },
-      body: json ? JSON.stringify(body.json) : new URLSearchParams(body.form).toString(),
+      ...(get
+        ? {}
+        : { body: json ? JSON.stringify(body.json) : new URLSearchParams(body.form).toString() }),
       redirect: 'error',
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     })
