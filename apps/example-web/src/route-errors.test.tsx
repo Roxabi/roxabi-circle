@@ -14,8 +14,8 @@ describe('route fallbacks', () => {
     )
   })
   it.each([
-    ['en', 'Page not found', 'Dashboard'],
-    ['fr', 'Page introuvable', 'Dashboard'],
+    ['en', 'Page not found', 'Back to home'],
+    ['fr', 'Page introuvable', 'Retour à l’accueil'],
   ])('shows a home link for unknown routes in %s', async (locale, title, home) => {
     localStorage.setItem('kit.locale', locale)
     const router = createTestRouter(routeTree, '/missing-page')

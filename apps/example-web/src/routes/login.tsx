@@ -237,6 +237,10 @@ export function LoginPage() {
           <LoginMagicForm next={search.next} onSent={() => setMagicSent(true)} />
         )}
 
+        {mode === 'magic' && import.meta.env.DEV ? (
+          <p className="text-center text-xs text-muted-foreground">{m.localEmailHint}</p>
+        ) : null}
+
         {publicSignup ? (
           <p className="text-center text-sm">
             <Link

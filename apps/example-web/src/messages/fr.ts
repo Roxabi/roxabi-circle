@@ -18,6 +18,7 @@ export type Messages = {
   forgotDesc: string
   forgotSubmit: string
   forgotEmailHint: string
+  localEmailHint: string
   forgotEmailRequired: string
   forgotSentTitle: string
   forgotSentDesc: string
@@ -171,6 +172,8 @@ export type Messages = {
   adminUserName: string
   adminUserPlane: string
   adminUserPlaneClient: string
+  adminUserPlaneStaff: string
+  adminUserPlaneSuper: string
   adminUserOrg: string
   adminUserOrgNone: string
   adminUserSendEmail: string
@@ -219,7 +222,6 @@ export type Messages = {
   dsOverlays: string
   dsData: string
   dsTanstack: string
-  dsTanstackDesc: string
   dsTemplates: string
   dsTemplatesDesc: string
   dsOnThisPage: string
@@ -247,6 +249,7 @@ export type Messages = {
   errPageTitle: string
   notFoundTitle: string
   notFoundDesc: string
+  backToHome: string
   envBannerLocal: string
   envBannerStaging: string
   envBannerAdmin: string
@@ -318,6 +321,8 @@ export const fr: Messages = {
   forgotDesc: 'Entrez votre e-mail — nous enverrons un lien si un compte existe.',
   forgotSubmit: 'Envoyer le lien',
   forgotEmailHint: 'Consultez votre messagerie pour recevoir le lien.',
+  localEmailHint:
+    'En démonstration locale, les e-mails sont écrits dans le journal de l’API et ne sont pas envoyés.',
   forgotEmailRequired: 'E-mail requis',
   forgotSentTitle: 'Demande enregistrée',
   forgotSentDesc: 'Si un compte existe, un e-mail de réinitialisation a été envoyé.',
@@ -470,6 +475,8 @@ export const fr: Messages = {
   adminUserName: 'Nom',
   adminUserPlane: 'Accès au compte',
   adminUserPlaneClient: 'Client (aucun)',
+  adminUserPlaneStaff: 'Équipe',
+  adminUserPlaneSuper: 'Administrateur de la plateforme',
   adminUserOrg: 'Organisation (optionnel)',
   adminUserOrgNone: '— aucune —',
   adminUserSendEmail: 'Envoyer l’e-mail de bienvenue',
@@ -519,7 +526,6 @@ export const fr: Messages = {
   dsOverlays: 'Overlays',
   dsData: 'Data display',
   dsTanstack: 'TanStack',
-  dsTanstackDesc: 'Découvrez les formulaires, tableaux, textes et raccourcis.',
   dsTemplates: 'Templates de page',
   dsTemplatesDesc: 'Motifs d’écran SaaS réutilisables (auth, empty, settings, KPI, liste)',
   dsOnThisPage: 'Sur cette page',
@@ -542,6 +548,7 @@ export const fr: Messages = {
   errPageTitle: 'Une erreur est survenue',
   notFoundTitle: 'Page introuvable',
   notFoundDesc: 'La page recherchée n’existe pas.',
+  backToHome: 'Retour à l’accueil',
   envBannerLocal: 'Environnement local — données de démo uniquement',
   envBannerStaging: 'Environnement staging — ne pas utiliser pour de vraies données',
   envBannerAdmin: 'Compte de démonstration',

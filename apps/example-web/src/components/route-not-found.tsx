@@ -13,7 +13,7 @@ export function RouteNotFound() {
         </CardHeader>
         <CardContent>
           <Link to="/" className={buttonVariants()}>
-            {m.navDashboard}
+            {m.backToHome}
           </Link>
         </CardContent>
       </Card>
