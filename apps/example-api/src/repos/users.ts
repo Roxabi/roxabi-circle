@@ -15,11 +15,14 @@ export async function findBaUserById(db: Db, userId: string) {
 
 /**
  * BA user whose primary is `email` once normalized, whatever spelling `user.email` kept at
- * adoption (login_addresses set, ADR-0031 D3). A secondary resolves to nobody: it grants nothing.
+ * adoption (login_addresses set, ADR-0031 D3). Under another spelling only a verified primary
+ * answers, and a secondary never does: a reservation alone grants nothing.
  */
 export async function findBaUserByEmail(db: Db, email: string) {
   const holder = await findLoginAddressHolder(db, email)
-  return holder?.kind === 'primary' ? findBaUserById(db, holder.userId) : null
+  if (holder?.kind !== 'primary') return null
+  const user = await findBaUserById(db, holder.userId)
+  return user && (user.email === email || holder.verified) ? user : null
 }
 
 /** Insert BA user + credential account (seed / admin provision path). */

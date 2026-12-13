@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { baMember, baUser } from '@kit/auth/schema'
+import { baInvitation, baMember, baUser } from '@kit/auth/schema'
 import { eq } from 'drizzle-orm'
 import { describe, expect, it } from 'vitest'
 import { seedDemoDatabase } from '../seed/seed-db'
@@ -17,6 +17,8 @@ const ENV = {
 
 /** Kept as written at adoption; the set reserves `legacy.member@kit.local` for it. */
 const LEGACY_PRIMARY = ' Legacy.Member@Kit.Local'
+/** Also kept as written, never verified: reserved, but it proves no control. */
+const UNVERIFIED_PRIMARY = 'Unverified.Member@Kit.Local'
 
 type Context = ReturnType<typeof createApiTestContext>
 
@@ -24,11 +26,11 @@ type Context = ReturnType<typeof createApiTestContext>
 async function adoptedExample(): Promise<Context> {
   const context = createApiTestContext({ ...ENV, through: '0035_otel.sql' })
   await seedDemoDatabase(context.db, { notes: false, environment: 'test' }, hashFixtureCredential)
-  await context.env.DB.prepare(
-    'INSERT INTO "user" (id, name, email, email_verified, created_at, updated_at) VALUES (?, ?, ?, 1, 0, 0)',
+  const insertUser = context.env.DB.prepare(
+    'INSERT INTO "user" (id, name, email, email_verified, created_at, updated_at) VALUES (?, ?, ?, ?, 0, 0)',
   )
-    .bind('user_legacy', 'Legacy', LEGACY_PRIMARY)
-    .run()
+  await insertUser.bind('user_legacy', 'Legacy', LEGACY_PRIMARY, 1).run()
+  await insertUser.bind('user_unverified', 'Unverified', UNVERIFIED_PRIMARY, 0).run()
   const migration = join(import.meta.dirname, '../../migrations/0036_login_addresses.sql')
   await context.env.DB.exec(readFileSync(migration, 'utf8'))
   return context
@@ -95,5 +97,23 @@ describe('Example App after adopting login_addresses', () => {
     const holder = await businessSessionCookie(context.env, LEGACY_PRIMARY)
     expect((await accept(holder)).status).toBe(200)
     expect(await memberships()).toMatchObject([{ organizationId: 'org_team', role: 'member' }])
+  })
+
+  it('refuses to invite an unverified legacy primary under another spelling, creating nothing', async () => {
+    const context = await adoptedExample()
+    const before = await userIds(context)
+    const ownerCookie = await businessSessionCookie(context.env, 'team-owner@kit.local')
+
+    const create = await post(context, '/api/orgs/org_team/invitations', ownerCookie, {
+      email: 'unverified.member@kit.local',
+      role: 'member',
+    })
+    expect(create.status).toBe(409)
+    expect(await userIds(context)).toEqual(before)
+    const invitations = await context.db
+      .select()
+      .from(baInvitation)
+      .where(eq(baInvitation.email, 'unverified.member@kit.local'))
+    expect(invitations).toEqual([])
   })
 })

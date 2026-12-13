@@ -680,9 +680,10 @@ creation, App provisioning, seeds and Workers still on the previous Kit version.
 - Such a write fails like a duplicate `user.email`. `isUniqueConstraintError` from `@kit/db`
   matches it, sign-up returns its usual refusal and Google sign-in redirects with
   `unable_to_create_user`.
-- A write using `INSERT OR IGNORE`, `OR REPLACE` or an upsert fails instead of being skipped,
-  replacing the holder or moving the address. Only an exact duplicate of a stored `user.email`
-  under `OR IGNORE` or `DO NOTHING` is still skipped, as without the set: nothing changes hands.
+- Every conflict policy (`OR ABORT`, `OR FAIL`, `OR IGNORE`, `OR REPLACE`, `OR ROLLBACK`) and
+  every upsert refuses another spelling of a held address and writes nothing. The exact stored
+  spelling meets the `user.email` key as without the set: refused, skipped by `OR IGNORE` or
+  `DO NOTHING`, or applied to the holder's own row by an upsert. It never changes hands.
 - Changing `user.email` releases the former primary. Deleting a User releases all its addresses.
 - Apps never write `login_address` or `login_address_guard`. A pending request, added later,
   never holds an address.
@@ -738,14 +739,17 @@ first:
    that calls the server checks fails until the set is applied.
 
 The Example App carries the set in its migration journal and follows this order. Its
-provisioning treats any holder of the normalized address as taken, and its invitations reach the
-User whose primary it is, whatever spelling `user.email` kept. A match grants nothing: accepting
-an invitation still requires that User's session and the existing address check.
+provisioning treats any holder of the normalized address as taken. Its invitations reach the User
+whose primary it is; under a spelling other than the stored one, only a verified primary, and an
+unverified one makes the address taken. A match grants nothing: accepting an invitation still
+requires that User's session and the existing address check.
 
 A Deployment that never adopts the set syncs nothing new and behaves as before. With the set, a
 single-address App signs up, signs in and refuses taken addresses as before. A previous Kit
-version runs against an adopted database unchanged, still bound by the triggers. Removing the set
-from the manifest leaves its tables and triggers applied.
+version runs against an adopted database, still bound by the triggers; its Example App looks
+Users up by the stored spelling again, so provisioning or inviting another spelling of a held
+primary fails until the current version returns. Removing the set from the manifest leaves its
+tables and triggers applied.
 
 ## Development
 

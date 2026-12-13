@@ -171,16 +171,37 @@ describe('login_addresses on workerd D1', () => {
         'login_address: address outside printable ASCII',
       )
     }
-    // Replacing the holder's exact row would delete it before an AFTER trigger could object.
-    await expect(
-      db
-        .prepare(
-          "INSERT OR REPLACE INTO \"user\" (id, name, email, created_at, updated_at) VALUES ('u-new', 'New', 'ada@example.test', 0, 0)",
-        )
-        .run(),
-    ).rejects.toThrow('login_address: address held by another User')
-    expect(
-      await db.prepare('SELECT id FROM "user" WHERE email = \'ada@example.test\'').first('id'),
-    ).toBe('u-ada')
+  })
+
+  it('gives a held address to no other User under the conflict policies D1 runs', async () => {
+    const { db } = await localD1(kitSchemaFiles())
+    await insertUser(db, 'u-ada', 'ada@example.test')
+    await insertUser(db, 'u-bob', 'bob@example.test')
+    const state = async () => [
+      (await db.prepare('SELECT id, email FROM "user" ORDER BY id').all()).results,
+      (await db.prepare('SELECT address, user_id FROM login_address ORDER BY address').all())
+        .results,
+    ]
+    const before = await state()
+    const cases = ['ABORT', 'FAIL', 'IGNORE', 'REPLACE'].flatMap((policy) =>
+      [
+        ['INSERT OR', policy, 'INTO "user" (id, name, email, created_at, updated_at)'].join(' ') +
+          " VALUES ('u-new', 'New', ?, 0, 0)",
+        ['UPDATE OR', policy, '"user" SET email = ? WHERE id = \'u-bob\''].join(' '),
+      ].flatMap((sql) =>
+        ['ada@example.test', 'ADA@example.test '].map((email) => ({
+          sql,
+          email,
+          // Only an exact duplicate under OR IGNORE is skipped, as without the set.
+          skipped: policy === 'IGNORE' && email === 'ada@example.test',
+        })),
+      ),
+    )
+    for (const { sql, email, skipped } of cases) {
+      const run = db.prepare(sql).bind(email).run()
+      if (skipped) await run
+      else await expect(run, sql + email).rejects.toThrow()
+      expect(await state(), sql + email).toEqual(before)
+    }
   })
 })

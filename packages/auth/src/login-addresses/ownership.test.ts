@@ -69,46 +69,51 @@ describe('login address ownership', () => {
     expect(loginAddressRows(sqlite)).toEqual(ownership)
   })
 
-  it('refuses conflict-policy writers instead of skipping, replacing or picking a winner', () => {
+  it('gives a held address to no other User under any conflict policy or upsert', () => {
     const { sqlite } = setup()
     sqlite
       .prepare(
         "INSERT INTO account (id, account_id, provider_id, user_id, created_at, updated_at) VALUES ('acc-ada', 'u-ada', 'credential', 'u-ada', 0, 0)",
       )
       .run()
-    const accounts = () => sqlite.prepare('SELECT id, user_id FROM account').all()
-    for (const statement of [
-      "INSERT OR IGNORE INTO \"user\" (id, name, email, created_at, updated_at) VALUES ('u-new', 'New', 'ADA@example.test', 0, 0)",
-      "INSERT OR REPLACE INTO \"user\" (id, name, email, created_at, updated_at) VALUES ('u-new', 'New', 'Ada.Work@example.test', 0, 0)",
-      "REPLACE INTO \"user\" (id, name, email, created_at, updated_at) VALUES ('u-bob', 'Bob', 'ada@example.test ', 0, 0)",
-      // The exact stored address: REPLACE would delete the holder before an AFTER trigger ran.
-      "INSERT OR REPLACE INTO \"user\" (id, name, email, created_at, updated_at) VALUES ('u-new', 'New', 'ada@example.test', 0, 0)",
-      "INSERT INTO \"user\" (id, name, email, created_at, updated_at) VALUES ('u-new', 'New', 'ada@example.test', 0, 0) ON CONFLICT (email) DO UPDATE SET id = excluded.id",
-      "INSERT INTO \"user\" (id, name, email, created_at, updated_at) VALUES ('u-new', 'New', 'BOB@example.test', 0, 0) ON CONFLICT DO NOTHING",
-      "UPDATE OR IGNORE \"user\" SET email = 'Ada@example.test' WHERE id = 'u-bob'",
-      "UPDATE OR REPLACE \"user\" SET email = 'ada.work@example.test' WHERE id = 'u-bob'",
-      "UPDATE OR REPLACE \"user\" SET email = 'ada@example.test' WHERE id = 'u-bob'",
-    ]) {
-      expect(() => sqlite.prepare(statement).run(), statement).toThrow()
-    }
-    const users = [
-      { id: 'u-ada', email: 'ada@example.test' },
-      { id: 'u-bob', email: 'bob@example.test' },
+    const state = () => ({
+      users: sqlite.prepare('SELECT id, email FROM "user" ORDER BY id').all(),
+      accounts: sqlite.prepare('SELECT id, user_id FROM account').all(),
+      addresses: loginAddressRows(sqlite),
+    })
+    const before = state()
+    const insertNew =
+      "\"user\" (id, name, email, created_at, updated_at) VALUES ('u-new', 'New', ?, 0, 0)"
+    const writes = ['ABORT', 'FAIL', 'IGNORE', 'REPLACE', 'ROLLBACK'].flatMap((policy) => [
+      { policy, sql: ['INSERT OR', policy, 'INTO', insertNew].join(' ') },
+      { policy, sql: ['UPDATE OR', policy, '"user" SET email = ? WHERE id = \'u-bob\''].join(' ') },
+    ])
+    const upserts = [
+      ['INSERT INTO', insertNew, 'ON CONFLICT DO NOTHING'].join(' '),
+      ['INSERT INTO', insertNew, 'ON CONFLICT (email) DO UPDATE SET name = excluded.name'].join(
+        ' ',
+      ),
+      "INSERT INTO \"user\" (id, name, email, created_at, updated_at) VALUES ('u-bob', 'Bob', ?, 0, 0) ON CONFLICT (id) DO UPDATE SET email = excluded.email",
     ]
-    expect(sqlite.prepare('SELECT id, email FROM "user" ORDER BY id').all()).toEqual(users)
-    expect(accounts()).toEqual([{ id: 'acc-ada', user_id: 'u-ada' }])
-    expect(loginAddressRows(sqlite)).toEqual(ownership)
-    expect(sqlite.prepare('SELECT count(*) FROM login_address_guard').pluck().get()).toBe(0)
-
-    // An exact duplicate under OR IGNORE is skipped as before the set: nothing changes hands.
-    for (const statement of [
-      "INSERT OR IGNORE INTO \"user\" (id, name, email, created_at, updated_at) VALUES ('u-new', 'New', 'ada@example.test', 0, 0)",
-      "UPDATE OR IGNORE \"user\" SET email = 'ada@example.test' WHERE id = 'u-bob'",
-    ]) {
-      expect(sqlite.prepare(statement).run().changes, statement).toBe(0)
+    // Another spelling of a primary, a secondary: refused by every writer.
+    for (const email of ['ADA@example.test', ' ada@example.test', 'Ada.Work@example.test']) {
+      for (const sql of [...writes.map((write) => write.sql), ...upserts]) {
+        expect(() => sqlite.prepare(sql).run(email), sql + email).toThrow()
+        expect(state(), sql + email).toEqual(before)
+      }
     }
-    expect(sqlite.prepare('SELECT id, email FROM "user" ORDER BY id').all()).toEqual(users)
-    expect(loginAddressRows(sqlite)).toEqual(ownership)
+    // The exact stored spelling behaves as without the set: refused, or skipped by a policy that
+    // skips duplicates, or applied to the holder's own row by an upsert. Nothing changes hands.
+    for (const { policy, sql } of writes) {
+      const run = () => sqlite.prepare(sql).run('ada@example.test')
+      if (policy === 'IGNORE') expect(run().changes, sql).toBe(0)
+      else expect(run, sql).toThrow()
+      expect(state(), sql).toEqual(before)
+    }
+    expect(sqlite.prepare(upserts[0]!).run('ada@example.test').changes).toBe(0)
+    expect(sqlite.prepare(upserts[1]!).run('ada@example.test').changes).toBe(1)
+    expect(() => sqlite.prepare(upserts[2]!).run('ada@example.test')).toThrow()
+    expect(state()).toEqual(before)
     insertUser(sqlite, 'u-new', 'new@example.test')
     expect(sqlite.prepare('SELECT count(*) FROM login_address_guard').pluck().get()).toBe(0)
   })

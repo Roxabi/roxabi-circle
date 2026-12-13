@@ -14,7 +14,8 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
   unaffected.
 - The Example App adopts the set. Admin provisioning and invitations now find an existing User
   whatever the case or surrounding whitespace of its stored address, instead of failing or
-  creating a second User.
+  creating a second User. An invitation under another spelling reaches only a verified primary;
+  otherwise the address is reported as taken.
 
 ### Documentation
 

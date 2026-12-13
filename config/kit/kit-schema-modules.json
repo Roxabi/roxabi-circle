@@ -204,7 +204,7 @@
       "id": "login_addresses",
       "file": "0036_login_addresses.sql",
       "set": "login_addresses",
-      "kitSha256": "a6562896ee8b04ba130dd4e96608162b1f6333dd1f43d56ab83994e8bd03b154"
+      "kitSha256": "da5c3e088effbb958b95bcd7eeb9a115a106d3dbe03a6fb16edc208adb33c4ae"
     }
   ]
 }
