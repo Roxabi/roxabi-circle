@@ -20,7 +20,7 @@ the confirmation closes after the item list refreshes.
 
 ## Local development
 
-- Configure the API's `.dev.vars` first: see [local onboarding](../../README.md#local-onboarding).
+- Configure the API's `.dev.vars` first: see the [quickstart](../../README.md#quickstart).
 - Run `@kit/example-api` on port 8787 for the development proxy; root `bun run dev` starts both apps.
 - Start: `bun run --filter @kit/example-web dev`.
 - Test: `bun run --filter @kit/example-web test`

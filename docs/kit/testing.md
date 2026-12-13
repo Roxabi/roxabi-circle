@@ -158,7 +158,7 @@ run, isolation, merge floors and one receipt per App do not change.
 | What a pull request must demonstrate                   | [PR expectations](./testing/pr-expectations.md)                  |
 | When optional tooling applies                          | [Phased tooling](./testing/phased-tooling.md)                    |
 
-For [local startup and demo users](../../README.md#local-onboarding), use the root README. For coverage of design decisions, see [ADR-0015: hosted MCP OAuth](./architecture/adr/0015-mcp-remote-oauth-worker.md) and [ADR-0007: tasks and comments](./architecture/adr/0007-tasks-comments-kernel.md).
+For [local startup and demo users](../../README.md#quickstart), use the root README. For coverage of design decisions, see [ADR-0015: hosted MCP OAuth](./architecture/adr/0015-mcp-remote-oauth-worker.md) and [ADR-0007: tasks and comments](./architecture/adr/0007-tasks-comments-kernel.md).
 
 ## D1 round-trip ceilings
 

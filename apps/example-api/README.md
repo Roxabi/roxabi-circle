@@ -33,7 +33,7 @@ and implement their own Deployment's security-audit retention before opting in.
 
 ## Local development
 
-- Configure `.dev.vars` first: see [local onboarding](../../README.md#local-onboarding).
+- Configure `.dev.vars` first: see the [quickstart](../../README.md#quickstart).
 - Prepare local data: `bun run --filter @kit/example-api db:migrate`, then `bun run --filter @kit/example-api db:seed`.
 - Start locally without a Cloudflare account: `bun run --filter @kit/example-api dev`.
   Workers AI is unavailable locally; inference calls fail with `CONFIG_INVALID` when not configured.
