@@ -1,6 +1,7 @@
 import { createRootRoute, createRoute, createRouter } from '@tanstack/react-router'
 import { screen, waitFor } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
+import { identity } from './identity/identity'
 import type { createAppRouter } from './router'
 import { ErrorPage } from './shell/state-pages'
 import { alpha, json, members, mount, session, stubApi } from './test/fixtures'
@@ -43,7 +44,7 @@ describe('shell session', () => {
 
     expect(await screen.findByRole('heading', { name: 'Overview' })).toBeInTheDocument()
     expect(screen.getByText('You are working in Alpha with the owner role.')).toBeInTheDocument()
-    expect(document.title).toBe('Overview · Starter Web Shell')
+    expect(document.title).toBe(`Overview · ${identity.name}`)
 
     await user.click(screen.getByRole('link', { name: 'Members' }))
     expect(await screen.findByText('user-2')).toBeInTheDocument()
@@ -136,7 +137,7 @@ describe('shell state pages', () => {
     await user.click(await screen.findByRole('button', { name: /Person/ }))
     await user.click(await screen.findByRole('menuitemradio', { name: 'Dark' }))
     await waitFor(() => expect(document.documentElement).toHaveClass('dark'))
-    expect(localStorage.getItem('starter-web-shell.theme')).toBe('dark')
+    expect(localStorage.getItem(identity.storageKeys.theme)).toBe('dark')
 
     // Radio choices keep the menu open; the language items sit in the same menu.
     await user.click(screen.getByRole('menuitem', { name: 'Français' }))

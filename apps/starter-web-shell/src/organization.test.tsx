@@ -1,6 +1,7 @@
 import { screen, waitFor } from '@testing-library/react'
 import type { UserEvent } from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
+import { identity } from './identity/identity'
 import { organizationQueryKey } from './organization'
 import { alpha, beta, json, members, mount, session, stubApi } from './test/fixtures'
 
@@ -25,7 +26,7 @@ describe('Organization switching', () => {
     expect(queryClient.getQueryData(organizationQueryKey(alpha.id, 'members'))).toBeUndefined()
     expect(await screen.findByText('beta-1')).toBeInTheDocument()
     expect(screen.queryByText('alpha-1')).toBeNull()
-    expect(localStorage.getItem('starter-web-shell.organization')).toBe(beta.id)
+    expect(localStorage.getItem(identity.storageKeys.organization)).toBe(beta.id)
 
     await switchTo(user, 'Beta', 'Alpha')
     expect(screen.queryByText('alpha-1')).toBeNull()
@@ -86,7 +87,7 @@ describe('Organization switching', () => {
   })
 
   it('ignores a remembered Organization outside the current memberships', async () => {
-    localStorage.setItem('starter-web-shell.organization', 'org-removed')
+    localStorage.setItem(identity.storageKeys.organization, 'org-removed')
     stubApi((path) => {
       if (path === '/api/me') return json(session([beta]))
       throw new Error(`Unexpected request: ${path}`)
@@ -98,7 +99,7 @@ describe('Organization switching', () => {
   })
 
   it('starts in the remembered Organization and forgets it on sign-out', async () => {
-    localStorage.setItem('starter-web-shell.organization', beta.id)
+    localStorage.setItem(identity.storageKeys.organization, beta.id)
     stubApi((path) => {
       if (path === '/api/me') return json(session())
       if (path === '/api/auth/sign-out') return json({})
@@ -111,7 +112,7 @@ describe('Organization switching', () => {
     await user.click(screen.getByRole('button', { name: /Person/ }))
     await user.click(await screen.findByRole('menuitem', { name: 'Sign out' }))
     expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeInTheDocument()
-    expect(localStorage.getItem('starter-web-shell.organization')).toBeNull()
+    expect(localStorage.getItem(identity.storageKeys.organization)).toBeNull()
     expect(queryClient.getQueryCache().getAll()).toEqual([])
   })
 })
