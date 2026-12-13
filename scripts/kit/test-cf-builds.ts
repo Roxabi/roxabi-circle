@@ -64,7 +64,7 @@ function checkCloudflareBuilds(): void {
   const bunLog = `cf-builds: bun ${pin} (package.json#packageManager bun@${pin})\n`
   const badBunLog = bunLog.replace(`bun ${pin}`, 'bun 1.2.15')
   const deployLog = branchLog + bunLog
-  checkExampleConfig(ROOT, test, run(web, { ...pages, VITE_API_URL: '' }), branchLog, calls)
+  checkExampleConfig(test, run(web, { ...pages, VITE_API_URL: '' }), branchLog, calls)
   test('install the locked monorepo from its root', () => {
     success(run(install))
     calls(...installCalls)

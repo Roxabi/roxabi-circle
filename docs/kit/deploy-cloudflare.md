@@ -196,7 +196,7 @@ printf '%s' "$(openssl rand -hex 32)" | bunx wrangler secret put BETTER_AUTH_SEC
 
 The first production deploy creates Workflow **`boilerplate-api-flow-run`** from `[[env.production.workflows]]`. It needs **Workers Paid** (Free: 10 ms CPU/step). Workers for Platforms is not supported here.
 
-Domains: API custom domain on Worker; SPA custom domain on Pages (already used for showcase).
+Configure API and SPA domains for deployment.
 
 Optional **first** laptop deploy (showcase only):
 
@@ -204,8 +204,8 @@ Optional **first** laptop deploy (showcase only):
 export KIT_SHOWCASE_DEPLOY=1
 # on a local checkout of deploy/main (the CI-gated branch)
 bun run cf:showcase:deploy-api
-bun run cf:showcase:build-web
-cd apps/example-web && bunx wrangler pages deploy dist --project-name=boilerplate --branch=deploy/main
+VITE_API_URL=https://api.example.com bun run cf:showcase:build-web &&
+  cd apps/example-web && bunx wrangler pages deploy dist --project-name=boilerplate --branch=deploy/main
 ```
 
 Afterwards: **CF Builds only**.
