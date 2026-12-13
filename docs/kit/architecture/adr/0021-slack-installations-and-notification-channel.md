@@ -138,13 +138,12 @@ workspace `external_member`, une lecture incomplète ou en échec `audience_unre
 retryable, `missing_scope` et `not_in_channel` permanents. Aucune identité de membre ne sort.
 
 Par défaut, seuls les membres à part entière et le bot de l’installation sont admis.
-Amendement 2026-12-12 : par appel, `audiencePolicy: 'private_workspace_bots'` laisse les
-managers d’un canal privé choisir ses apps sans liste d’identités ; une valeur inconnue est
+Amendement 2026-12-12 : un second argument `{ audiencePolicy: 'private_workspace_bots' }` laisse
+les managers d’un canal privé choisir ses apps sans liste d’identités ; une valeur inconnue est
 refusée sans appel. Un canal public donne `audience_unreadable`, même sans autre bot. Un autre
 compte n’entre que si Slack le marque bot du workspace de l’installation, ce qui ne dit ni qui
-l’exploite ni où il traite les données ; supprimé, invité ou externe, il est refusé. Contrôles,
-humains, codes et résultat restent ; une table exhaustive des clés d’entrée doit ajouter
-`audiencePolicy`.
+l’exploite ni où il traite les données ; supprimé, invité ou externe, il est refusé. Entrée,
+contrôles, humains, codes et résultat restent ; un champ homonyme de l’entrée n’est jamais lu.
 
 Le verdict porte sur les membres listés, pas sur tous les lecteurs possibles d’un canal public.
 Lecture et envoi ne sont pas atomiques ; l’App ne conserve pas le verdict entre tentatives.

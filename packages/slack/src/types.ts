@@ -88,8 +88,6 @@ export type SlackChannelView = Readonly<{
  * Absent, only full workspace members and this installation's bot are admitted.
  */
 export type SlackChannelAudiencePolicy = 'private_workspace_bots'
-export type SlackChannelAudienceInput = SlackInstallationRef &
-  Readonly<{ slackChannelId: string; audiencePolicy?: SlackChannelAudiencePolicy }>
 /** An audience verdict without member identity or provider payload. */
 export type SlackChannelAudienceOutcome =
   | Readonly<{ status: 'ok'; value: Readonly<{ kind: 'internal_only' }> }>
@@ -253,7 +251,10 @@ export type Slack = Readonly<{
   checkChannel(
     input: SlackInstallationRef & Readonly<{ slackChannelId: string }>,
   ): Promise<SlackOutcome<SlackChannelView>>
-  checkChannelAudience(input: SlackChannelAudienceInput): Promise<SlackChannelAudienceOutcome>
+  checkChannelAudience(
+    input: SlackInstallationRef & Readonly<{ slackChannelId: string }>,
+    options?: Readonly<{ audiencePolicy?: SlackChannelAudiencePolicy }>,
+  ): Promise<SlackChannelAudienceOutcome>
   readChannelHistory(
     input: SlackInstallationRef &
       Readonly<{

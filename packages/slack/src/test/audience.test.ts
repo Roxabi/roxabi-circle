@@ -342,7 +342,7 @@ describe('checkChannelAudience with the private_workspace_bots policy', () => {
       lookups(h.fake)
       const logs = captureLogs()
       try {
-        const result = await h.slack.checkChannelAudience({ ...h.input, audiencePolicy: policy })
+        const result = await h.slack.checkChannelAudience(h.input, { audiencePolicy: policy })
         expect(result).toEqual(expected)
         const exposed = `${JSON.stringify(result)} ${logs.text()} ${JSON.stringify(h.audit)}`
         for (const secret of [MEMBER, 'UBOT', APP_BOT, NAME, EMAIL]) {
@@ -360,17 +360,51 @@ describe('checkChannelAudience with the private_workspace_bots policy', () => {
     },
   )
 
-  it('keeps every input accepted before callable, adding only the optional policy key', () => {
+  it('keeps the input type of main and takes the policy as a separate optional argument', () => {
     // The input type of `checkChannelAudience` before the policy existed.
     type PriorInput = SlackInstallationRef & Readonly<{ slackChannelId: string }>
-    type Input = Parameters<Slack['checkChannelAudience']>[0]
-    expectTypeOf<Parameters<Slack['checkChannelAudience']>>().toEqualTypeOf<[Input]>()
-    expectTypeOf<PriorInput>().toExtend<Input>()
-    expectTypeOf<Exclude<keyof PriorInput, keyof Input>>().toBeNever()
-    // The one migration: an exhaustive map over the input's keys must add this key.
-    expectTypeOf<Exclude<keyof Input, keyof PriorInput>>().toEqualTypeOf<'audiencePolicy'>()
-    expectTypeOf<Input['audiencePolicy']>().toEqualTypeOf<SlackChannelAudiencePolicy | undefined>()
-    expectTypeOf<Omit<Input, 'audiencePolicy'>>().toEqualTypeOf<Omit<PriorInput, never>>()
+    type Params = Parameters<Slack['checkChannelAudience']>
+    expectTypeOf<Params[0]>().toEqualTypeOf<PriorInput>()
+    expectTypeOf<Params[0]>().toEqualTypeOf<Parameters<Slack['checkChannel']>[0]>()
+    expectTypeOf<Params[1]>().toEqualTypeOf<
+      Readonly<{ audiencePolicy?: SlackChannelAudiencePolicy }> | undefined
+    >()
+    // A caller whose own input has an unrelated field of the same name still type-checks.
+    expectTypeOf<PriorInput & Readonly<{ audiencePolicy?: 'employees_only' }>>().toExtend<
+      Params[0]
+    >()
+  })
+
+  it.each([
+    ['an input field equal to the policy, no second argument', POLICY, undefined, unreadable],
+    [
+      'an input field with a foreign value, no second argument',
+      'employees_only',
+      undefined,
+      unreadable,
+    ],
+    ['the same input with the policy as second argument', POLICY, { audiencePolicy: POLICY }, ok],
+  ] as const)(
+    'an additional workspace bot in a private channel: %s',
+    async (_label, field, options, expected) => {
+      const h = await setup()
+      h.fake.on('conversations.info', channel(privateChannel))
+      h.fake.on('conversations.members', members([MEMBER, 'UBOT', APP_BOT]))
+      lookups(h.fake)
+      // An address object forwarded with an extra field of the same name.
+      const forwarded = { ...h.input, audiencePolicy: field }
+      expect(await h.slack.checkChannelAudience(forwarded, options)).toEqual(expected)
+      expect(h.fake.of('chat.postMessage')).toHaveLength(0)
+    },
+  )
+
+  it('ignores a foreign audiencePolicy field on the input, as before the policy existed', async () => {
+    const h = await setup()
+    h.fake.on('conversations.info', channel())
+    h.fake.on('conversations.members', members([MEMBER, 'UBOT']))
+    lookups(h.fake)
+    const forwarded = { ...h.input, audiencePolicy: 'employees_only' }
+    expect(await h.slack.checkChannelAudience(forwarded)).toEqual(ok)
   })
 
   it('keeps the outcome type for strict calls, policy calls and derived types', async () => {
@@ -392,7 +426,7 @@ describe('checkChannelAudience with the private_workspace_bots policy', () => {
     expect(await strict).toEqual(ok)
 
     h.fake.on('conversations.info', channel())
-    const opted = h.slack.checkChannelAudience({ ...h.input, audiencePolicy: POLICY })
+    const opted = h.slack.checkChannelAudience(h.input, { audiencePolicy: POLICY })
     expectTypeOf(opted).resolves.toEqualTypeOf<SlackChannelAudienceOutcome>()
     expect(await opted).toEqual(unreadable)
   })
@@ -408,7 +442,7 @@ describe('checkChannelAudience with the private_workspace_bots policy', () => {
       h.fake.on('conversations.info', channel(fields))
       h.fake.on('conversations.members', members([MEMBER, 'UBOT']))
       lookups(h.fake)
-      expect(await h.slack.checkChannelAudience({ ...h.input, audiencePolicy: policy })).toEqual(
+      expect(await h.slack.checkChannelAudience(h.input, { audiencePolicy: policy })).toEqual(
         expected,
       )
     },
@@ -447,7 +481,7 @@ describe('checkChannelAudience with the private_workspace_bots policy', () => {
     async (_label, fields, expected) => {
       const h = await setup()
       h.fake.on('conversations.info', channel(fields))
-      expect(await h.slack.checkChannelAudience({ ...h.input, audiencePolicy: POLICY })).toEqual(
+      expect(await h.slack.checkChannelAudience(h.input, { audiencePolicy: POLICY })).toEqual(
         expected,
       )
       expect(h.fake.of('conversations.members')).toHaveLength(0)
@@ -472,7 +506,7 @@ describe('checkChannelAudience with the private_workspace_bots policy', () => {
     lookups(h.fake, fields)
     const logs = captureLogs()
     try {
-      const result = await h.slack.checkChannelAudience({ ...h.input, audiencePolicy: POLICY })
+      const result = await h.slack.checkChannelAudience(h.input, { audiencePolicy: POLICY })
       expect(result).toEqual(expected)
       const exposed = `${JSON.stringify(result)} ${logs.text()} ${JSON.stringify(h.audit)}`
       for (const secret of [APP_BOT, NAME, EMAIL]) expect(exposed).not.toContain(secret)
@@ -490,7 +524,7 @@ describe('checkChannelAudience with the private_workspace_bots policy', () => {
     h.fake.on('conversations.info', channel(privateChannel))
     h.fake.on('conversations.members', members([MEMBER]))
     h.fake.on('users.info', user(MEMBER, fields))
-    expect(await h.slack.checkChannelAudience({ ...h.input, audiencePolicy: POLICY })).toEqual(
+    expect(await h.slack.checkChannelAudience(h.input, { audiencePolicy: POLICY })).toEqual(
       expected,
     )
   })
@@ -499,7 +533,7 @@ describe('checkChannelAudience with the private_workspace_bots policy', () => {
     const h = await setup()
     h.fake.on('conversations.info', channel(privateChannel))
     h.fake.on('conversations.members', members([APP_BOT], '', true))
-    expect(await h.slack.checkChannelAudience({ ...h.input, audiencePolicy: POLICY })).toEqual(
+    expect(await h.slack.checkChannelAudience(h.input, { audiencePolicy: POLICY })).toEqual(
       retryable,
     )
 
@@ -510,7 +544,7 @@ describe('checkChannelAudience with the private_workspace_bots policy', () => {
       headers: { 'retry-after': '9' },
       body: { ok: false, error: 'ratelimited' },
     })
-    expect(await h.slack.checkChannelAudience({ ...h.input, audiencePolicy: POLICY })).toEqual({
+    expect(await h.slack.checkChannelAudience(h.input, { audiencePolicy: POLICY })).toEqual({
       ...retryable,
       retryAfterSeconds: 9,
     })
@@ -521,7 +555,7 @@ describe('checkChannelAudience with the private_workspace_bots policy', () => {
     const ids = Array.from({ length: 26 }, (_, index) => `UBOT${100 + index}`)
     h.fake.on('conversations.info', channel(privateChannel))
     h.fake.on('conversations.members', members(ids, null))
-    expect(await h.slack.checkChannelAudience({ ...h.input, audiencePolicy: POLICY })).toEqual(
+    expect(await h.slack.checkChannelAudience(h.input, { audiencePolicy: POLICY })).toEqual(
       tooLarge,
     )
 
@@ -529,7 +563,7 @@ describe('checkChannelAudience with the private_workspace_bots policy', () => {
     h.fake.on('conversations.members', members(['U101'], 'page-2'))
     h.fake.on('conversations.members', members(['U102'], 'page-3'))
     h.fake.on('conversations.members', members(['U103'], 'page-4'))
-    expect(await h.slack.checkChannelAudience({ ...h.input, audiencePolicy: POLICY })).toEqual(
+    expect(await h.slack.checkChannelAudience(h.input, { audiencePolicy: POLICY })).toEqual(
       tooLarge,
     )
     expect(h.fake.of('users.info')).toHaveLength(0)
@@ -543,7 +577,7 @@ describe('checkChannelAudience with the private_workspace_bots policy', () => {
       await install(h)
       return user(APP_BOT, { is_bot: true })
     })
-    expect(await h.slack.checkChannelAudience({ ...h.input, audiencePolicy: POLICY })).toEqual(
+    expect(await h.slack.checkChannelAudience(h.input, { audiencePolicy: POLICY })).toEqual(
       unreadable,
     )
   })
@@ -552,7 +586,10 @@ describe('checkChannelAudience with the private_workspace_bots policy', () => {
     const h = await setup()
     const before = h.fake.calls.length
     expect(
-      await h.slack.checkChannelAudience({ ...h.input, orgId: 'org-b', audiencePolicy: POLICY }),
+      await h.slack.checkChannelAudience(
+        { ...h.input, orgId: 'org-b' },
+        { audiencePolicy: POLICY },
+      ),
     ).toEqual(unreadable)
     expect(h.fake.calls).toHaveLength(before)
   })
@@ -562,8 +599,8 @@ describe('checkChannelAudience with the private_workspace_bots policy', () => {
     async (policy) => {
       const h = await setup()
       const before = h.fake.calls.length
-      const input = { ...h.input, audiencePolicy: policy as never }
-      expect(await h.slack.checkChannelAudience(input)).toEqual(unreadable)
+      const options = { audiencePolicy: policy as never }
+      expect(await h.slack.checkChannelAudience(h.input, options)).toEqual(unreadable)
       expect(h.fake.calls).toHaveLength(before)
     },
   )

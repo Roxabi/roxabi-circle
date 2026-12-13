@@ -20,14 +20,15 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 
 ### Slack
 
-- `@kit/slack` `checkChannelAudience` accepts `audiencePolicy: 'private_workspace_bots'` for
-  one call. In a private, unshared channel it also admits active bots of the installation's
-  workspace; a public channel is refused as `audience_unreadable`. Workspace membership does
-  not show who runs a bot or where it processes data. The outcome type is unchanged, and calls
-  without the option keep their behaviour (go-silex/unkillable-kit#682).
-- **Product action:** None unless code maps the keys of the `checkChannelAudience` input
-  exhaustively, for example `Record<keyof Parameters<Slack['checkChannelAudience']>[0], …>`.
-  Then add `audiencePolicy`, which is optional.
+- `@kit/slack` `checkChannelAudience` accepts an optional second argument,
+  `{ audiencePolicy: 'private_workspace_bots' }`, for one call. In a private, unshared channel
+  it also admits active bots of the installation's workspace; a public channel is refused as
+  `audience_unreadable`. Workspace membership does not show who runs a bot or where it
+  processes data. The input and outcome types are unchanged, and calls without the second
+  argument keep their behaviour (go-silex/unkillable-kit#682).
+- **Product action:** None unless the method is passed by reference where the caller supplies a
+  second argument, such as `addresses.map(slack.checkChannelAudience)`. Then wrap it as
+  `(input) => slack.checkChannelAudience(input)`.
 
 ## unkillable-kit/v0.34.1 — 2026-12-12
 

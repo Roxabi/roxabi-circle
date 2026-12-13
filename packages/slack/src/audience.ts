@@ -4,10 +4,10 @@ import { type Conversation, readUsableChannel, SLACK_CURSOR } from './channels'
 import { CHANNEL_ID, SLACK_ID } from './config'
 import { installationAt, type SlackContext } from './store'
 import type {
-  SlackChannelAudienceInput,
   SlackChannelAudienceOutcome,
   SlackChannelAudiencePolicy,
   SlackFailure,
+  SlackInstallationRef,
 } from './types'
 
 const MAX_PAGES = 3
@@ -141,9 +141,17 @@ function classifyChannel(channel: Conversation, policy: Policy): Refusal | null 
 
 export async function checkChannelAudience(
   ctx: SlackContext,
-  { slackChannelId, orgId, installationId, generation, audiencePolicy }: SlackChannelAudienceInput,
+  {
+    slackChannelId,
+    orgId,
+    installationId,
+    generation,
+  }: SlackInstallationRef & Readonly<{ slackChannelId: string }>,
+  options?: Readonly<{ audiencePolicy?: SlackChannelAudiencePolicy }>,
 ): Promise<SlackChannelAudienceOutcome> {
   if (typeof slackChannelId !== 'string' || !CHANNEL_ID.test(slackChannelId)) return unreadable
+  // Only the second argument opts in; a field of the same name on the input is never read.
+  const audiencePolicy = options?.audiencePolicy
   // An unknown policy never opts in.
   if (audiencePolicy !== undefined && audiencePolicy !== 'private_workspace_bots') return unreadable
   const ref = { orgId, installationId, generation }
