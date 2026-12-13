@@ -205,25 +205,30 @@ The throttle's HTTP 429 and Better Auth's `SESSION_NOT_FRESH` keep their meaning
 ### D7 — Sign-in, recovery and Google
 
 With the opt-in on, the Kit's Better Auth composition resolves a verified secondary to its User
-in the lookups of password sign-in, magic-link sign-in and password reset. Google keeps the rules
-below. No App rewrites the request, and there is no second session mechanism.
+in the lookups of password sign-in, magic-link sign-in and password reset, including the Kit's own
+checks on those paths. Google keeps the rules below. No App rewrites the request, and there is no
+second session mechanism.
 
-| Flow                           | Through the primary            | Through a verified secondary                                   |
-| ------------------------------ | ------------------------------ | -------------------------------------------------------------- |
-| Password sign-in               | as today                       | signs in the same User with its password                       |
-| Magic link                     | link to that address, as today | link to that secondary; signs in the same User                 |
-| Password reset                 | mail to the primary            | mail to the current verified primary only                      |
-| Password or magic-link sign-up | refused as an existing address | refused as an existing address                                 |
-| Google, Account linked         | as today                       | admitted if the Google email is a verified address of its User |
-| Google, no Account linked      | first-time linking as today    | refused with `account_not_linked`; no User created             |
+| Flow                      | Through the primary            | Through a verified secondary                                   |
+| ------------------------- | ------------------------------ | -------------------------------------------------------------- |
+| Password sign-in          | as today                       | signs in the same User with its password                       |
+| Magic link                | link to that address, as today | link to that secondary; signs in the same User                 |
+| Password reset            | mail to the primary            | mail to the current verified primary only                      |
+| Password sign-up          | refused as an existing address | refused as an existing address                                 |
+| Google, Account linked    | as today                       | admitted if the Google email is a verified address of its User |
+| Google, no Account linked | first-time linking as today    | refused with `account_not_linked`; no User created             |
 
-A pending address is an unknown address in every flow, and an address held by another User never
-resolves to the requester.
+A pending request adds nothing to any lookup and never hides the User that holds the address: a
+held primary under primary proof keeps signing in and recovering as before. An address that is
+only pending is unknown in every flow. An address held by another User never resolves to the
+requester.
 
 Policies the Kit preserves:
 
-- **Sign-up.** Public sign-up stays off by default. A held address never creates a User. With
-  sign-up on, a pending address behaves as any unknown address and D3 decides who holds it.
+- **Sign-up.** Public sign-up stays off by default. A held address never creates a User: password
+  sign-up refuses it, and a magic link for it signs in its holder. Only an unknown address can
+  take the magic-link sign-up branch. With sign-up on, an address that is only pending behaves as
+  any unknown address and D3 decides who holds it.
 - **Password mode.** `DISABLE_PASSWORD_AUTH` turns password sign-in and reset off for every
   address.
 - **Account state.** A disabled User cannot sign in through any address. Sessions, recovery and
@@ -266,9 +271,10 @@ fails closed: no proof is recorded and the reset is not sent elsewhere.
 **App policy.** The purpose reaches the App's `EmailPort` with the send. An App may apply a
 distinct recipient policy to these two purposes, above the configured transport and never instead
 of it. A port that ignores the purpose treats both as ordinary mail. The purpose policy cannot
-widen anything else: ordinary sends carry no purpose, and sign-up, magic links, invitations and
-`google.admit` never consult a mail policy. A recipient accepted for a proof send is not thereby
-admitted to sign up, to Google sign-in or to an invitation.
+widen anything else: ordinary sends carry no purpose, so the App's ordinary recipient policy still
+governs them, and sign-up, magic links, invitations and `google.admit` never consult the purpose
+policy. A recipient accepted for a proof send is not thereby admitted to sign up, to Google sign-in
+or to an invitation.
 
 **Rate limits.** Both purposes are rate-limited by Kit constants, documented in the
 [auth abuse runbook](../../auth-abuse-response.md) and no looser than the existing e-mail budget:
