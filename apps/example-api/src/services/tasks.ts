@@ -174,11 +174,6 @@ function buildTaskPatch(
   return patch
 }
 
-async function listCurrentBoardStages(db: Db, orgId: string, boardKey: string) {
-  if (boardKey === 'main') await ensureDefaultBoard(db, orgId)
-  return tasksRepo.listStages(db, orgId, boardKey)
-}
-
 export async function updateTaskForOrg(
   db: Db,
   runtime: NotificationRuntimePorts,
@@ -188,6 +183,7 @@ export async function updateTaskForOrg(
   audience: Audience,
   raw: unknown,
 ) {
+  await ensureDefaultBoard(db, orgId)
   const existing = await tasksRepo.getTask(db, orgId, id)
   if (!existing) throw AppError.notFound('Task not found')
   if (!canViewTask({ visibility: existing.visibility as 'internal' | 'shared' }, audience)) {
@@ -202,7 +198,7 @@ export async function updateTaskForOrg(
     throw AppError.forbidden('Cannot set this visibility')
   }
   const boardKey = input.boardKey ?? existing.boardKey
-  const stages = await listCurrentBoardStages(db, orgId, boardKey)
+  const stages = await tasksRepo.listStages(db, orgId, boardKey)
   const stageId = input.stageId
   if (stageId && !isStageOnBoard(stages, orgId, boardKey, stageId)) {
     throw AppError.validation('Stage not on board')

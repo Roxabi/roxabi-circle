@@ -149,7 +149,7 @@ async function measureTasks(probe: Probe, anchorId: string) {
   await probe('DELETE /api/tasks/comments/:commentId', 3, {
     path: `/api/tasks/comments/${comment.id}`,
   })
-  // Main-board updates check for catalog repair before validating the selected stage.
+  // Every task update checks for main-board repair before reading the task, even on custom boards.
   const updated = await probe('PATCH /api/tasks/:id', 10, {
     path: taskPath,
     body: { done: true },

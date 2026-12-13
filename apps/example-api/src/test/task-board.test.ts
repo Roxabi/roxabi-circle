@@ -128,22 +128,38 @@ it('atomically initializes and repairs the main board without changing other boa
       .prepare(`INSERT INTO kit_tasks
       (id, org_id, title, board_key, stage_id, created_by, created_at, updated_at)
       VALUES ('patch-task', 'org_acme', 'Patch task', 'main', ?, 'user_staff', 1, 1)`)
-      .bind(survivor),
+      .bind(duplicate),
   ])
-  const patch = (stageId: string) =>
+  const patch = (input: { stageId?: string; title?: string }) =>
     app.request(
       '/api/tasks/patch-task',
       {
         method: 'PATCH',
         headers,
-        body: JSON.stringify({ stageId }),
+        body: JSON.stringify(input),
       },
       env,
     )
-  const rejected = await patch(duplicate)
+  const renamed = await patch({ title: 'Renamed' })
+  expect(renamed.status).toBe(200)
+  expect(await renamed.json()).toMatchObject({ task: { id: 'patch-task', stageId: survivor } })
+  const audits = await d1
+    .prepare(
+      "SELECT meta_json FROM audit_events WHERE action = 'task.update' AND target_id = 'patch-task'",
+    )
+    .all<{ meta_json: string }>()
+  expect(audits.results).toHaveLength(1)
+  expect(JSON.parse(audits.results[0]!.meta_json)).toMatchObject({ stageId: survivor })
+  await d1
+    .prepare(`INSERT INTO kit_task_stages
+      SELECT ?, org_id, board_key, label, position, is_default, is_terminal, created_at, updated_at
+      FROM kit_task_stages WHERE id = ?`)
+    .bind(duplicate, survivor)
+    .run()
+  const rejected = await patch({ stageId: duplicate })
   expect(rejected.status).toBe(400)
   expect(await rejected.json()).toMatchObject({ error: { message: 'Stage not on board' } })
-  const accepted = await patch(survivor)
+  const accepted = await patch({ stageId: survivor })
   expect(accepted.status).toBe(200)
   expect(await accepted.json()).toMatchObject({ task: { id: 'patch-task', stageId: survivor } })
 }, 30_000)
