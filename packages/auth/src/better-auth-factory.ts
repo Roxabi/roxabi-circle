@@ -25,6 +25,7 @@ import type { BetterAuthLike } from './better-auth-port'
 import type { BetterAuthTables } from './better-auth-schema'
 import { apiErrorOptions, authenticationLinkOrigins } from './better-auth-urls'
 import { authSchema, readCallOptions } from './construction/call-options'
+import type { KitComposition } from './construction/kit-composition'
 import { lazily, onFirstUse } from './construction/on-first-use'
 import { createSafeHandler } from './construction/safe-handler'
 import { sessionCookieName } from './cookie-name'
@@ -37,6 +38,7 @@ import {
   googleRedirectOnlyPlugins,
 } from './google/sign-in'
 import { logBetterAuthEvent } from './logging/better-auth-logger'
+import { createLoginAddressResolution } from './login-addresses/resolution'
 import { type OidcProviderConfig, providerComposition } from './oidc/oidc-config'
 import { registerLogoutD1 } from './oidc/oidc-logout-planning'
 import { createKitOrganizationPlugin } from './org-plugin'
@@ -96,7 +98,16 @@ export type CreateBetterAuthOpts = {
 } & AuthEmailOptions
 
 export function createBetterAuth(input: CreateBetterAuthOpts): KitBetterAuth {
+  return composeBetterAuth(input, {})
+}
+
+/** Internal: Kit code and tests only. */
+export function composeBetterAuth(
+  input: CreateBetterAuthOpts,
+  composition: KitComposition,
+): KitBetterAuth {
   const opts = readCallOptions(input)
+  const loginAddressResolution = composition.loginAddressResolution === true
   assertAuthSecret('BETTER_AUTH_SECRET', opts.secret, {
     allowKitPlaceholder: opts.allowKitPlaceholderSecret,
   })
@@ -112,6 +123,8 @@ export function createBetterAuth(input: CreateBetterAuthOpts): KitBetterAuth {
   const publicSignup = opts.allowPublicSignup ?? false
   const { emailPort, emailConfig } = opts
   assertEmailConfig(emailPort, emailConfig)
+  if (loginAddressResolution && !emailPort)
+    throw new Error('login address resolution requires emailPort and emailConfig')
   // Better Auth treats falsy overrides as unset when issuing tokens.
   const magicLinkExpiresIn = opts.magicLinkExpiresIn || MAGIC_LINK_EXPIRES_IN_SEC
   const resetPasswordTokenExpiresIn =
@@ -135,7 +148,8 @@ export function createBetterAuth(input: CreateBetterAuthOpts): KitBetterAuth {
   )
   const auth = onFirstUse((): KitBetterAuth => {
     const db = store()
-    const generation = createSessionGeneration(db, schema, google)
+    const addresses = loginAddressResolution ? createLoginAddressResolution(db) : undefined
+    const generation = createSessionGeneration(db, schema, google, addresses?.secondaryHolder)
     const provider = providerComposition(
       opts.oidcProvider,
       (id) => isAccountActive(db, id, schema.user),
@@ -192,6 +206,7 @@ export function createBetterAuth(input: CreateBetterAuthOpts): KitBetterAuth {
                 emailConfig,
                 tokenHref,
                 resetPasswordTokenExpiresIn,
+                addresses?.resetPurpose,
               ),
             }
           : {}),
@@ -201,6 +216,7 @@ export function createBetterAuth(input: CreateBetterAuthOpts): KitBetterAuth {
         createKitOrganizationPlugin(),
         ...provider.plugins,
         ...googleRedirectOnlyPlugins(google),
+        ...(addresses ? [addresses.plugin] : []),
         ...(emailPort && emailConfig
           ? [
               magicLink({

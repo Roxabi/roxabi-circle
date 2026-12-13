@@ -752,6 +752,44 @@ Users up by the stored spelling again, so provisioning or inviting another spell
 primary fails until the current version returns. Removing the set from the manifest leaves its
 tables and triggers applied.
 
+### Sign-in and recovery through a verified address
+
+This release contains the sign-in part of ADR-0031 but enables it on no mount: `createBetterAuth`
+composes it only once the opt-in ships with proof and promotion (D9). Until then every mount signs
+in and recovers through the primary only. Once enabled, every Better Auth mount behaves as follows:
+
+| Flow             | Through the primary  | Through a verified secondary              |
+| ---------------- | -------------------- | ----------------------------------------- |
+| Password sign-in | as before            | the same User, with its password          |
+| Magic link       | link to that address | link to the secondary, the same User      |
+| Password reset   | mail to the primary  | mail to the current verified primary only |
+| Password sign-up | refused as taken     | refused as taken                          |
+
+- The primary is looked up first, as before. Only an address that no primary matches reads the
+  set, and only a verified secondary resolves. A pending request resolves nothing and never
+  hides the User holding the address.
+- The account rules apply whatever the address: a disabled User cannot sign in,
+  `DISABLE_PASSWORD_AUTH` and the sign-up setting cover every address, and a magic link to a held
+  address signs its holder in without creating a User. Signing in never changes the primary.
+- An unreadable set refuses the request, with no User created, instead of treating the address
+  as unknown. A primary still signs in without reading it.
+- **Recovery mail.** A reset sent to the User's verified primary reaches the App's `EmailPort`
+  with `purpose: 'recovery'`. A reset to an unverified primary, magic links and every other send
+  carry no `purpose`. The Kit sets it, never the request. Transports, the recipient allowlist,
+  the From pin and the staging rules of `createEmailPort` never read it: a refused primary fails
+  the send, which never falls back to the address the request named. An App may apply a
+  distinct recipient policy to `recovery` above its configured port; a port that ignores
+  `purpose` treats the mail as ordinary. Sign-up, magic links and invitations never consult it.
+- **Budget.** A reset spends the e-mail budget of the address named, as before. Named through
+  another address of the User, the recovery send also spends the primary's budget, so resets
+  through every address share one budget toward the primary. A full budget sends nothing and
+  the response stays the generic reset answer.
+
+**Prepare adoption.** There is nothing to enable yet. An App that wants a separate recovery
+policy can make its `EmailPort` read `purpose` now: no Kit send carries it before the opt-in.
+When the opt-in ships, follow ADR-0031 D9: apply the set, deploy to every Worker sharing the auth
+D1, then turn the opt-in on for every Better Auth mount together.
+
 ## Development
 
 - Where to add: `src/org-roles.ts` for access roles; `src/react/` for forms; `src/repos/` for persistence.

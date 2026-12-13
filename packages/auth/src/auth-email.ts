@@ -65,11 +65,21 @@ export async function resolveRecipientEmailLocale(
   return locale === 'en' || locale === 'fr' ? locale : config.fallbackLocale
 }
 
+/** Kit-set purpose of a reset to a verified primary; every other auth send is ordinary. */
+type RecoveryPurpose = 'recovery'
+
+/** A reset's purpose for its User, after spending any extra budget it needs (ADR-0031 D8). */
+export type ResetPurpose = (user: {
+  email: string
+  emailVerified: boolean
+}) => Promise<RecoveryPurpose | undefined>
+
 async function sendAuthEmail(
   emailPort: AuthEmailPort,
   input: AuthEmailInput,
   kind: AuthEmailRenderInput['kind'],
   defaultExpiresInSec: number,
+  purpose?: RecoveryPurpose,
 ): Promise<void> {
   const { email, emailConfig } = input
   const locale = await resolveRecipientEmailLocale(emailConfig, email)
@@ -106,7 +116,8 @@ async function sendAuthEmail(
     message =
       kind === 'magic-link' ? buildMagicLinkEmailText(params) : buildResetPasswordEmailText(params)
   }
-  const sent = await emailPort.send(message)
+  // An ordinary send carries no `purpose` key at all.
+  const sent = await emailPort.send(purpose === undefined ? message : { ...message, purpose })
   if (!sent.ok) throw new Error('email send returned not ok')
 }
 
@@ -126,8 +137,17 @@ export function createResetPasswordSender(
   emailConfig: AuthEmailConfig,
   tokenHref: TokenHrefPolicy,
   expiresInSec: number,
+  resetPurpose?: ResetPurpose,
 ) {
-  return async ({ user, url, token }: { user: { email: string }; url: string; token: string }) => {
+  return async ({
+    user,
+    url,
+    token,
+  }: {
+    user: { email: string; emailVerified: boolean }
+    url: string
+    token: string
+  }) => {
     const callback = new URL(url)
     const redirectTo = callback.searchParams.get('callbackURL')
     // Returning silently preserves Better Auth's generic response without a redirect.
@@ -139,12 +159,13 @@ export function createResetPasswordSender(
     callback.search = ''
     const resetUrl = new URL(redirectTo, callback)
     resetUrl.searchParams.set('token', token)
-    await sendResetPasswordMail(emailPort, {
-      email: user.email,
-      url: resetUrl.href,
-      emailConfig,
-      expiresInSec,
-      ...tokenHref,
-    })
+    const purpose = await resetPurpose?.(user)
+    await sendAuthEmail(
+      emailPort,
+      { email: user.email, url: resetUrl.href, emailConfig, expiresInSec, ...tokenHref },
+      'reset-password',
+      RESET_PASSWORD_TOKEN_EXPIRES_IN_SEC,
+      purpose,
+    )
   }
 }

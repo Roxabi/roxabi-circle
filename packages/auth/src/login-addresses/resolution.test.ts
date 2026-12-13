@@ -1,0 +1,443 @@
+/** Sign-in and recovery through verified login addresses on the real Kit mount (ADR-0031 D7, D8). */
+import { AppError } from '@kit/core'
+import { createSqliteD1 } from '@kit/db/testing'
+import { createEmailPort, type EmailPort, type SendEmailBinding } from '@kit/email'
+import type Database from 'better-sqlite3'
+import { drizzle } from 'drizzle-orm/d1'
+import { Hono } from 'hono'
+import { describe, expect, it } from 'vitest'
+import { composeBetterAuth } from '../better-auth-factory'
+import type { KitComposition } from '../construction/kit-composition'
+import { type BetterAuthHandlerEnv, createBetterAuthHandler } from '../policy/better-auth-handler'
+import { BA_THROTTLE_LIMIT } from '../repos/ba-throttle'
+import {
+  insertSecondary,
+  loginAddressRows,
+  storeWithLoginAddresses,
+  storeWithoutLoginAddresses,
+} from '../test/login-address-stores'
+
+const origin = 'https://auth.example.test'
+const password = 'p'.repeat(16)
+const primary = 'ada@example.test'
+const secondary = 'ada.work@example.test'
+const resolution: KitComposition = { loginAddressResolution: true }
+
+type Sent = Parameters<EmailPort['send']>[0]
+type MountOptions = {
+  composition?: KitComposition
+  allowPublicSignup?: boolean
+  disablePasswordAuth?: boolean
+  /** The App's port under the recording layer; defaults to an accepting port. */
+  emailPort?: EmailPort
+}
+
+// One distinct client address per request keeps the address budget out of the way; e-mail
+// budgets still apply.
+let clients = 0
+function nextClient() {
+  clients += 1
+  return `10.0.${Math.floor(clients / 250) % 250}.${(clients % 250) + 1}`
+}
+
+function mount(sqlite: Database.Database, options: MountOptions = {}) {
+  const d1 = createSqliteD1(sqlite)
+  const db = drizzle(d1 as Parameters<typeof drizzle>[0])
+  const sent: Sent[] = []
+  const inner = options.emailPort ?? { send: async () => ({ ok: true, transport: 'log' }) }
+  const auth = composeBetterAuth(
+    {
+      database: d1,
+      secret: 'x'.repeat(40),
+      baseURL: origin,
+      trustedOrigins: [origin],
+      useSecureCookies: false,
+      allowPublicSignup: options.allowPublicSignup ?? false,
+      disablePasswordAuth: options.disablePasswordAuth,
+      emailPort: {
+        async send(message) {
+          sent.push(message)
+          return inner.send(message)
+        },
+      },
+      emailConfig: {
+        productName: 'Kit',
+        fallbackLocale: 'en',
+        resolveRecipientLocale: () => undefined,
+      },
+    },
+    options.composition ?? resolution,
+  )
+  const app = new Hono<BetterAuthHandlerEnv>()
+  app.use('*', async (c, next) => {
+    c.set('db', db)
+    c.set('betterAuth', auth)
+    c.set('requestId', 'req_test')
+    await next()
+  })
+  app.all('/api/auth/*', createBetterAuthHandler())
+  app.onError((error) =>
+    error instanceof AppError
+      ? Response.json({ code: error.code }, { status: error.status })
+      : Response.json({ code: 'UNEXPECTED' }, { status: 500 }),
+  )
+
+  const call = (path: string, init: { method?: string; body?: object; cookie?: string } = {}) =>
+    app.request(`${origin}/api/auth${path}`, {
+      method: init.method ?? 'GET',
+      headers: {
+        origin,
+        'cf-connecting-ip': nextClient(),
+        ...(init.body ? { 'content-type': 'application/json' } : {}),
+        ...(init.cookie ? { cookie: init.cookie } : {}),
+      },
+      ...(init.body ? { body: JSON.stringify(init.body) } : {}),
+    })
+  const post = (path: string, body: object) => call(path, { method: 'POST', body })
+
+  async function sessionUser(response: Response): Promise<string | null> {
+    const cookie = response.headers
+      .getSetCookie()
+      .map((value) => value.split(';', 1)[0])
+      .join('; ')
+    if (!cookie) return null
+    const session = await (await call('/get-session', { cookie })).json()
+    return session?.user?.id ?? null
+  }
+
+  async function signIn(email: string, secret = password) {
+    const response = await post('/sign-in/email', { email, password: secret })
+    const body = await response.json()
+    return { status: response.status, userId: body.user?.id ?? null, error: body.error }
+  }
+
+  async function signUp(email: string) {
+    const response = await post('/sign-up/email', { email, password, name: 'Synthetic' })
+    return { status: response.status, body: await response.json() }
+  }
+
+  /** Requests a link, follows the one mailed, and returns who it signed in and where it went. */
+  async function magicLink(email: string) {
+    const before = sent.length
+    const request = await post('/sign-in/magic-link', {
+      email,
+      callbackURL: '/home',
+      newUserCallbackURL: '/welcome',
+      errorCallbackURL: '/error',
+    })
+    const mail = sent.slice(before)
+    const href = mail[0] ? /https:\/\/\S+/.exec(mail[0].text)?.[0] : undefined
+    if (!href) return { status: request.status, mail, verify: null, userId: null, location: null }
+    const link = new URL(href)
+    const verify = await call(`${link.pathname.replace(/^\/api\/auth/, '')}${link.search}`)
+    return {
+      status: request.status,
+      mail,
+      verify: verify.status,
+      userId: await sessionUser(verify),
+      location: verify.headers.get('location'),
+    }
+  }
+
+  async function reset(email: string) {
+    const before = sent.length
+    const response = await post('/request-password-reset', { email, redirectTo: '/reset-password' })
+    return { status: response.status, mail: sent.slice(before) }
+  }
+
+  return { post, signIn, signUp, magicLink, reset, sent }
+}
+
+/** Recipient and purpose of each send; `ordinary` when the send carries no `purpose` key at all. */
+function deliveries(mail: Sent[]) {
+  return mail.map((message) => [message.to, 'purpose' in message ? message.purpose : 'ordinary'])
+}
+
+function resetToken(message: Sent): string {
+  const href = /https:\/\/\S+/.exec(message.text)?.[0]
+  const token = href ? new URL(href).searchParams.get('token') : null
+  if (!token) throw new Error('reset mail without a token link')
+  return token
+}
+
+/** A User created through the Kit's own sign-up, then marked verified as a completed proof would. */
+async function seedUser(sqlite: Database.Database, email: string, verified = true) {
+  const { signUp } = mount(sqlite, { allowPublicSignup: true, composition: {} })
+  const { status, body } = await signUp(email)
+  if (status !== 200) throw new Error(`seed sign-up failed: ${status}`)
+  if (verified)
+    sqlite.prepare('UPDATE "user" SET email_verified = 1 WHERE id = ?').run(body.user.id)
+  return body.user.id as string
+}
+
+async function twoAddressStore() {
+  const sqlite = storeWithLoginAddresses()
+  const ada = await seedUser(sqlite, primary)
+  insertSecondary(sqlite, ada, secondary)
+  return { sqlite, ada }
+}
+
+/** A primary change committed as promotion will commit it (ADR-0031 D5); promotion is not built here. */
+function switchPrimary(sqlite: Database.Database, userId: string, address: string) {
+  sqlite.transaction(() => {
+    const former = sqlite.prepare('SELECT email FROM "user" WHERE id = ?').pluck().get(userId)
+    sqlite
+      .prepare('UPDATE "user" SET email = ?, email_verified = 1 WHERE id = ?')
+      .run(address, userId)
+    insertSecondary(sqlite, userId, String(former))
+  })()
+}
+
+/** Stand-in for a pending request: a verification row naming a User and an address, never held. */
+function recordPendingRequest(sqlite: Database.Database, userId: string, address: string) {
+  sqlite
+    .prepare(
+      'INSERT INTO verification (id, identifier, value, expires_at, created_at, updated_at) VALUES (?, ?, ?, ?, 0, 0)',
+    )
+    .run(
+      `pending-${userId}`,
+      `login-address-request:${userId}`,
+      JSON.stringify({ userId, address }),
+      Date.now() + 3_600_000,
+    )
+}
+
+function userRows(sqlite: Database.Database) {
+  return sqlite.prepare('SELECT id, email, email_verified FROM "user" ORDER BY id').all()
+}
+
+describe('verified login addresses on the Kit mount', () => {
+  it('signs in the same User through either address, by password and by magic link', async () => {
+    const { sqlite, ada } = await twoAddressStore()
+    const bob = await seedUser(sqlite, 'bob@example.test')
+    insertSecondary(sqlite, bob, 'bob.home@example.test')
+    const users = userRows(sqlite)
+    const addresses = loginAddressRows(sqlite)
+    const kit = mount(sqlite)
+
+    for (const email of [primary, secondary, 'ADA.Work@Example.test']) {
+      expect(await kit.signIn(email), email).toMatchObject({ status: 200, userId: ada })
+    }
+    const throughPrimary = await kit.magicLink(primary)
+    const throughSecondary = await kit.magicLink(secondary)
+    expect([throughPrimary.userId, throughSecondary.userId]).toEqual([ada, ada])
+    expect(throughSecondary.location).toBe(`${origin}/home`)
+    expect(deliveries([...throughPrimary.mail, ...throughSecondary.mail])).toEqual([
+      [primary, 'ordinary'],
+      [secondary, 'ordinary'],
+    ])
+    // Another User's address reaches that User only, never the requester.
+    expect(await kit.signIn('bob.home@example.test')).toMatchObject({ status: 200, userId: bob })
+    // Signing in changed no primary, flag or address.
+    expect(userRows(sqlite)).toEqual(users)
+    expect(loginAddressRows(sqlite)).toEqual(addresses)
+  })
+
+  it('never creates a User for a held address, whatever the sign-up setting', async () => {
+    const { sqlite, ada } = await twoAddressStore()
+    const open = mount(sqlite, { allowPublicSignup: true })
+    const takenPrimary = await open.signUp(primary)
+    const takenSecondary = await open.signUp(secondary)
+    expect(takenSecondary).toEqual(takenPrimary)
+    expect(takenSecondary.status).toBe(400)
+    expect(await open.magicLink(secondary)).toMatchObject({
+      userId: ada,
+      location: `${origin}/home`,
+    })
+    const stranger = await open.magicLink('new@example.test')
+    expect(stranger.location).toBe(`${origin}/welcome`)
+    expect(stranger.userId).not.toBe(ada)
+
+    const closed = mount(sqlite)
+    const closedPrimary = await closed.signUp(primary)
+    expect(await closed.signUp(secondary)).toEqual(closedPrimary)
+    expect(closedPrimary.status).toBe(403)
+    expect(await closed.magicLink(secondary)).toMatchObject({ userId: ada })
+    const unknown = await closed.magicLink('unknown@example.test')
+    expect(unknown.userId).toBeNull()
+    expect(unknown.location).toContain('error=new_user_signup_disabled')
+    expect(sqlite.prepare('SELECT count(*) FROM "user"').pluck().get()).toBe(2)
+  })
+
+  it('refuses a disabled User through every address', async () => {
+    const { sqlite, ada } = await twoAddressStore()
+    sqlite.prepare('UPDATE "user" SET disabled = 1 WHERE id = ?').run(ada)
+    const kit = mount(sqlite)
+
+    const byPrimary = await kit.signIn(primary)
+    expect(byPrimary.status).toBe(401)
+    expect(await kit.signIn(secondary)).toEqual(byPrimary)
+    const linkPrimary = await kit.magicLink(primary)
+    const linkSecondary = await kit.magicLink(secondary)
+    expect([linkPrimary.userId, linkSecondary.userId]).toEqual([null, null])
+    expect(linkSecondary.verify).toBe(linkPrimary.verify)
+  })
+
+  it('keeps magic links through either address when password mode is off', async () => {
+    const { sqlite, ada } = await twoAddressStore()
+    const kit = mount(sqlite, { disablePasswordAuth: true })
+
+    expect((await kit.signIn(secondary)).status).toBe(404)
+    expect(await kit.reset(secondary)).toEqual({ status: 404, mail: [] })
+    expect((await kit.magicLink(secondary)).userId).toBe(ada)
+    expect((await kit.magicLink(primary)).userId).toBe(ada)
+  })
+
+  it('sends a reset through either address only to the current verified primary', async () => {
+    const { sqlite, ada } = await twoAddressStore()
+    const kit = mount(sqlite)
+
+    const throughPrimary = await kit.reset(primary)
+    const throughSecondary = await kit.reset(secondary)
+    expect([throughPrimary.status, throughSecondary.status]).toEqual([200, 200])
+    expect(deliveries([...throughPrimary.mail, ...throughSecondary.mail])).toEqual([
+      [primary, 'recovery'],
+      [primary, 'recovery'],
+    ])
+    const changed = await kit.post('/reset-password', {
+      newPassword: 'n'.repeat(16),
+      token: resetToken(throughSecondary.mail[0]!),
+    })
+    expect(changed.status).toBe(200)
+    expect(await kit.signIn(secondary, 'n'.repeat(16))).toMatchObject({ status: 200, userId: ada })
+
+    switchPrimary(sqlite, ada, secondary)
+    const afterPrimary = await kit.reset(primary)
+    const afterSecondary = await kit.reset(secondary)
+    expect(deliveries([...afterPrimary.mail, ...afterSecondary.mail])).toEqual([
+      [secondary, 'recovery'],
+      [secondary, 'recovery'],
+    ])
+    expect(await kit.signIn(primary, 'n'.repeat(16))).toMatchObject({ userId: ada })
+    expect((await kit.magicLink(primary)).userId).toBe(ada)
+    expect((await kit.magicLink(secondary)).userId).toBe(ada)
+  })
+
+  it('shares one e-mail budget toward the primary across addresses', async () => {
+    const { sqlite } = await twoAddressStore()
+    const kit = mount(sqlite)
+    const throughSecondary = 12
+
+    for (let n = 0; n < throughSecondary; n += 1) await kit.reset(secondary)
+    for (let n = throughSecondary; n < BA_THROTTLE_LIMIT; n += 1) await kit.reset(primary)
+    expect(kit.sent).toHaveLength(BA_THROTTLE_LIMIT)
+    // The primary's budget is spent: naming it is throttled, and another address sends nothing.
+    expect(await kit.reset(primary)).toEqual({ status: 429, mail: [] })
+    expect(await kit.reset(secondary)).toEqual({ status: 200, mail: [] })
+    expect(deliveries(kit.sent).every(([to]) => to === primary)).toBe(true)
+  })
+
+  it('keeps magic links and a reset to an unverified primary ordinary', async () => {
+    const sqlite = storeWithLoginAddresses()
+    await seedUser(sqlite, 'carol@example.test', false)
+    await seedUser(sqlite, 'dan@example.test')
+    const kit = mount(sqlite)
+
+    const unverified = await kit.reset('carol@example.test')
+    const verified = await kit.reset('dan@example.test')
+    const link = await kit.magicLink('dan@example.test')
+    expect(deliveries([...unverified.mail, ...verified.mail, ...link.mail])).toEqual([
+      ['carol@example.test', 'ordinary'],
+      ['dan@example.test', 'recovery'],
+      ['dan@example.test', 'ordinary'],
+    ])
+  })
+
+  it('treats a pending request as unknown and never lets it hide the holder', async () => {
+    const { sqlite, ada } = await twoAddressStore()
+    const bob = await seedUser(sqlite, 'bob@example.test')
+    recordPendingRequest(sqlite, ada, 'ada.next@example.test')
+    recordPendingRequest(sqlite, bob, primary)
+    const kit = mount(sqlite)
+
+    expect(await kit.signIn(primary)).toMatchObject({ status: 200, userId: ada })
+    expect((await kit.magicLink(primary)).userId).toBe(ada)
+    expect(deliveries((await kit.reset(primary)).mail)).toEqual([[primary, 'recovery']])
+
+    expect((await kit.signIn('ada.next@example.test')).status).toBe(401)
+    expect(await kit.reset('ada.next@example.test')).toEqual({ status: 200, mail: [] })
+    const pending = await kit.magicLink('ada.next@example.test')
+    expect(pending.location).toContain('error=new_user_signup_disabled')
+    expect(sqlite.prepare('SELECT count(*) FROM "user"').pluck().get()).toBe(2)
+  })
+
+  it('keeps the unverified-primary checks of a single-address mount', async () => {
+    async function journey(composition: KitComposition) {
+      const sqlite = storeWithLoginAddresses()
+      const carol = await seedUser(sqlite, 'carol@example.test', false)
+      const kit = mount(sqlite, { composition })
+      const before = await kit.signIn('carol@example.test')
+      const link = await kit.magicLink('carol@example.test')
+      // Better Auth's magic link to an unverified User removes its password credential.
+      const after = await kit.signIn('carol@example.test')
+      return {
+        statuses: [before.status, link.verify, after.status],
+        signedIn: [before.userId, link.userId].map((id) => id === carol),
+        rows: userRows(sqlite).map((row) => ({ ...(row as object), id: undefined })),
+      }
+    }
+    expect(await journey(resolution)).toEqual(await journey({}))
+  })
+
+  it('refuses rather than creating a User when the address store cannot be read', async () => {
+    const sqlite = storeWithoutLoginAddresses()
+    const ada = await seedUser(sqlite, primary)
+    const kit = mount(sqlite, { allowPublicSignup: true })
+
+    expect((await kit.signUp('new@example.test')).status).toBe(500)
+    expect((await kit.magicLink('new@example.test')).verify).toBe(500)
+    expect(sqlite.prepare('SELECT count(*) FROM "user"').pluck().get()).toBe(1)
+    // A primary is found before the set is read.
+    expect(await kit.signIn(primary)).toMatchObject({ status: 200, userId: ada })
+  })
+
+  it('leaves a single-address mount unchanged without the composition', async () => {
+    const { sqlite, ada } = await twoAddressStore()
+    const kit = mount(sqlite, { composition: {} })
+
+    expect(await kit.signIn(primary)).toMatchObject({ status: 200, userId: ada })
+    expect((await kit.signIn(secondary)).status).toBe(401)
+    expect((await kit.magicLink(secondary)).location).toContain('error=new_user_signup_disabled')
+    expect(await kit.reset(secondary)).toEqual({ status: 200, mail: [] })
+    expect(deliveries((await kit.reset(primary)).mail)).toEqual([[primary, 'ordinary']])
+  })
+
+  it('keeps every transport restriction on recovery mail', async () => {
+    const sqlite = storeWithLoginAddresses()
+    const ada = await seedUser(sqlite, primary)
+    insertSecondary(sqlite, ada, 'ada@elsewhere.example')
+    const bob = await seedUser(sqlite, 'bob@elsewhere.example')
+    insertSecondary(sqlite, bob, 'bob@example.test')
+    const transported: Parameters<SendEmailBinding['send']>[0][] = []
+    const kit = mount(sqlite, {
+      emailPort: createEmailPort({
+        transport: 'cf',
+        environment: 'staging',
+        email: {
+          async send(message) {
+            transported.push(message)
+            return { messageId: 'synthetic' }
+          },
+        },
+        from: 'auth@example.com',
+        allowDomains: ['example.test'],
+      }),
+    })
+
+    // Allowed primary: sent with the staging From pin and subject prefix.
+    await kit.reset('ada@elsewhere.example')
+    // Refused primary: nothing is sent, and the reset never falls back to the address named.
+    expect(await kit.reset('bob@example.test')).toMatchObject({ status: 200 })
+    await kit.magicLink('bob@example.test')
+    expect(deliveries(kit.sent)).toEqual([
+      [primary, 'recovery'],
+      ['bob@elsewhere.example', 'recovery'],
+      ['bob@example.test', 'ordinary'],
+    ])
+    expect(transported.map(({ to, from }) => [to, from])).toEqual([
+      [primary, { email: 'auth@example.com' }],
+      ['bob@example.test', { email: 'auth@example.com' }],
+    ])
+    expect(transported.every(({ subject }) => subject.startsWith('[TEST STAGING] '))).toBe(true)
+  })
+})

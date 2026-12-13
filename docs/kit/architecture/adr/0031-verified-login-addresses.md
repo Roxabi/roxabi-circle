@@ -404,6 +404,11 @@ of D6. Apart from that constraint, where a Deployment applies the set, and those
 above still hold: no Kit code writes a secondary yet. The Example App adopts the set and uses the
 checks to find an existing User before provisioning or inviting; a match grants no authority.
 
+go-silex/unkillable-kit#725 adds the D7 resolution of password sign-in, password sign-up,
+magic-link verification and password reset, and the D8 `recovery` purpose with its budget, to the
+Kit's internal Better Auth composition. No public option enables them before the opt-in (D9), so
+every mount still signs in and recovers through the primary only.
+
 The `@kit/auth` README documents only shipped behavior and gains each part when it ships.
 
 ## Known limits
