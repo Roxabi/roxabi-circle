@@ -774,7 +774,7 @@ in and recovers through the primary only. Once enabled, every Better Auth mount 
   address signs its holder in without creating a User. Signing in never changes the primary.
 - An unreadable set refuses the request, with no User created, instead of treating the address
   as unknown. A primary still signs in without reading it; its reset is not sent.
-- **Current primary.** Right before a reset reaches the port, the Kit checks that its recipient is
+- **Current primary.** The last read before a reset reaches the port checks that its recipient is
   still the User's primary. After a primary change during the request, nothing is sent, to
   either address; a new request goes to the new primary.
 - **Recovery mail.** A reset sent to the User's verified primary reaches the App's `EmailPort`

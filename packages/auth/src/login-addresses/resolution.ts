@@ -60,24 +60,24 @@ export function createLoginAddressResolution(db: KitRepoDb) {
   } satisfies BetterAuthPlugin
 
   /**
-   * Runs at the handoff to the port, so a primary change committed since Better Auth looked the
-   * User up is seen. The mail leaves only while `to` is still the User's primary; otherwise the
-   * send is cancelled, never redirected. A verified primary makes it `recovery`; an unverified one
-   * stays ordinary. Requested through another address, it also spends the primary's e-mail budget,
-   * so requests through every address share one budget toward it. A cancelled send or a full budget
-   * throws: Better Auth logs the failed send and answers as for any reset request.
+   * Runs at the handoff to the port. Requested through another address, the reset first spends the
+   * recipient's e-mail budget, so requests through every address share one budget toward the
+   * primary. The ownership read comes last, with nothing awaited between it and the port: the mail
+   * leaves only while `to` is still the User's primary, so a primary change committed since Better
+   * Auth looked the User up cancels the send, never redirects it. A verified primary makes it
+   * `recovery`; an unverified one stays ordinary. A full budget or a cancelled send throws: Better
+   * Auth logs the failed send and answers as for any reset request.
    */
   const resetPurpose: ResetPurpose = async (userId, to) => {
-    const holding = await userLoginAddress(db, userId, to)
-    if (holding?.kind !== 'primary') throw new Error('reset recipient is no longer the primary')
-    if (!holding.verified) return
-    const primary = normalizeEmail(to)
+    const recipient = normalizeEmail(to)
     const requested: unknown = tryGetCurrentAuthEndpointContext()?.body?.email
-    if (typeof requested !== 'string' || normalizeEmail(requested) !== primary) {
-      const key = await emailBudgetKey(primary)
+    if (typeof requested !== 'string' || normalizeEmail(requested) !== recipient) {
+      const key = await emailBudgetKey(recipient)
       await assertRateLimit(db, key, BA_THROTTLE_LIMIT, BA_THROTTLE_WINDOW_MS)
     }
-    return 'recovery'
+    const holding = await userLoginAddress(db, userId, to)
+    if (holding?.kind !== 'primary') throw new Error('reset recipient is no longer the primary')
+    return holding.verified ? 'recovery' : undefined
   }
 
   return { plugin, addressHolder, resetPurpose }

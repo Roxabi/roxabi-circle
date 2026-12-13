@@ -116,7 +116,7 @@ async function sendAuthEmail(
     message =
       kind === 'magic-link' ? buildMagicLinkEmailText(params) : buildResetPasswordEmailText(params)
   }
-  // Decided last, right before the port; an ordinary send carries no `purpose` key at all.
+  // Decided last, with nothing awaited before the port; an ordinary send has no `purpose` key.
   const purpose = await handoff?.(message.to)
   const sent = await emailPort.send(purpose === undefined ? message : { ...message, purpose })
   if (!sent.ok) throw new Error('email send returned not ok')

@@ -32,6 +32,8 @@ type MountOptions = {
   emailPort?: EmailPort
   /** Runs while a mail is rendered: after Better Auth's lookup, before the handoff to the port. */
   onRender?: () => void
+  /** Runs as a rate-limit bucket statement is prepared, before it executes. */
+  onBucketWrite?: () => void
 }
 
 // One distinct client address per request keeps the address budget out of the way; e-mail
@@ -43,7 +45,14 @@ function nextClient() {
 }
 
 function mount(sqlite: Database.Database, options: MountOptions = {}) {
-  const d1 = createSqliteD1(sqlite)
+  const sqliteD1 = createSqliteD1(sqlite)
+  const d1: typeof sqliteD1 = {
+    ...sqliteD1,
+    prepare: (query) => {
+      if (query.includes('rate_limit_buckets')) options.onBucketWrite?.()
+      return sqliteD1.prepare(query)
+    },
+  }
   const db = drizzle(d1 as Parameters<typeof drizzle>[0])
   const sent: Sent[] = []
   const inner = options.emailPort ?? { send: async () => ({ ok: true, transport: 'log' }) }
@@ -328,6 +337,27 @@ describe('verified login addresses on the Kit mount', () => {
 
     // Better Auth looked Ada up while `primary` was hers; it is a secondary by the handoff.
     expect(await kit.reset(primary)).toEqual({ status: 200, mail: [] })
+    expect(deliveries((await kit.reset(primary)).mail)).toEqual([[secondary, 'recovery']])
+  })
+
+  it('cancels a reset whose recipient stops being the primary during its budget charge', async () => {
+    const { sqlite, ada } = await twoAddressStore()
+    let armed = false
+    let switches = 1
+    const kit = mount(sqlite, {
+      onRender: () => {
+        armed = switches > 0
+      },
+      // After rendering, the next bucket write is the recovery charge toward the primary.
+      onBucketWrite: () => {
+        if (!armed) return
+        armed = false
+        switches -= 1
+        switchPrimary(sqlite, ada, secondary)
+      },
+    })
+
+    expect(await kit.reset(secondary)).toEqual({ status: 200, mail: [] })
     expect(deliveries((await kit.reset(primary)).mail)).toEqual([[secondary, 'recovery']])
   })
 
