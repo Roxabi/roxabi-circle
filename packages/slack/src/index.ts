@@ -9,7 +9,6 @@ export type {
   SlackChannelAudienceInput,
   SlackChannelAudienceOutcome,
   SlackChannelAudiencePolicy,
-  SlackChannelAudiencePolicyOutcome,
   SlackChannelView,
   SlackErrorCode,
   SlackFailure,

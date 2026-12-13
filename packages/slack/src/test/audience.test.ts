@@ -1,5 +1,5 @@
 import { describe, expect, expectTypeOf, it, vi } from 'vitest'
-import type { SlackChannelAudienceOutcome, SlackChannelAudiencePolicyOutcome } from '../types'
+import type { Slack, SlackChannelAudienceOutcome } from '../types'
 import { createHarness, type FakeSlack, install } from './harness'
 
 const CHANNEL = 'C123'
@@ -315,7 +315,6 @@ describe('checkChannelAudience with the private_workspace_bots policy', () => {
   const privateChannel = { is_private: true, is_channel: true, is_group: false }
   const guest = { status: 'permanent', code: 'guest_member' } as const
   const external = { status: 'permanent', code: 'external_member' } as const
-  const notPrivate = { status: 'permanent', code: 'channel_not_private' } as const
 
   /** Answers every lookup: the installation bot, an additional bot, or a full member. */
   function lookups(fake: FakeSlack, appBot: Record<string, unknown> = {}) {
@@ -356,7 +355,16 @@ describe('checkChannelAudience with the private_workspace_bots policy', () => {
     },
   )
 
-  it('adds channel_not_private to the outcome type only for a call that names the policy', async () => {
+  it('keeps the outcome type for strict calls, policy calls and derived types', async () => {
+    expectTypeOf<ReturnType<Slack['checkChannelAudience']>>().toEqualTypeOf<
+      Promise<SlackChannelAudienceOutcome>
+    >()
+    // A test double written against the strict contract still type-checks.
+    const double = {
+      checkChannelAudience: async () => ({ status: 'ok', value: { kind: 'internal_only' } }),
+    } satisfies Pick<Slack, 'checkChannelAudience'>
+    expectTypeOf(double).toExtend<Pick<Slack, 'checkChannelAudience'>>()
+
     const h = await setup()
     h.fake.on('conversations.info', channel())
     h.fake.on('conversations.members', members([MEMBER]))
@@ -367,8 +375,8 @@ describe('checkChannelAudience with the private_workspace_bots policy', () => {
 
     h.fake.on('conversations.info', channel())
     const opted = h.slack.checkChannelAudience({ ...h.input, audiencePolicy: POLICY })
-    expectTypeOf(opted).resolves.toEqualTypeOf<SlackChannelAudiencePolicyOutcome>()
-    expect(await opted).toEqual(notPrivate)
+    expectTypeOf(opted).resolves.toEqualTypeOf<SlackChannelAudienceOutcome>()
+    expect(await opted).toEqual(unreadable)
   })
 
   it.each([
@@ -396,11 +404,11 @@ describe('checkChannelAudience with the private_workspace_bots policy', () => {
     'is_pending_ext_shared',
   ]
   const channelRefusals: Array<[string, Record<string, unknown>, object]> = [
-    ['a public channel without an additional bot', {}, notPrivate],
+    ['a public channel without an additional bot', {}, unreadable],
     [
       'a legacy private group not marked private',
       { is_channel: false, is_group: true },
-      notPrivate,
+      unreadable,
     ],
     ['a private channel the bot is not in', { ...privateChannel, is_member: false }, unreadable],
     ['an archived private channel', { ...privateChannel, is_archived: true }, unreadable],

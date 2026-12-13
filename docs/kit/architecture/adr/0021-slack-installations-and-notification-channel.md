@@ -140,10 +140,10 @@ retryable, `missing_scope` et `not_in_channel` permanents. Aucune identité de m
 Par défaut, seuls les membres à part entière du workspace et le bot de l’installation sont admis.
 Amendement du 2026-12-12 : par appel, `audiencePolicy: 'private_workspace_bots'` laisse les
 managers d’un canal privé choisir ses apps, sans liste d’identités ; une valeur inconnue est
-refusée sans appel. Le canal doit être privé ; un canal public donne `channel_not_private`, même
+refusée sans appel. Le canal doit être privé : un canal public donne `audience_unreadable`, même
 sans autre bot. Un autre compte n’entre que si Slack le marque bot du workspace de l’installation ;
-supprimé, invité ou externe, il reste refusé. Contrôles, humains admis et succès ne changent pas.
-Ce rattachement ne dit ni qui exploite le bot, ni où il traite les données.
+supprimé, invité ou externe, il reste refusé. Contrôles, humains, codes et types ne changent pas.
+Ce rattachement ne dit ni qui exploite le bot ni où il traite les données.
 
 Le verdict porte sur les membres listés, pas sur tous les lecteurs possibles d’un canal public.
 Lecture et envoi ne sont pas atomiques ; l’App ne conserve pas le verdict entre tentatives.

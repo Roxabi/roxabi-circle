@@ -102,10 +102,6 @@ export type SlackChannelAudienceOutcome =
       code: 'audience_unreadable'
       retryAfterSeconds?: number
     }>
-/** A call that names a policy may also be refused because the channel is not private. */
-export type SlackChannelAudiencePolicyOutcome =
-  | SlackChannelAudienceOutcome
-  | Readonly<{ status: 'permanent'; code: 'channel_not_private' }>
 export type SlackPlainText = Readonly<{
   type: 'plain_text'
   text: string
@@ -257,11 +253,7 @@ export type Slack = Readonly<{
   checkChannel(
     input: SlackInstallationRef & Readonly<{ slackChannelId: string }>,
   ): Promise<SlackOutcome<SlackChannelView>>
-  /** Without a policy, the strict outcome type is unchanged. */
-  checkChannelAudience(
-    input: SlackInstallationRef & Readonly<{ slackChannelId: string; audiencePolicy?: undefined }>,
-  ): Promise<SlackChannelAudienceOutcome>
-  checkChannelAudience(input: SlackChannelAudienceInput): Promise<SlackChannelAudiencePolicyOutcome>
+  checkChannelAudience(input: SlackChannelAudienceInput): Promise<SlackChannelAudienceOutcome>
   readChannelHistory(
     input: SlackInstallationRef &
       Readonly<{

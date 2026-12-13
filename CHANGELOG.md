@@ -13,9 +13,9 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 
 - `@kit/slack` `checkChannelAudience` accepts `audiencePolicy: 'private_workspace_bots'` for
   one call. In a private, unshared channel it also admits active bots of the installation's
-  workspace; a public channel is refused as `channel_not_private`. Workspace membership does
-  not show who runs a bot or where it processes data. Calls without the option keep their
-  behaviour and outcome type (go-silex/unkillable-kit#682).
+  workspace; a public channel is refused as `audience_unreadable`. Workspace membership does
+  not show who runs a bot or where it processes data. The outcome type is unchanged, and calls
+  without the option keep their behaviour (go-silex/unkillable-kit#682).
 
 ## unkillable-kit/v0.34.1 — 2026-12-12
 
