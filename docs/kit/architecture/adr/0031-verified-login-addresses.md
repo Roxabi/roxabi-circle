@@ -73,11 +73,15 @@ A login address is a normalized address (D3) held by one User in one of these st
   no invitation match.
 - An unverified primary is reserved by its account: no other User may hold it, but holding it is
   not verified control. Adoption and every operation in this decision keep existing unverified
-  Users unverified. The only write of `emailVerified` here is promotion (D5), which sets `true`
-  for an address that is already verified. Existing flows that verify a primary, such as a magic
-  link or Google linking, keep their current behavior.
+  Users unverified. The only writes of `emailVerified` here are a completed primary proof (D4)
+  and promotion (D5), both `true` for an address whose control is proven.
 - A User may request a secondary only while its primary is verified, so a User with a secondary
   always has a verified primary.
+- The supported way for an unverified User to reach that state without losing a sign-in method
+  is a primary proof (D4). The shipped flows that also verify a primary keep their behavior: a
+  magic link to an unverified User removes its Accounts, including the password credential and
+  any Google link, and ends its sessions; Google first sign-in verifies only a User with no
+  Account and no session.
 
 ### D3 — Normalization and uniqueness
 
@@ -92,7 +96,8 @@ Uniqueness covers all three states:
 3. A User has at most one pending request; a new request supersedes it. Pending requests of
    different Users for the same address may coexist and none reserves it. Once any User holds the
    address, no other pending request for it can complete.
-4. A request for an address its requester already holds is refused.
+4. A request for an address its requester already holds is refused, except a primary proof of
+   the requester's own unverified primary (D4).
 
 The database enforces rules 1 and 2 in the statement or batch that writes, so they bind every
 writer: password and magic-link sign-up, Google User creation, App provisioning, seeds and
@@ -106,10 +111,10 @@ Deleting a User follows the existing lifecycle and releases its addresses and pe
 ### D4 — Address proof
 
 1. **Request.** The signed-in holder names an address. The Kit validates and normalizes it,
-   refuses one the holder already holds, records the pending request bound to the User and the
-   normalized address, and sends a proof link to that address with the `address-proof` purpose
-   (D8). The answer does not depend on whether another User holds the address; that is decided
-   at completion.
+   refuses one the holder holds under verified control, records the pending request bound to the
+   User and the normalized address, and sends a proof link to that address with the
+   `address-proof` purpose (D8). The answer does not depend on whether another User holds the
+   address; that is decided at completion.
 2. **Token.** The proof token is high-entropy, single-use, valid for at most one hour, and stored
    as a verification identifier digest ([ADR-0002](./0002-session-hmac-interim-vs-better-auth.md)
    D8). Its link passes the token-link origin check before rendering and the log transport
@@ -118,13 +123,19 @@ Deleting a User follows the existing lifecycle and releases its addresses and pe
    Following the link with `GET` never consumes it. The Kit refuses an expired, consumed,
    superseded or mismatched proof (another User's session, another address) with one code that
    does not say which.
-4. **Completion.** Consuming the proof and recording the verified secondary commit together. If
-   any User holds the address at that moment, nothing is written and the proof fails. There is no
-   transfer and no merge.
+4. **Completion.** For a new address, consuming the proof and recording the verified secondary
+   commit together. If any User holds the address at that moment, nothing is written and the
+   proof fails. There is no transfer and no merge.
 5. **Scope.** A completed proof grants nothing else: no session, no sign-in, no membership, no
    invitation acceptance and no change of primary.
 6. **Send failure.** A refused or failed proof send records nothing verified and withdraws the
    request. The holder may retry within the limits of D8.
+7. **Primary proof.** While the holder's primary is unverified, `request` accepts only that
+   primary. Completion consumes the proof and sets `emailVerified` on the primary in one batch,
+   conditioned on the address still being that User's unverified primary. It keeps every Account,
+   including the password credential and any Google link, every session and the credential
+   generation: the holder was already signed in to the User and has now proven the mailbox, so no
+   unproven access carries over. It records no secondary and changes no primary.
 
 ### D5 — Primary selection
 
@@ -152,8 +163,8 @@ and any request under Impersonation or Organization representation
 | Operation          | Requires                              | Result                                                      |
 | ------------------ | ------------------------------------- | ----------------------------------------------------------- |
 | `list`             | holder session                        | own primary and its verified flag, secondaries, pending one |
-| `request(address)` | fresh session, verified primary       | pending request recorded and proof sent (D4)                |
-| `prove(token)`     | session of the requesting User        | verified secondary recorded (D4)                            |
+| `request(address)` | fresh session (D4 items 1 and 7)      | pending request recorded and proof sent                     |
+| `prove(token)`     | session of the requesting User        | verified secondary, or verified primary (D4)                |
 | `promote(address)` | fresh session, own verified secondary | primary changed (D5)                                        |
 
 A fresh session is Better Auth's session freshness (`session.freshAge`). A stale session gets
@@ -179,15 +190,15 @@ a primary.
 Operation and check names are contract vocabulary: the implementing change fixes their exported
 spelling, routes and response shapes in the `@kit/auth` README. The refusal codes are stable:
 
-| Code                        | When                                                           |
-| --------------------------- | -------------------------------------------------------------- |
-| `PRIMARY_NOT_VERIFIED`      | `request` while the holder's primary is unverified             |
-| `ADDRESS_INVALID`           | the address is not syntactically valid                         |
-| `ADDRESS_ALREADY_HELD`      | `request` for an address the holder already holds              |
-| `ADDRESS_PROOF_SEND_FAILED` | the proof send was refused or failed; nothing is recorded      |
-| `ADDRESS_PROOF_INVALID`     | expired, consumed, superseded or mismatched proof              |
-| `ADDRESS_UNAVAILABLE`       | another User held the address when the proof completed         |
-| `ADDRESS_NOT_SECONDARY`     | the promotion target is not a verified secondary of the holder |
+| Code                        | When                                                             |
+| --------------------------- | ---------------------------------------------------------------- |
+| `PRIMARY_NOT_VERIFIED`      | `request` for another address while the primary is unverified    |
+| `ADDRESS_INVALID`           | the address is not syntactically valid                           |
+| `ADDRESS_ALREADY_HELD`      | `request` for an address the holder holds under verified control |
+| `ADDRESS_PROOF_SEND_FAILED` | the proof send was refused or failed; nothing is recorded        |
+| `ADDRESS_PROOF_INVALID`     | expired, consumed, superseded or mismatched proof                |
+| `ADDRESS_UNAVAILABLE`       | another User held the address when the proof completed           |
+| `ADDRESS_NOT_SECONDARY`     | the promotion target is not a verified secondary of the holder   |
 
 The throttle's HTTP 429 and Better Auth's `SESSION_NOT_FRESH` keep their meaning.
 
@@ -217,7 +228,8 @@ Policies the Kit preserves:
   address.
 - **Account state.** A disabled User cannot sign in through any address. Sessions, recovery and
   the session credential generation follow the existing account rules.
-- **Unverified primary.** Its existing sign-in checks and Google linking rules are unchanged.
+- **Unverified primary.** Its existing sign-in checks, Google linking rules and magic-link
+  verification are unchanged. Primary proof (D4) is the added path that keeps its sign-in methods.
 - **Google.** Modes, allowed domains, `hd` and `email_verified` checks, `google.admit` and
   redirect-only rules are unchanged. `google.admit` runs only for an address no User holds.
   First-time linking matches the primary only.
@@ -237,10 +249,10 @@ and changes after a promotion under the same `sub`.
 With the opt-in on, the Kit tags two kinds of auth mail with a purpose. The operation sets it,
 never caller input:
 
-| Purpose         | Recipient                                                    |
-| --------------- | ------------------------------------------------------------ |
-| `address-proof` | the address that the signed-in holder requested (D4)         |
-| `recovery`      | a password reset sent to the User's current verified primary |
+| Purpose         | Recipient                                                                                  |
+| --------------- | ------------------------------------------------------------------------------------------ |
+| `address-proof` | the address that the signed-in holder requested (D4), including its own unverified primary |
+| `recovery`      | a password reset sent to the User's current verified primary                               |
 
 Every other send is ordinary: magic links, a reset to an unverified primary, invitations,
 welcome mail, notifications and App mail.
@@ -304,6 +316,10 @@ Adoption order for a Deployment:
    ship the App UI. A mount left off fails safe, because secondaries are unknown there and D3
    still refuses duplicates, but sign-in through a secondary then depends on the mount.
 
+Unverified Users remain single-address after adoption. Their holders verify the primary through a
+primary proof (D4) before adding a secondary; the App should offer that step rather than a magic
+link, which would remove the User's other sign-in methods.
+
 Turning the opt-in off stops management, secondary resolution and purpose tags. Every address
 and the uniqueness rules stay. Users sign in through their primary; a Google Account whose email
 is now a secondary gets `google_email_mismatch` until the opt-in returns.
@@ -324,6 +340,8 @@ synthetic Google fixtures, without a real identity, provider call or send:
 
 - fresh and upgraded synthetic stores, a normalized collision that stops adoption and an
   unverified User that stays unverified;
+- a primary proof that verifies an unverified User and keeps its password credential, Google link
+  and sessions;
 - competing requests, proofs and promotions, and each D3 writer;
 - expiry, replay, supersession, mismatch, send failure and every rate limit;
 - the real Kit mount with two verified addresses: the same User id through password sign-in and
@@ -361,7 +379,9 @@ This record is the target. At acceptance, the Kit ships:
   reset mail sent to `user.email`;
 - Google sign-in that refuses an existing User whose address differs from the verified Google
   email (`google_email_mismatch`), and first-time linking by that address;
-- Better Auth's change-email route not enabled;
+- Better Auth's change-email route not enabled, and no verification e-mail configured;
+- magic-link verification of an unverified User that removes its Accounts and sessions before
+  setting `emailVerified` (Better Auth);
 - no secondary, pending request, proof, promotion, server check, purpose tag, schema set or opt-in.
 
 The `@kit/auth` README documents only shipped behavior and gains each part when it ships.
