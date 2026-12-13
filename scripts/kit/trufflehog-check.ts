@@ -442,21 +442,22 @@ async function detectBaseRef(): Promise<string | undefined> {
   return undefined
 }
 
-async function stagedFiles(values: ReadonlySet<string>): Promise<string[]> {
+async function stagedFiles(values: ReadonlySet<string>, args: string[]): Promise<string[]> {
+  const stagedRoot = args[0] === '--staged-root' ? args[1] : undefined
   const paths = await checked(
     'git',
     ['diff', '--cached', '--name-only', '--diff-filter=d', '-z'],
     'pipe',
   )
   const files: string[] = []
-  // Filtering stat() with the raw pathname avoids mistaking an invalid UTF-8 path for an absent file.
   for (let from = 0; from < paths.length; ) {
     const to = paths.indexOf(0, from)
     const path = paths.subarray(from, to === -1 ? paths.length : to)
     from = to === -1 ? paths.length : to + 1
-    if (path.length === 0 || !isFile(path)) continue
+    const source = stagedRoot ? Buffer.concat([Buffer.from(`${stagedRoot}/`), path]) : path
+    if (path.length === 0 || !isFile(source)) continue
     try {
-      files.push(argvDecoder.decode(path))
+      files.push(stagedRoot ? join(stagedRoot, argvDecoder.decode(path)) : argvDecoder.decode(path))
     } catch {
       const location = withholdLocation(quoteGitPath(path), values)
       refuse(
@@ -466,7 +467,6 @@ async function stagedFiles(values: ReadonlySet<string>): Promise<string[]> {
   }
   return files
 }
-
 async function scanHistory(
   commitsOnly: boolean,
   scanFiles: (files: string[], scope: ScanScope) => Promise<void>,
@@ -610,7 +610,7 @@ async function main(args: string[]): Promise<void> {
   await scanHistory(commitsOnly, scanFiles)
 
   if (!commitsOnly) {
-    const files = await stagedFiles(findings.values)
+    const files = await stagedFiles(findings.values, args)
     if (files.length > 0) {
       console.log(`trufflehog: scanning ${files.length} staged file(s)`)
       await scanFiles(files)

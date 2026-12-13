@@ -1,85 +1,56 @@
 import { isUtf8 } from 'node:buffer'
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
-import { rawRecords } from './lib/checkout-ls-files.ts'
+import { rawRecords, stagedDiff } from './lib/checkout-ls-files.ts'
 import { quoteGitPath } from './lib/git-path-quote.ts'
-import { run, statusOf } from './lib/hook-runtime.ts'
+import { statusOf } from './lib/hook-runtime.ts'
 
-const indexPath = spawnSync('git', ['rev-parse', '--git-path', 'index'], {
-  encoding: 'utf8',
-  stdio: ['ignore', 'pipe', 'inherit'],
-})
-const indexStatus = statusOf(indexPath)
-if (indexStatus) process.exit(indexStatus)
-const scratch = mkdtempSync(join(tmpdir(), 'kit-hook-index-'))
-try {
-  const index = join(scratch, 'index')
-  copyFileSync(resolve(indexPath.stdout.trimEnd()), index)
-  const env = { ...process.env, GIT_INDEX_FILE: index }
-  const git = (args: string[]) =>
-    spawnSync('git', args, { env, stdio: ['ignore', 'pipe', 'inherit'] })
-  const staged = git(['diff', '--cached', '--name-only', '--diff-filter=ACMR', '-z'])
-  const status = statusOf(staged)
-  if (status) process.exitCode = status
-  else if (!isUtf8(staged.stdout)) {
-    for (const path of rawRecords(staged.stdout)) {
-      if (!isUtf8(path)) {
-        console.error(
-          `lefthook-biome-staged: cannot restage ${quoteGitPath(path)} because its path is not valid UTF-8. Rename the file before committing.`,
-        )
-        process.exitCode = 1
-        break
-      }
-    }
-  } else {
-    const complete = staged.stdout.subarray(0, staged.stdout.lastIndexOf(0) + 1)
-    const files = Array.from(rawRecords(complete), (path) => path.toString('utf8'))
-    if (files.length > 0) {
-      const unstaged = run('git', ['--literal-pathspecs', 'diff', '--quiet', '--', ...files], {
-        env,
-      })
-      if (unstaged) {
-        if (unstaged === 1)
-          console.error(
-            'lefthook-biome-staged: staged paths have unstaged changes; stage or stash them before committing.',
-          )
-        process.exitCode = unstaged
-      } else {
-        const tree = git(['write-tree'])
-        const treeStatus = statusOf(tree)
-        if (treeStatus) process.exitCode = treeStatus
-        else {
-          const formatted = run('bunx', [
-            'biome',
-            'check',
-            '--write',
-            '--no-errors-on-unmatched',
-            '--files-ignore-unknown=true',
-            '--',
-            ...files,
-          ])
-          const added =
-            formatted || run('git', ['--literal-pathspecs', 'add', '-u', '--', ...files], { env })
-          if (added) process.exitCode = added
-          else {
-            const patch = git(['diff', '--cached', '--binary', tree.stdout.toString('utf8').trim()])
-            const patchStatus = statusOf(patch)
-            if (patchStatus) process.exitCode = patchStatus
-            else if (patch.stdout.length) {
-              process.exitCode = statusOf(
-                spawnSync('git', ['apply', '--cached', '--binary', '-'], {
-                  input: patch.stdout,
-                  stdio: ['pipe', 'inherit', 'inherit'],
-                }),
-              )
-            }
-          }
-        }
-      }
-    }
+const staged = stagedDiff('ignore')
+const status = statusOf(staged)
+if (status) process.exit(status)
+for (const raw of rawRecords(staged.stdout)) {
+  if (!isUtf8(raw)) {
+    console.error(
+      `lefthook-biome-staged: cannot format ${quoteGitPath(raw)} because its path is not valid UTF-8. Rename the file before committing.`,
+    )
+    process.exit(1)
   }
-} finally {
-  rmSync(scratch, { recursive: true, force: true })
+}
+for (const raw of rawRecords(staged.stdout)) {
+  const path = raw.toString('utf8')
+  const entry = spawnSync('git', ['--literal-pathspecs', 'ls-files', '--stage', '-z', '--', path], {
+    stdio: ['ignore', 'pipe', 'inherit'],
+  })
+  if (statusOf(entry)) process.exit(statusOf(entry))
+  const match = /^(100[0-7]{3}) ([0-9a-f]+) 0\t/.exec(entry.stdout.toString('utf8'))
+  if (!match) continue
+  const blob = spawnSync('git', ['cat-file', 'blob', match[2]], {
+    stdio: ['ignore', 'pipe', 'inherit'],
+    maxBuffer: Infinity,
+  })
+  if (statusOf(blob)) process.exit(statusOf(blob))
+  const formatted = spawnSync(
+    'bunx',
+    [
+      'biome',
+      'check',
+      '--write',
+      '--no-errors-on-unmatched',
+      '--files-ignore-unknown=true',
+      `--stdin-file-path=${path}`,
+    ],
+    { input: blob.stdout, stdio: ['pipe', 'pipe', 'inherit'], maxBuffer: Infinity },
+  )
+  if (statusOf(formatted)) process.exit(statusOf(formatted))
+  if (formatted.stdout.equals(blob.stdout)) continue
+  const hash = spawnSync('git', ['hash-object', '-w', '--stdin'], {
+    input: formatted.stdout,
+    stdio: ['pipe', 'pipe', 'inherit'],
+  })
+  if (statusOf(hash)) process.exit(statusOf(hash))
+  const updated = spawnSync(
+    'git',
+    ['update-index', '--cacheinfo', match[1], hash.stdout.toString('ascii').trim(), path],
+    { stdio: 'inherit' },
+  )
+  if (statusOf(updated)) process.exit(statusOf(updated))
 }

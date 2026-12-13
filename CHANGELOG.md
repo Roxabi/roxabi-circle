@@ -6,9 +6,8 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 
 ### Tooling
 
-- Pre-commit refuses partially staged paths before formatting, preserving unstaged edits and
-  concurrent staging instead of restoring an older index snapshot.
-- **Product action:** Stage or stash unstaged changes to staged files before committing.
+- Pre-commit formats and checks staged blobs without replacing concurrent staging or including
+  unstaged edits. A concurrent index change refuses the commit; review and retry.
 - Pre-push self-tests now accept a symlinked temporary directory on macOS. Cases that
   create non-UTF-8 filenames run on Linux, where those names can be created.
 

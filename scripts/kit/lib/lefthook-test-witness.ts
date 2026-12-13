@@ -2,7 +2,7 @@ export function lengthWitness(tail: string, after = 'process.exit(0)'): string {
   const shell = `
 test "$QG_FILE_MODE" = staged
 test "$(git diff --cached --name-status)" = "$(printf 'D\\tgone.txt')"
-git add concurrent.txt
+env -u GIT_INDEX_FILE -u GIT_DIR -u GIT_WORK_TREE git add concurrent.txt
 ${tail}`
   return `const check = Bun.spawn(['bash', '-ec', ${JSON.stringify(shell)}], {
   stdin: 'inherit', stdout: 'inherit', stderr: 'inherit',

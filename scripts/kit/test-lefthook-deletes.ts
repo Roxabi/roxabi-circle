@@ -16,6 +16,7 @@ import {
 import { constants as osConstants, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { gateFlags } from './lib/hook-runtime.ts'
+import { testBlobRace } from './lib/lefthook-blob-test.ts'
 import { lengthWitness, waitForSignal } from './lib/lefthook-test-witness.ts'
 
 const root = resolve(import.meta.dirname, '../..')
@@ -68,13 +69,18 @@ function preCommitCheckout(checkout: string) {
     'lefthook.yml',
     'scripts/kit/lefthook-pre-commit.ts',
     'scripts/kit/lib/hook-runtime.ts',
+    'scripts/kit/lib/lefthook-snapshot.ts',
+    'scripts/kit/lib/checkout-ls-files.ts',
+    'scripts/kit/lib/checkout-integrity.ts',
   ]) {
     copyFileSync(join(root, file), join(checkout, file))
   }
   const atCheckout = (...args: string[]) => git('-C', checkout, ...args)
   atCheckout('init', '-q', '--template=')
   writeFileSync(join(checkout, 'gone.txt'), 'gone\n')
-  atCheckout('add', 'gone.txt')
+  mkdirSync(join(checkout, 'packages'))
+  writeFileSync(join(checkout, 'packages/.gitkeep'), '')
+  atCheckout('add', 'gone.txt', 'packages/.gitkeep')
   atCheckout(
     '-c',
     'user.email=kit@example.com',
@@ -86,6 +92,7 @@ function preCommitCheckout(checkout: string) {
     'init',
   )
   atCheckout('rm', '-q', 'gone.txt')
+  writeFileSync(join(checkout, 'scripts/kit/lefthook-biome-staged.ts'), '')
   writeFileSync(join(checkout, 'concurrent.txt'), 'concurrent\n')
   return atCheckout
 }
@@ -103,12 +110,10 @@ function checkLengthScrub(): void {
     copyFileSync(join(root, 'scripts/kit', script), join(checkout, 'scripts/kit', script))
   }
   const later = join(checkout, 'later-step')
-  for (const step of ['trufflehog-check', 'lefthook-biome-staged']) {
-    writeFileSync(
-      join(checkout, `scripts/kit/${step}.ts`),
-      `await Bun.write(${JSON.stringify(later)}, ${JSON.stringify(step)})\n`,
-    )
-  }
+  writeFileSync(
+    join(checkout, 'scripts/kit/trufflehog-check.ts'),
+    `await Bun.write(${JSON.stringify(later)}, 'scanner ran')\n`,
+  )
   const checkoutBin = join(checkout, 'bin')
   mkdirSync(checkoutBin)
   writeFileSync(
@@ -128,7 +133,6 @@ exec "$HOOK_REAL_BUN" "$@"
     'if (/\\/(lefthook-pre-commit|check_file_length)\\.ts$/.test(process.argv[1] ?? "")) process.exit(0)\n',
   )
   mkdirSync(join(checkout, 'apps'))
-  mkdirSync(join(checkout, 'packages'))
   writeFileSync(join(checkout, 'apps/over.ts'), '// over the cap\n'.repeat(301))
   atCheckout('add', 'apps/over.ts')
   const index = atCheckout('write-tree')
@@ -284,6 +288,7 @@ try {
   const baseline = {
     'keep.txt': 'keep',
     'gone.txt': 'gone',
+    'mixed.txt': Array.from({ length: 20 }, (_, i) => `line ${i}`).join('\n'),
     'artifacts/tracked.txt': 'tracked baseline',
     'literal[1].txt': 'literal baseline',
     'literal1.txt': 'neighbor baseline',
@@ -295,6 +300,10 @@ try {
   for (const [path, contents] of Object.entries(baseline)) put(path, contents)
   git('--literal-pathspecs', 'add', ...Object.keys(baseline))
   git('commit', '-q', '-m', 'init')
+
+  check('formatted staged bytes are checked and concurrent worktree saves survive', () =>
+    testBlobRace(root, join(temp, 'blob-race'), env),
+  )
 
   console.log('== delete-only ==')
   git('rm', '-q', 'gone.txt')
@@ -324,7 +333,7 @@ try {
     assert.equal(existsSync(join(checkout, '.git/lefthook-index-tree')), false)
   })
 
-  check('successful pre-commit preserves concurrent staging and deletion', () => {
+  check('pre-commit rejects concurrent staging and preserves deletion', () => {
     const checkout = join(cwd, 'pre-commit')
     const atCheckout = (...args: string[]) => git('-C', checkout, ...args)
     atCheckout('rm', '--cached', '-q', 'concurrent.txt')
@@ -335,7 +344,8 @@ try {
       ...opts,
       cwd: checkout,
     })
-    assert.equal(result.status, 0, result.stderr)
+    assert.equal(result.status, 1, result.stderr)
+    assert.match(result.stderr, /index changed during pre-commit/)
     assert.equal(atCheckout('diff', '--cached', '--name-status'), 'A\tconcurrent.txt\nD\tgone.txt')
     assert.equal(readFileSync(join(checkout, 'concurrent.txt'), 'utf8'), 'concurrent\n')
   })
@@ -474,36 +484,29 @@ try {
   put(magic, 'magic restaged')
   put(newline, 'newline restaged')
   put('magic1.txt', 'magic neighbor unstaged')
+  const lines = Array.from({ length: 20 }, (_, i) => `line ${i}`)
+  lines[1] = 'staged edit'
+  put('mixed.txt', lines.join('\n'))
+  stage('mixed.txt')
+  lines[18] = 'unstaged edit'
+  put('mixed.txt', lines.join('\n'))
+  const mixedWorktree = text('mixed.txt')
+  const mixedIndex = git('show', ':mixed.txt')
   put('format.json', '{"value":1}')
   git('add', '--', 'format.json')
   const beforeWorktree = text('format.json')
   const beforeIndex = git('show', ':format.json')
   git('mv', 'rename-old.txt', 'rename-new.txt')
-  const mixedIndex = git('write-tree')
-  const refusedMixed = spawnSync(process.execPath, bunArgs('biome-staged'), opts)
-  check('mixed staged and unstaged paths are refused without changing index or worktree', () => {
-    assert.equal(refusedMixed.status, 1)
-    assert.match(refusedMixed.stderr, /staged paths have unstaged changes/)
-    assert.equal(git('write-tree'), mixedIndex)
-    assert.equal(text('literal[1].txt'), 'literal restaged')
-    assert.equal(git('show', ':literal[1].txt'), 'literal staged')
-    assert.equal(text('format.json'), beforeWorktree)
-  })
-  git(
-    '--literal-pathspecs',
-    'checkout-index',
-    '-f',
-    '--',
-    'artifacts/tracked.txt',
-    'artifacts/added.txt',
-    'literal[1].txt',
-    magic,
-    newline,
-  )
   put('concurrent-format.txt', 'staged during formatting')
   const formatted = spawnSync(process.execPath, bunArgs('biome-staged'), {
     ...opts,
     env: { ...env, HOOK_STAGE_PATH: 'concurrent-format.txt' },
+  })
+  check('formatter preserves separate mixed hunks and the worktree', () => {
+    assert.equal(text('mixed.txt'), mixedWorktree)
+    assert.equal(git('show', ':mixed.txt'), mixedIndex)
+    assert.notEqual(mixedWorktree, mixedIndex)
+    assert.equal(text('literal[1].txt'), 'literal restaged')
   })
   check('concurrent staging during formatting survives', () => {
     assert.equal(formatted.status, 0, formatted.stderr)
@@ -543,12 +546,9 @@ try {
   check('newline filename restaged intact', () => assert.equal(inIndex(newline), 'newline staged'))
   const afterWorktree = text('format.json')
   const afterIndex = inIndex('format.json')
-  check('real Biome changes staged fixture', () => {
+  check('Biome formats the index without changing the worktree', () => {
     assert.equal(beforeIndex, beforeWorktree)
-    assert.notEqual(afterWorktree, beforeWorktree)
-  })
-  check('Biome output reaches index', () => {
-    assert.equal(afterIndex, afterWorktree)
+    assert.equal(afterWorktree, beforeWorktree)
     assert.notEqual(afterIndex, beforeIndex)
   })
   check('normal A remains staged', () => assert.ok(status.includes('A\tnormal-added.txt')))
@@ -589,7 +589,7 @@ try {
       assert.equal(refused.stdout, '')
       assert.equal(
         refused.stderr,
-        String.raw`lefthook-biome-staged: cannot restage "raw-\377.txt" because its path is not valid UTF-8. Rename the file before committing.` +
+        String.raw`lefthook-biome-staged: cannot format "raw-\377.txt" because its path is not valid UTF-8. Rename the file before committing.` +
           '\n',
       )
       assert.equal(git('write-tree'), index)
