@@ -25,7 +25,7 @@ bun run dev
 
 The local API health endpoint is `http://127.0.0.1:8787/health`; the web app is served at `http://127.0.0.1:5173`. Sign in with `staff@kit.local` / `demo-password-change-me`. `.dev.vars` is gitignored and must contain only local values.
 
-Locally, email uses the log transport: password-reset, magic-link and invitation emails are written to the API's terminal output, not delivered to an inbox.
+Locally, email uses the log transport: password-reset, magic-link and invitation emails are written to the API's terminal output instead of an inbox. Their tokens are redacted, so those links cannot be followed locally; sign in with a demo password instead.
 
 Workers AI is unavailable locally. To opt in to remote Workers AI, run
 `bun run --filter @kit/example-api dev:ai` instead of root `bun run dev`, and start the
@@ -59,7 +59,7 @@ For individual app startup, MCP smoke, email behavior and the complete quality g
 | User interface                 | `@kit/ui`, `@kit/i18n`, `@kit/api-client`, `@kit/changelog` |
 | Shared contracts and utilities | `@kit/core`, `@kit/types`, `@kit/production-alerts`         |
 
-Each Package's `README.md` states its entry points, composition rules and limits. Packages marked incubating may still change shape.
+Each Package except `@kit/production-alerts` states its entry points, composition rules and limits in its own `README.md`; production alerts are documented in [observability](docs/kit/observability.md#production-alerts). Packages marked incubating may still change shape.
 
 Stack: TypeScript, Bun workspaces and Turborepo; Hono on Cloudflare Workers with D1, R2, Queues and Workflows; React with TanStack Router, Query and Form, Tailwind and shadcn on Base UI; Better Auth; FastMCP.
 
@@ -98,8 +98,9 @@ Packages never import Apps, and Product domain never enters a Package or an Exam
 
 ## Build a Product on the Kit
 
-1. Create an empty repository for the Product. Do not use the GitHub Fork button: the Product stays independent of the Kit's fork network.
-2. Clone the Kit into a fresh directory and run the day-0 generator. It records the inherited Kit tip, turns the Kit remote into a fetch-only `upstream`, adds your repository as `origin`, copies `apps/starter-api` to `apps/<product>-api` (`--web` also copies the web starter, `--mcp` adds an MCP App) and runs the Kit and Product gates. It never pushes.
+1. Create an empty repository for the Product that allows merge commits only, so upgrades keep the Kit's history. Do not use the GitHub Fork button: the Product stays independent of the Kit's fork network.
+2. Before running the generator, install the GitHub CLI and authenticate it with access to that repository (`gh auth status`). The generator rewrites the remotes before it sets the `gh` default repository; if it stops after that step, follow the [day-0 checklist](docs/kit/playbooks/start-product.md#day-0-checklist) instead of rerunning it in the same clone.
+3. Clone the Kit into a fresh directory and run the day-0 generator. It records the inherited Kit tip, turns the Kit remote into a fetch-only `upstream`, adds your repository as `origin`, copies `apps/starter-api` to `apps/<product>-api` (`--web` also copies the web starter, `--mcp` adds an MCP App) and runs the Kit and Product gates. It never pushes.
 
    ```bash
    git clone https://github.com/go-silex/unkillable-kit.git <product>
@@ -107,8 +108,8 @@ Packages never import Apps, and Product domain never enters a Package or an Exam
    bun --no-env-file --config=config/kit/bunfig.gates.toml --no-install scripts/kit/create-product.ts <product> --origin <org>/<product> --accept-parent-origin --commit
    ```
 
-3. Add your domain only in Product-owned paths such as `apps/<product>-*`. `bun run zero-edit` checks that Kit-owned paths still match the inherited Kit tip.
-4. Pull Kit upgrades with `bun run kit-upgrade`. It merges the new Kit tip into a clean Product clone, never pushes, and runs `zero-edit` after the merge.
+4. Add your domain only in Product-owned paths such as `apps/<product>-*`. `bun run zero-edit` checks that Kit-owned paths still match the inherited Kit tip.
+5. Pull Kit upgrades with `bun run kit-upgrade`. It merges the new Kit tip into a clean Product clone, never pushes, and runs `zero-edit` after the merge.
 
 Read the [start-a-product playbook](docs/kit/playbooks/start-product.md) for the full day-0 checklist, then the [consumer contract](docs/kit/product-consumer-contract.md) for path ownership, exceptions and upgrades.
 
