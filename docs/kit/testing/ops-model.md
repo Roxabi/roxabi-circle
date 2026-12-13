@@ -16,7 +16,9 @@ GitHub CI     → same applicable gates    # guardrail only
 merge-on-green (current exact-head authorization receipt + checks)
 ```
 
-Pre-commit refuses to format if any indexed ACMR path has unstaged changes; stage or stash those changes first. Otherwise Biome formats those paths and applies the formatting changes from a temporary index to the live index. Literal paths, ignored untracked neighbors and staged deletions are preserved; conflicting concurrent changes make the apply fail. The hook never restores an old index snapshot. `test:lefthook-deletes` exercises these boundaries.
+Pre-commit refuses partially staged paths. Biome formats staged paths using a temporary index;
+conflicting changes fail. Literal paths and staged deletions survive. `test:lefthook-deletes`
+covers these cases.
 
 | Layer                               | Role                                                                                                    | Cost expectation                             |
 | ----------------------------------- | ------------------------------------------------------------------------------------------------------- | -------------------------------------------- |
