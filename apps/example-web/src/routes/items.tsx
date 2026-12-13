@@ -156,7 +156,7 @@ export function ItemsPage() {
         {items.isLoading ? m.loading : !items.isError && rows.length === 0 ? m.itemEmptyTitle : ''}
       </StateAnnouncement>
       {items.isLoading ? (
-        <StateBlock announce={false} state="loading" title={m.loading} />
+        <StateBlock state="loading" title={m.loading} />
       ) : items.isError ? (
         <StateBlock
           state="error"
@@ -165,7 +165,6 @@ export function ItemsPage() {
         />
       ) : rows.length === 0 ? (
         <StateBlock
-          announce={false}
           state="empty"
           title={m.itemEmptyTitle}
           description={m.itemEmptyDescription}

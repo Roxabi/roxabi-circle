@@ -9,7 +9,7 @@ import {
 } from '../ui/empty'
 import { Spinner } from '../ui/spinner'
 
-export function StateAnnouncement({ children }: { children: ReactNode }) {
+export function StateAnnouncement({ children }: { children: string }) {
   return (
     <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
       {children}
@@ -37,11 +37,7 @@ export function StateBlock({
   announce = true,
 }: StateBlockProps) {
   return (
-    <Empty
-      className={className}
-      role={announce ? (state === 'error' ? 'alert' : 'status') : undefined}
-      aria-live={announce && state !== 'error' ? 'polite' : undefined}
-    >
+    <Empty className={className}>
       <EmptyHeader>
         {icon || state === 'loading' ? (
           <EmptyMedia variant="icon">
@@ -55,8 +51,13 @@ export function StateBlock({
             )}
           </EmptyMedia>
         ) : null}
-        <EmptyTitle>{title}</EmptyTitle>
-        {description ? <EmptyDescription>{description}</EmptyDescription> : null}
+        <div
+          className="flex flex-col gap-2"
+          role={announce && state === 'error' ? 'alert' : undefined}
+        >
+          <EmptyTitle>{title}</EmptyTitle>
+          {description ? <EmptyDescription>{description}</EmptyDescription> : null}
+        </div>
       </EmptyHeader>
       {action ? <EmptyContent>{action}</EmptyContent> : null}
     </Empty>

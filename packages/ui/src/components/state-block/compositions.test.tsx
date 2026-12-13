@@ -5,7 +5,7 @@ import { expect, it, vi } from 'vitest'
 import { ConfirmationDialog } from '../confirmation-dialog/confirmation-dialog'
 import { SegmentedControl } from '../segmented-control/segmented-control'
 import { SortableTableHead } from '../sortable-table-head/sortable-table-head'
-import { StateBlock } from './state-block'
+import { StateAnnouncement, StateBlock } from './state-block'
 
 function SortExample() {
   const [sorted, setSorted] = useState(false)
@@ -90,6 +90,37 @@ function RemovingDialogExample() {
   )
 }
 
+function StateModalExample() {
+  const [open, setOpen] = useState(false)
+  const [message, setMessage] = useState('Empty')
+  return (
+    <>
+      <StateAnnouncement>{message}</StateAnnouncement>
+      <StateBlock
+        state="empty"
+        title="Empty"
+        action={<button type="button">Background action</button>}
+      />
+      <button type="button" onClick={() => setOpen(true)}>
+        Open dialog
+      </button>
+      <ConfirmationDialog
+        open={open}
+        onOpenChange={setOpen}
+        title="Confirm"
+        description="Continue?"
+        labels={{ confirm: 'Confirm', cancel: 'Cancel', pending: 'Working' }}
+        onConfirm={() => {}}
+        onError={() => {}}
+      >
+        <button type="button" onClick={() => setMessage('Updated')}>
+          Update announcement
+        </button>
+      </ConfirmationDialog>
+    </>
+  )
+}
+
 function SegmentsExample() {
   const [value, setValue] = useState('one')
   return (
@@ -105,9 +136,42 @@ function SegmentsExample() {
   )
 }
 
-it.each(['loading', 'empty', 'error', 'forbidden'] as const)('announces the %s state', (state) => {
-  render(<StateBlock state={state} title={state} />)
-  expect(screen.getByRole(state === 'error' ? 'alert' : 'status')).toHaveTextContent(state)
+it.each(['loading', 'empty', 'forbidden'] as const)('announces the %s state', (state) => {
+  render(
+    <>
+      <StateAnnouncement>{state}</StateAnnouncement>
+      <StateBlock state={state} title={state} />
+    </>,
+  )
+  expect(screen.getByRole('status')).toHaveTextContent(state)
+})
+
+it('announces error text without exposing its action through the alert', () => {
+  render(
+    <StateBlock
+      state="error"
+      title="Error"
+      description="Details"
+      action={<button type="button">Retry</button>}
+    />,
+  )
+  const alert = screen.getByRole('alert')
+  expect(alert).toHaveTextContent('Error')
+  expect(alert).toHaveTextContent('Details')
+  expect(within(alert).queryByRole('button')).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Retry' })).toBeVisible()
+})
+
+it('exposes only the text announcement, not a background state action, under a modal', async () => {
+  const user = userEvent.setup()
+  render(<StateModalExample />)
+  const status = screen.getByText('Empty', { selector: '[role="status"].sr-only' })
+  await user.click(screen.getByRole('button', { name: 'Open dialog' }))
+  expect(screen.queryByRole('button', { name: 'Background action' })).not.toBeInTheDocument()
+  expect(screen.getByRole('status')).toBe(status)
+  await user.click(screen.getByRole('button', { name: 'Update announcement' }))
+  expect(screen.getByRole('status')).toBe(status)
+  expect(status).toHaveTextContent('Updated')
 })
 
 it('sorts by keyboard and announces the new direction', async () => {

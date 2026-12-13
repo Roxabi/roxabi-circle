@@ -189,13 +189,14 @@ Keep branding and shells in the App; release notes use `@kit/changelog` behind A
 See `packages/ui/src/index.ts` and the catalogue for exports.
 
 `StateBlock` accepts `state` (`loading`, `empty`, `error`, `forbidden`), App-owned `title`,
-optional `description`, `icon` and `action`. Error uses an assertive alert; other states use
-a polite status. `ConfirmationDialog` takes controlled `open`/`onOpenChange`, `title`,
+optional `description`, `icon` and `action`. Error text uses an assertive alert separate
+from the action. `ConfirmationDialog` takes controlled `open`/`onOpenChange`, `title`,
 `description`, `labels` (`confirm`, `cancel`, `pending`), `onConfirm` and `onError`.
 Confirmation closes only after the action succeeds; rejection calls `onError` and keeps it open.
 Pass `returnFocusRef` with a connected fallback when the action can remove the opener.
-For transitions from a populated list, keep `StateAnnouncement` mounted, update its text,
-and use `announce={false}` on loading and empty blocks to avoid duplicate announcements.
+Keep `StateAnnouncement` mounted for loading, empty and forbidden transitions, and update
+its text-only content. It remains exposed under a modal without exposing block actions.
+For error blocks, `announce={false}` suppresses their alert when the App provides its own.
 `SortableTableHead` accepts `direction`, `onSort`, `sortHint` and an App-localized
 `announcement` that changes with the sort; set `primary={false}` on secondary sorted columns
 and include their priority in the announcement. Use `TableHead` for unsortable columns.

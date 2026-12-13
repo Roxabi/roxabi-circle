@@ -194,7 +194,7 @@ export function NotesTable({
           {statusMessage(notes, hasSourceData, m.loading, m.empty)}
         </StateAnnouncement>
         {notes.isLoading ? (
-          <StateBlock announce={false} state="loading" title={m.loading} />
+          <StateBlock state="loading" title={m.loading} />
         ) : notes.isError ? (
           <StateBlock
             state="error"
@@ -216,7 +216,6 @@ export function NotesTable({
         ) : !hasSourceData ? (
           <StateBlock
             state="empty"
-            announce={false}
             className="border border-dashed border-border py-12"
             icon={<Plus className="size-4" aria-hidden />}
             title={m.empty}
