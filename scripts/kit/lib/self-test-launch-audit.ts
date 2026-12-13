@@ -13,6 +13,7 @@ const existingCommands: Readonly<Record<string, string>> = {
   // TypeScript diagnostics use Bun's built-in checker, not a file launcher.
   'typecheck:tooling': 'bun check --no-script --no-pretty -p tsconfig.json',
   // These forward named tasks to application workspaces rather than Kit self-tests.
+  dev: 'turbo dev --filter=@kit/example-api --filter=@kit/example-web',
   'test:e2e:design-system': 'bun run --filter @kit/example-web test:e2e:design-system',
   'db:migrate': 'bun run --filter @kit/example-api db:migrate',
   'db:seed': 'bun run --filter @kit/example-api db:seed',
