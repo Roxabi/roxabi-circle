@@ -79,7 +79,12 @@ export function ShellBrand({
           render={<Link to={homeTo} />}
         >
           <div className="flex size-8 items-center justify-center rounded-lg bg-sidebar-primary text-sidebar-primary-foreground">
-            <span className="text-xs font-bold">GX</span>
+            <span className="text-xs font-bold">
+              {appTitle
+                .split(' ')
+                .map((word) => word[0])
+                .join('')}
+            </span>
           </div>
           <div className="grid flex-1 text-left text-sm leading-tight">
             <span className="truncate font-semibold">{appTitle}</span>

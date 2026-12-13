@@ -45,7 +45,10 @@ export function Templates() {
             <Card className="w-full max-w-sm shadow-sm">
               <CardHeader>
                 <div className="mb-2 flex size-9 items-center justify-center rounded-lg bg-primary text-xs font-bold text-primary-foreground">
-                  GX
+                  {m.appTitle
+                    .split(' ')
+                    .map((word) => word[0])
+                    .join('')}
                 </div>
                 <CardTitle>{m.loginTitle}</CardTitle>
                 <CardDescription>{m.loginDesc}</CardDescription>

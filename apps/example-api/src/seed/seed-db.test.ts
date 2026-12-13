@@ -4,13 +4,35 @@ import { createDb } from '@kit/db'
 import { describe, expect, it } from 'vitest'
 import { demoUsers, schema } from '../db/schema'
 import { isModuleEffective } from '../services/platform-modules'
-import { createApiTestContext, loginCookie, TEST_ORIGIN } from '../test/api-fixture'
+import { createApiTestContext, loginCookie, sessionHeaders, TEST_ORIGIN } from '../test/api-fixture'
 import { createMemoryEnv } from '../test/memory-env'
 import { SEED_NOTES, SEED_USERS } from './demo-data'
+import { seedSampleBoard } from './sample-board'
 import { ensureDemoUsers, seedDemoDatabase } from './seed-db'
 import { TENANCY_PASSWORD } from './tenancy-data'
 
 describe('seedDemoDatabase', () => {
+  it('gives the suggested account notes and a populated board across stages', async () => {
+    const { app, env, db } = createApiTestContext()
+    await seedDemoDatabase(db, { environment: 'test' })
+    await seedSampleBoard(db, 1000)
+    await seedSampleBoard(db, 2000)
+    const cookie = await loginCookie(app, env, 'staff@kit.local', TENANCY_PASSWORD)
+    const notes = await app.request('/api/notes', { headers: sessionHeaders(cookie) }, env)
+    expect(notes.status).toBe(200)
+    expect(((await notes.json()) as { notes: unknown[] }).notes.length).toBeGreaterThan(0)
+    const tasks = await app.request(
+      '/api/tasks',
+      { headers: sessionHeaders(cookie, 'org_acme') },
+      env,
+    )
+    expect(tasks.status).toBe(200)
+    const rows = ((await tasks.json()) as { tasks: { stageId: string }[] }).tasks
+    expect(rows).toHaveLength(3)
+    expect(new Set(rows.map((task) => task.stageId)).size).toBe(3)
+    env.close()
+  }, 30_000)
+
   // Fixed CPU-bound cost: two fresh seeds hash every seeded credential with scrypt and four
   // sign-ins verify one each, about 40 ms per operation. A shared CPU slows it past Vitest's
   // default 5 s (go-silex/unkillable-kit#275); the work does not grow with the codebase.
