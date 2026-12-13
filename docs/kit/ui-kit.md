@@ -28,6 +28,35 @@ compositions under its `src/components/`; do not edit `packages/ui` or Kit Apps.
 [accepted design overrides](product-consumer-contract.md#design-overrides-accepted--no-exception-needed),
 so they need no exception and preserve `bun run zero-edit`.
 
+#### Freshly generated web App
+
+The web App made by `create-product --web` starts without `@kit/ui` or Tailwind. In the
+Product repository, set up the Product App before applying the CSS below:
+
+1. Add dependencies in `apps/<product>-web/package.json`. Use the current Example App's
+   `@tailwindcss/vite` range and the Kit UI Package's `tailwindcss` range; at this Kit revision:
+
+   ```bash
+   cd apps/<product>-web
+   bun add '@kit/ui@workspace:*'
+   bun add -d '@tailwindcss/vite@^4.3.5' 'tailwindcss@^4.1.0'
+   ```
+
+2. In the Product App's `vite.config.ts`, import `tailwindcss` from `@tailwindcss/vite` and
+   add `tailwindcss()` to `plugins` alongside `react()`, as the Example App does.
+3. In `src/main.tsx`, replace the `./style.css` import with `./index.css`. Copy any desired
+   layout rules from `style.css` into Product component CSS, but remove its hard-coded body
+   font, text color and background: they would override the theme tokens.
+4. For light/dark switching, import `ThemeProvider` from `@kit/ui` and wrap the App with it,
+   using a Product-owned `storageKey`. Keep any pre-React boot script aligned with that key.
+
+The App manifest is Product-owned; the root `bun.lock` is shared. Review and commit the
+manifest and the entire lock diff, preserving other workspaces' ranges and resolutions. From the
+repository root, run `bun run zero-edit`, `bun run lock-ranges:check` and a frozen install; follow the
+[dependency ownership and admission procedure](security-dependabot.md#kit-and-product-ownership)
+for whole-lock review, the dependency guard and normal authorization. New resolutions must obey
+the [age policy](security-dependabot.md#young-version-exemptions); never bypass it.
+
 Import the base, optional Product fonts, Product tokens, then Product component styles in the
 App's CSS entry point. Use a Tailwind-enabled build, as in the Example App. `@kit/ui/base.css`
 uses system fonts; unlike `@kit/ui/styles.css` (also exported as `@kit/ui/globals.css`), it
