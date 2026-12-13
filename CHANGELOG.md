@@ -16,6 +16,9 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 
 ### Tooling
 
+- **Product action:** Root `bun run dev` now starts only the Example API and web Apps.
+  Start Product Apps with their own filtered development commands.
+- The Example API starts locally without a Cloudflare login; remote Workers AI is opt-in.
 - Pre-push self-tests now accept a symlinked temporary directory on macOS. Cases that
   create non-UTF-8 filenames run on Linux, where those names can be created.
 

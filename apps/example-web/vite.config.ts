@@ -58,6 +58,7 @@ export default defineConfig(({ mode }) => {
       // Bind IPv4+IPv6 so both localhost and 127.0.0.1 work (default can be [::1] only).
       host: true,
       port: 5173,
+      strictPort: true,
       // No CSP here: @vitejs/plugin-react injects an inline Refresh preamble.
       headers: frameHeaders,
       proxy: {
