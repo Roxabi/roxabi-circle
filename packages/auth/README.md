@@ -665,6 +665,81 @@ auth. Accept invitations and grant access after sign-in under the App's normal
 authorized flow. This hook does not change `allowPublicSignup` or how existing
 Users, including pre-created unverified invitees, link their Accounts.
 
+## Login addresses (opt-in schema set)
+
+[ADR-0031](../../docs/kit/architecture/adr/0031-verified-login-addresses.md) is the target. This
+release ships its storage and read-only server checks only: no route, factory opt-in, request,
+proof or promotion, and sign-in is unchanged.
+
+The opt-in `login_addresses` schema set holds one row per held address: each User's primary,
+kept in step with `user.email` by database triggers, and verified secondaries, which only later
+Kit flows write. The normalized address is the key, so no writer can give a second User an
+address that another User holds as primary or secondary. That covers sign-up, Google User
+creation, App provisioning, seeds and Workers still on the previous Kit version.
+
+- Such a write fails like a duplicate `user.email`. `isUniqueConstraintError` from `@kit/db`
+  matches it, sign-up returns its usual refusal and Google sign-in redirects with
+  `unable_to_create_user`.
+- A write using `INSERT OR IGNORE`, `OR REPLACE` or an upsert fails instead of being skipped or
+  moving the address.
+- Changing `user.email` releases the former primary. Deleting a User releases all its addresses.
+- Apps never write `login_address` or `login_address_guard`. A pending request, added later,
+  never holds an address.
+
+Supported addresses are printable ASCII (U+0020 to U+007E) once surrounding whitespace is
+trimmed; the check runs before lower-casing and never transliterates. Writing any other address
+fails with `login_address: address outside printable ASCII`.
+
+### Server checks
+
+Import them from `@kit/auth/repos/login-addresses`. Each takes the App's Drizzle D1 database
+first:
+
+| Function                                | Returns                                                          |
+| --------------------------------------- | ---------------------------------------------------------------- |
+| `findLoginAddressHolder(db, address)`   | `{ userId, kind, verified }` of the holder, or `null`            |
+| `userLoginAddress(db, userId, address)` | `{ kind, verified }` when that User holds the address, or `null` |
+| `listUserLoginAddresses(db, userId)`    | `{ primary: { address, verified }, secondaries: [{ address }] }` |
+
+- `kind` is `'primary'` or `'secondary'`. A secondary is always verified. A primary carries
+  `user.emailVerified`, so `verified: false` means reserved, not verified control.
+- Addresses are normalized first; an address outside the supported set returns `null`.
+- `listUserLoginAddresses` returns `null` for an unknown User. Pass it the signed-in User's own
+  id: none of these functions authorizes its caller, and none is a route or grants authority.
+- Each throws when the store cannot be read, including before the set is applied. Never treat a
+  failure as a free address.
+
+### Adopt the set
+
+1. **Check the Deployment's D1, read-only.** `loginAddressAdoptionCountsSql` returns one row:
+   `colliding_addresses`, `colliding_users` and `unsupported_users`, without any address or User
+   id. `loginAddressAdoptionUserIdsSql` lists the User ids of each collision and unsupported
+   primary, never addresses, for whoever resolves them. Both read `user` only.
+   `countLoginAddressAdoptionConflicts(db)` and `findLoginAddressAdoptionConflicts(db)` run them
+   from code. With Wrangler, from the App directory:
+
+   ```bash
+   SQL="$(bun -e "import { loginAddressAdoptionCountsSql as q } from '@kit/auth/repos/login-addresses'; process.stdout.write(q)")"
+   bunx wrangler d1 execute <database> --remote --env <environment> --command "$SQL"
+   ```
+
+   Any non-zero count stops adoption. The Kit neither merges Users, picks a winner nor edits an
+   address: resolve each case through the App's own process, then check again.
+
+2. **Sync and apply.** Add the set with `--modules core,audit,login_addresses` plus every set the
+   manifest records ([schema sync](../../docs/kit/kit-schema-sync.md)), then apply migrations
+   before deploying code that reads the store. The migration runs the same check first. If a
+   conflict remains, it fails with `CHECK constraint failed: colliding_users = 0` or
+   `... unsupported_users = 0` and Wrangler rolls the whole file back. Otherwise it reserves every
+   primary for its User. It keeps every `emailVerified` value, adds no secondary and leaves Users,
+   Accounts, memberships and sessions unchanged.
+3. **Deploy** the Kit version to every Worker that shares the auth D1.
+
+A Deployment that never adopts the set syncs nothing new and behaves as before. With the set, a
+single-address App signs up, signs in and refuses taken addresses as before. A previous Kit
+version runs against an adopted database unchanged, still bound by the triggers. Removing the set
+from the manifest leaves its tables and triggers applied.
+
 ## Development
 
 - Where to add: `src/org-roles.ts` for access roles; `src/react/` for forms; `src/repos/` for persistence.

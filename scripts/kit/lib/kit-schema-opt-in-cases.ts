@@ -1,0 +1,63 @@
+import { Database } from 'bun:sqlite'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { getManifest, type SchemaFixtures, sqlNames } from './kit-schema-self-test'
+import type { SelfTestSuite } from './self-test'
+
+/** Opt-in sets appended to a fresh default (`core,audit`) Product: `oidc_provider`, `login_addresses`. */
+export function testOptInSets(
+  suite: SelfTestSuite,
+  fx: SchemaFixtures,
+  defaultApp: string,
+  defaultSeed: string,
+) {
+  const { copy, inventory, invoke } = fx
+  const seed = (dir: string, ...args: string[]) => {
+    const result = invoke(dir, args)
+    assert.equal(result.code, 0, result.stdout)
+  }
+
+  const oidc = copy(defaultApp, 'case2-oidc')
+  suite.test('2o OIDC password evidence omitted by default', () =>
+    assert.equal(getManifest(oidc).modules.better_auth_oidc_fresh_login?.productFile, undefined),
+  )
+  suite.test('2o OIDC opt-in appends provider and password evidence in order', () => {
+    seed(oidc, '--modules', 'core,audit,oidc_provider')
+    const { modules: rows } = getManifest(oidc)
+    const provider = rows.better_auth_oidc_provider?.productFile
+    const evidence = rows.better_auth_oidc_fresh_login?.productFile
+    assert.ok(provider && evidence && provider < evidence)
+    inventory(oidc, defaultSeed, 'core,audit,oidc_provider')
+  })
+
+  const addresses = copy(defaultApp, 'case2-login-addresses')
+  suite.test('2l login addresses omitted without opt-in', () => {
+    seed(addresses)
+    assert.equal(getManifest(addresses).modules.login_addresses, undefined)
+  })
+  suite.test('2l login addresses opt-in appends one file that reserves existing primaries', () => {
+    const db = new Database(':memory:')
+    try {
+      const applied = sqlNames(join(addresses, 'migrations'))
+      for (const file of applied) db.exec(readFileSync(join(addresses, 'migrations', file), 'utf8'))
+      db.exec(
+        "INSERT INTO \"user\" (id, name, email, created_at, updated_at) VALUES ('u-1', 'One', ' One@Example.test', 0, 0)",
+      )
+      seed(addresses, '--modules', 'core,audit,login_addresses')
+      const added = sqlNames(join(addresses, 'migrations')).filter(
+        (file) => !applied.includes(file),
+      )
+      assert.equal(added.length, 1)
+      const productFile = join('migrations', added[0]!)
+      assert.equal(getManifest(addresses).modules.login_addresses?.productFile, productFile)
+      db.exec(readFileSync(join(addresses, productFile), 'utf8'))
+      assert.deepEqual(db.query('SELECT address, user_id, kind FROM login_address').all(), [
+        { address: 'one@example.test', user_id: 'u-1', kind: 'primary' },
+      ])
+      inventory(addresses, defaultSeed, 'core,audit,login_addresses')
+    } finally {
+      db.close()
+    }
+  })
+}

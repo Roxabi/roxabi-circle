@@ -4,6 +4,14 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 
 ## Unreleased
 
+### Authentication
+
+- Added the opt-in `login_addresses` schema set and read-only login address checks in
+  `@kit/auth/repos/login-addresses` (ADR-0031). With the set, the database refuses to give an
+  address to a second User whatever the writer, and accepts printable ASCII addresses only.
+  Before adopting it, run its read-only adoption check and resolve any collision or unsupported
+  address; Products that do not adopt it are unaffected.
+
 ### Documentation
 
 - Added a Product theme recipe for `@kit/ui`, including light and dark tokens, contrast and design-system mapping.

@@ -1,0 +1,171 @@
+/** The `login_addresses` set on local workerd D1: migration, refusal messages and concurrent claims. */
+import { fileURLToPath } from 'node:url'
+import type { KitD1Database } from '@kit/db'
+import { isUniqueConstraintError } from '@kit/db'
+import { kitSchemaFiles, readKitSchemaSql } from '@kit/db/kit-schema'
+import { drizzle } from 'drizzle-orm/d1'
+import { Miniflare } from 'miniflare'
+import { describe, expect, it, onTestFinished } from 'vitest'
+import { unstable_splitSqlQuery } from 'wrangler'
+import { baUser } from '../better-auth-schema'
+import type { KitRepoDb } from '../repos/db-type'
+import {
+  countLoginAddressAdoptionConflicts,
+  findLoginAddressAdoptionConflicts,
+  findLoginAddressHolder,
+  listUserLoginAddresses,
+} from '../repos/login-addresses'
+import { loginAddressesFile } from '../test/login-address-stores'
+import { loginAddress } from './schema'
+
+/** A local D1 migrated through `files`; `apply` runs each file as one batch, all or nothing. */
+async function localD1(files: string[]) {
+  const name = 'auth-login-addresses'
+  const worker = new Miniflare({
+    workers: [
+      {
+        config: {
+          name,
+          compatibilityDate: '2026-07-01',
+          env: { DB: { type: 'd1', name, id: '00000000-0000-0000-0000-000000000723' } },
+          manifest: {
+            mainModule: 'worker.mjs',
+            modulesRoot: fileURLToPath(new URL('.', import.meta.url)),
+            modules: {
+              'worker.mjs': {
+                type: 'esm',
+                contents: "export default { fetch() { return new Response('ok') } }",
+              },
+            },
+          },
+        },
+      },
+    ],
+  })
+  onTestFinished(() => worker.dispose())
+  const db = await worker.getD1Database('DB')
+  const apply = async (names: string[]) => {
+    for (const file of names) {
+      const statements = unstable_splitSqlQuery(readKitSchemaSql(file))
+      await db.batch(statements.map((statement) => db.prepare(statement)))
+    }
+  }
+  await apply(files)
+  return { db, apply }
+}
+
+const before = kitSchemaFiles().filter((file) => file < loginAddressesFile)
+
+async function insertUser(db: KitD1Database, id: string, email: string, verified = true) {
+  await db
+    .prepare(
+      'INSERT INTO "user" (id, name, email, email_verified, created_at, updated_at) VALUES (?, ?, ?, ?, 0, 0)',
+    )
+    .bind(id, 'Synthetic', email, verified ? 1 : 0)
+    .run()
+}
+
+function repo(db: KitD1Database): KitRepoDb {
+  return drizzle(db as Parameters<typeof drizzle>[0])
+}
+
+function provision(db: KitRepoDb, id: string, email: string) {
+  return db.insert(baUser).values({ id, name: 'Synthetic', email, createdAt: new Date(0) })
+}
+
+describe('login_addresses on workerd D1', () => {
+  it('upgrades a store with history, after a check the D1 authorizer accepts', async () => {
+    const { db, apply } = await localD1(before)
+    await insertUser(db, 'u-ada', 'Ada@Example.test')
+    await insertUser(db, 'u-bob', ' bob@example.test ', false)
+    const users = await db.prepare('SELECT * FROM "user" ORDER BY id').all()
+
+    expect(await countLoginAddressAdoptionConflicts(repo(db))).toEqual({
+      collidingAddresses: 0,
+      collidingUsers: 0,
+      unsupportedUsers: 0,
+    })
+    expect(await findLoginAddressAdoptionConflicts(repo(db))).toEqual({
+      collisions: [],
+      unsupported: [],
+    })
+    await apply([loginAddressesFile])
+
+    expect((await db.prepare('SELECT * FROM "user" ORDER BY id').all()).results).toEqual(
+      users.results,
+    )
+    expect(await repo(db).select().from(loginAddress).orderBy(loginAddress.address)).toMatchObject([
+      { address: 'ada@example.test', userId: 'u-ada', kind: 'primary' },
+      { address: 'bob@example.test', userId: 'u-bob', kind: 'primary' },
+    ])
+    expect(await listUserLoginAddresses(repo(db), 'u-bob')).toEqual({
+      primary: { address: 'bob@example.test', verified: false },
+      secondaries: [],
+    })
+  })
+
+  it('fails the whole migration on a collision or an unsupported primary', async () => {
+    const { db, apply } = await localD1(before)
+    await insertUser(db, 'u-dup', 'dup@example.test')
+    await insertUser(db, 'u-dup-2', 'DUP@example.test ')
+    await insertUser(db, 'u-zoe', 'zoë@example.test')
+    expect(await countLoginAddressAdoptionConflicts(repo(db))).toEqual({
+      collidingAddresses: 1,
+      collidingUsers: 2,
+      unsupportedUsers: 1,
+    })
+    expect(await findLoginAddressAdoptionConflicts(repo(db))).toEqual({
+      collisions: [['u-dup', 'u-dup-2']],
+      unsupported: ['u-zoe'],
+    })
+
+    await expect(apply([loginAddressesFile])).rejects.toThrow(/CHECK constraint failed/)
+    const tables = await db
+      .prepare("SELECT name FROM sqlite_master WHERE name LIKE '%login_address%'")
+      .all()
+    expect(tables.results).toEqual([])
+
+    await db.prepare("DELETE FROM \"user\" WHERE id IN ('u-dup-2', 'u-zoe')").run()
+    await apply([loginAddressesFile])
+    expect(await findLoginAddressHolder(repo(db), 'DUP@example.test')).toEqual({
+      userId: 'u-dup',
+      kind: 'primary',
+      verified: true,
+    })
+  })
+
+  it('lets exactly one of concurrent claims to one address complete', async () => {
+    const { db } = await localD1(kitSchemaFiles())
+    await insertUser(db, 'u-ada', 'ada@example.test')
+    const variants = [
+      'race@example.test',
+      'RACE@example.test',
+      ' race@example.test',
+      'Race@Example.test',
+    ]
+    const claims = await Promise.allSettled([
+      ...variants.map((email, index) => provision(repo(db), `u-race-${index}`, email)),
+      db
+        .prepare(
+          "INSERT INTO login_address (address, user_id, kind) VALUES (?, 'u-ada', 'secondary')",
+        )
+        .bind('race@example.test')
+        .run(),
+    ])
+    expect(claims.filter((claim) => claim.status === 'fulfilled')).toHaveLength(1)
+    for (const claim of claims) {
+      if (claim.status === 'rejected') expect(isUniqueConstraintError(claim.reason)).toBe(true)
+    }
+    const holders = await db
+      .prepare("SELECT count(*) AS n FROM login_address WHERE address = 'race@example.test'")
+      .first('n')
+    expect(holders).toBe(1)
+    expect(await db.prepare('SELECT count(*) AS n FROM "user"').first('n')).toBe(
+      claims[4]?.status === 'fulfilled' ? 1 : 2,
+    )
+
+    await expect(insertUser(db, 'u-zoe', 'zoë@example.test')).rejects.toThrow(
+      'login_address: address outside printable ASCII',
+    )
+  })
+})
