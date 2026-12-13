@@ -5,8 +5,8 @@ import { URL } from 'node:url'
 import { createDb } from '@kit/db'
 import { expect, it, onTestFinished } from 'vitest'
 import { getPlatformProxy, unstable_splitSqlQuery } from 'wrangler'
-import { schema } from './db/schema'
-import { ensureDefaultBoard } from './services/task-board'
+import { schema } from '../db/schema'
+import { ensureDefaultBoard } from '../services/task-board'
 
 it('atomically initializes and repairs the main board without changing other boards', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'kit-task-board-'))
@@ -28,7 +28,7 @@ it('atomically initializes and repairs the main board without changing other boa
   })
   onTestFinished(() => proxy.dispose())
   const d1 = proxy.env.DB
-  const migrations = new URL('../migrations/', import.meta.url)
+  const migrations = new URL('../../migrations/', import.meta.url)
   for (const file of (await readdir(migrations)).filter((name) => name.endsWith('.sql')).sort()) {
     const statements = unstable_splitSqlQuery(await readFile(new URL(file, migrations), 'utf8'))
     await d1.batch(statements.map((statement) => d1.prepare(statement)))

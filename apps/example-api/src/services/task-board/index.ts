@@ -1,7 +1,7 @@
 import type { KitD1Database } from '@kit/db'
 import * as tasksRepo from '@kit/tasks/repos'
 import type { DrizzleD1Database } from 'drizzle-orm/d1'
-import type { schema } from '../db/schema'
+import type { schema } from '../../db/schema'
 
 type Db = DrizzleD1Database<typeof schema>
 
