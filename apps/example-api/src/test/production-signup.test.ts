@@ -1,12 +1,12 @@
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath, URL } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { createApp } from './app'
-import { createMemoryEnv } from './test/memory-env'
+import { createApp } from '../app'
+import { createMemoryEnv } from './memory-env'
 
 describe('Example API production configuration', () => {
   it('keeps public signup closed with deployer-provided values', async () => {
-    const path = fileURLToPath(new URL('../wrangler.toml', import.meta.url))
+    const path = fileURLToPath(new URL('../../wrangler.toml', import.meta.url))
     const config = JSON.parse(
       execFileSync(
         'bun',
