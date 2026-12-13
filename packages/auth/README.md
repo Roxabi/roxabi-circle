@@ -726,21 +726,29 @@ Routes are relative to the Better Auth `/api/auth` mount:
 | Request   | `POST /login-addresses/request` | Fresh holder      | `{ email, callbackURL }` | `{ pending: { address, kind, expiresAt } }`                                                                     |
 | Prove     | `POST /login-addresses/prove`   | Requesting holder | `{ token }`              | `{ address, kind, verified: true }`                                                                             |
 
-`kind` is `primary` or `secondary`. List reads addresses and the pending request together and
-shows only a request that can still complete: unexpired, and for a primary, while that address
-is still the unverified primary. Only a holder's own browser session is accepted: an
-`Authorization` header is refused, as are Impersonation and Organization representation. The
-existing session guard also refuses disabled Users and stale credential generations. API keys,
-hosted MCP tokens and delegation cannot manage addresses.
+`kind` is `primary` or `secondary`. `pending` is the holder's own live request: unexpired and
+within the holder's own scope. A primary request is in scope while its address is the unverified
+primary; a secondary request while the primary is verified and the holder does not hold the
+address. List never reflects another User: a pending secondary can still end in
+`ADDRESS_UNAVAILABLE` at proof, and stays listed until it expires or is replaced. List reads the
+addresses and the request in one batch, so a concurrent proof shows an address either as pending
+or as verified. Only a holder's own browser session is accepted: an `Authorization` header is
+refused, as are Impersonation and Organization representation. The existing session guard also
+refuses disabled Users and stale credential generations. API keys, hosted MCP tokens and
+delegation cannot manage addresses.
 
-Request trims surrounding whitespace, then accepts a printable ASCII mailbox with one `@`, no
-whitespace, quotes or delimiters, no empty dot-separated part, and a host of two or more
-letter, digit and hyphen labels. It stores and sends the address lower-cased. While the primary
-is unverified, only a proof of that primary is accepted; once verified, a request adds a
-secondary. The response does not reveal whether another User holds the requested address. The
-request is recorded only after its mail is sent: a refused or failed send records nothing and
-keeps any earlier request. A User has at most one pending request, and a sent request replaces
-the earlier one. Expired requests remain stored until replaced or the User is deleted.
+Request trims surrounding whitespace and accepts only a dot-atom address: a local part of at
+most 64 letters, digits and ``!#$%&'*+/=?^_`{|}~-``, with single dots between them, then `@` and
+a host of two or more letter, digit and hyphen labels, at most 254 characters in all. Quoted
+local parts and address literals are refused. It stores and sends the address lower-cased. While
+the primary is unverified, only a proof of that primary is accepted; once verified, a request
+adds a secondary. The response does not reveal whether another User holds the requested address.
+The request is recorded only after its mail is sent, and only if it is still in scope. A refused
+or failed send records nothing and keeps any earlier request. An address the holder verified
+during the send, by an earlier proof or a magic link, records nothing and answers
+`ADDRESS_ALREADY_HELD`. A User has at most one pending request, and a recorded request replaces
+the earlier one. Expired requests remain stored until replaced or the User is deleted. Without
+both modules of the `login_addresses` set, every operation fails before any send.
 
 `callbackURL` identifies the App confirmation page, relative or absolute on a trusted origin.
 The Kit appends `token` and checks the resulting link against the token-link origin policy. The

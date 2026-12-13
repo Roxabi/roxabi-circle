@@ -102,14 +102,13 @@ describe('login address proof on the Kit mount', () => {
     expect((await mount.requestAddress(second, 'ada.work@example.test')).status).toBe(200)
   })
 
-  it('refuses unsupported and already held addresses before any send', async () => {
+  it('sends a proof only to the supported dot-atom syntax', async () => {
     const sqlite = storeWithLoginAddresses()
     const mount = loginAddressMount(sqlite)
     const ada = await mount.holder('ada@example.test')
-    insertSecondary(sqlite, ada.id, 'ada.old@example.test')
     for (const email of [
       '',
-      `${'a'.repeat(250)}@example.test`,
+      `${'a'.repeat(64)}@${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(63)}.test`,
       'ada',
       'a@b@example.test',
       'ada work@example.test',
@@ -120,10 +119,30 @@ describe('login address proof on the Kit mount', () => {
       'ada@.example.test',
       'ada@example',
       'ada@-example.test',
+      'ada[work@example.test',
+      'ada(work)@example.test',
+      '"ada"@example.test',
+      'ada@[192.0.2.1]',
+      `${'a'.repeat(65)}@example.test`,
     ]) {
       const reply = await mount.requestAddress(ada.cookie, email)
       expect(reply, email).toMatchObject({ status: 400, body: { code: 'ADDRESS_INVALID' } })
     }
+    expect(mount.sent).toEqual([])
+    // Every dot-atom character is supported, and the address is stored lower-cased.
+    expect(
+      await mount.requestAddress(ada.cookie, "O'Hara+tag/x=y@Mail-1.Example.TEST"),
+    ).toMatchObject({
+      status: 200,
+      body: { pending: { address: "o'hara+tag/x=y@mail-1.example.test" } },
+    })
+  })
+
+  it('refuses already held addresses and off-origin links before any send', async () => {
+    const sqlite = storeWithLoginAddresses()
+    const mount = loginAddressMount(sqlite)
+    const ada = await mount.holder('ada@example.test')
+    insertSecondary(sqlite, ada.id, 'ada.old@example.test')
     for (const email of ['Ada@example.test', 'ada.old@example.test']) {
       const reply = await mount.requestAddress(ada.cookie, email)
       expect(reply, email).toMatchObject({ status: 409, body: { code: 'ADDRESS_ALREADY_HELD' } })
@@ -223,6 +242,10 @@ describe('login address proof on the Kit mount', () => {
     expect(await mount.prove(retryCookie, retryToken!)).toMatchObject({
       status: 409,
       body: { code: 'ADDRESS_UNAVAILABLE' },
+    })
+    // List never reflects another User's hold before proof (D4 item 1): still pending.
+    expect((await mount.list(retryCookie)).body).toMatchObject({
+      pending: { address: 'shared@example.test' },
     })
   })
 

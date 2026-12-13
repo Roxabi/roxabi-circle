@@ -12,7 +12,11 @@ import { hashApiKey } from '../keys'
 import { BA_THROTTLE_LIMIT, BA_THROTTLE_WINDOW_MS } from '../repos/ba-throttle'
 import { assertRateLimit } from '../repos/rate-limit'
 import { loginAddressMount, origin, proofToken, type SentMail } from '../test/login-address-mount'
-import { storeWithLoginAddresses } from '../test/login-address-stores'
+import {
+  applyLoginAddresses,
+  storeWithLoginAddresses,
+  storeWithoutLoginAddresses,
+} from '../test/login-address-stores'
 import { LOGIN_ADDRESS_PROOF_LIMIT } from './plugin'
 
 afterEach(() => vi.restoreAllMocks())
@@ -62,6 +66,51 @@ describe('a proof send that fails or is refused', () => {
       pending: { address: 'ada.work@example.test' },
     })
     expect(await mount.prove(ada.cookie, proofToken(delivered[0]))).toMatchObject({ status: 200 })
+  })
+
+  it('records nothing for an address the holder verified while its mail was sent', async () => {
+    const sqlite = storeWithLoginAddresses()
+    const delivered: SentMail[] = []
+    let duringSend: (() => Promise<unknown>) | undefined
+    const port: AuthEmailPort = {
+      async send(input) {
+        delivered.push(input)
+        await duringSend?.()
+        return { ok: true, transport: 'test' }
+      },
+    }
+    const mount = loginAddressMount(sqlite, { port })
+    const ada = await mount.holder('ada@example.test')
+    const cy = await mount.holder('cy@example.test', false)
+    const held = { status: 409, body: { code: 'ADDRESS_ALREADY_HELD' } }
+
+    // A resend of a secondary while the earlier link is confirmed.
+    await mount.requestAddress(ada.cookie, 'ada.work@example.test')
+    duringSend = () => mount.prove(ada.cookie, proofToken(delivered[0]))
+    expect(await mount.requestAddress(ada.cookie, 'ada.work@example.test')).toMatchObject(held)
+    expect((await mount.list(ada.cookie)).body).toMatchObject({
+      secondaries: [{ address: 'ada.work@example.test' }],
+      pending: null,
+    })
+    // A primary proof request while a magic link verifies the primary.
+    duringSend = async () =>
+      sqlite.prepare('UPDATE "user" SET email_verified = 1 WHERE id = ?').run(cy.id)
+    expect(await mount.requestAddress(cy.cookie, 'cy@example.test')).toMatchObject(held)
+    expect((await mount.list(cy.cookie)).body).toMatchObject({ pending: null })
+    expect(sqlite.prepare('SELECT count(*) AS n FROM login_address_request').get()).toEqual({
+      n: 0,
+    })
+  })
+
+  it('sends nothing when the request module of the set is missing', async () => {
+    const sqlite = storeWithoutLoginAddresses()
+    applyLoginAddresses(sqlite)
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const mount = loginAddressMount(sqlite)
+    const ada = await mount.holder('ada@example.test')
+    expect((await mount.requestAddress(ada.cookie, 'ada.work@example.test')).status).toBe(500)
+    expect((await mount.list(ada.cookie)).status).toBe(500)
+    expect(mount.sent).toEqual([])
   })
 
   it('the staging transport restricts a proof like any other mail', async () => {
