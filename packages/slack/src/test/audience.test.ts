@@ -1,5 +1,10 @@
 import { describe, expect, expectTypeOf, it, vi } from 'vitest'
-import type { Slack, SlackChannelAudienceOutcome } from '../types'
+import type {
+  Slack,
+  SlackChannelAudienceOutcome,
+  SlackChannelAudiencePolicy,
+  SlackInstallationRef,
+} from '../types'
 import { createHarness, type FakeSlack, install } from './harness'
 
 const CHANNEL = 'C123'
@@ -354,6 +359,19 @@ describe('checkChannelAudience with the private_workspace_bots policy', () => {
       expect(h.fake.of('chat.postMessage')).toHaveLength(0)
     },
   )
+
+  it('keeps every input accepted before callable, adding only the optional policy key', () => {
+    // The input type of `checkChannelAudience` before the policy existed.
+    type PriorInput = SlackInstallationRef & Readonly<{ slackChannelId: string }>
+    type Input = Parameters<Slack['checkChannelAudience']>[0]
+    expectTypeOf<Parameters<Slack['checkChannelAudience']>>().toEqualTypeOf<[Input]>()
+    expectTypeOf<PriorInput>().toExtend<Input>()
+    expectTypeOf<Exclude<keyof PriorInput, keyof Input>>().toBeNever()
+    // The one migration: an exhaustive map over the input's keys must add this key.
+    expectTypeOf<Exclude<keyof Input, keyof PriorInput>>().toEqualTypeOf<'audiencePolicy'>()
+    expectTypeOf<Input['audiencePolicy']>().toEqualTypeOf<SlackChannelAudiencePolicy | undefined>()
+    expectTypeOf<Omit<Input, 'audiencePolicy'>>().toEqualTypeOf<Omit<PriorInput, never>>()
+  })
 
   it('keeps the outcome type for strict calls, policy calls and derived types', async () => {
     expectTypeOf<ReturnType<Slack['checkChannelAudience']>>().toEqualTypeOf<
