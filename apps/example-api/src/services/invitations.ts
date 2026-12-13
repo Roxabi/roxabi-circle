@@ -70,16 +70,10 @@ export async function createInvitation(
     CREATE_WINDOW_MS,
   )
   await assertRateLimit(db, `invite-create:${input.orgId}`, CREATE_PER_ORG_LIMIT, CREATE_WINDOW_MS)
-  const { org, email } = await assertInvitationCreateable(db, input)
+  const { org, email, occupied } = await assertInvitationCreateable(db, input)
   const role = input.role
-  const existingUser = await usersRepo.findBaUserByEmail(db, email)
-
-  let provisionedUserId: string | null = null
-  let welcomeToken: string | null = null
-  if (!existingUser) {
-    const shell = await provisionUserShell(db, { email })
-    provisionedUserId = shell.userId
-    welcomeToken = shell.welcomeToken
+  const shell = occupied ? null : await provisionUserShell(db, { email })
+  if (shell) {
     const emailDomain = email.includes('@') ? email.split('@')[1] : undefined
     await auditService.appendAudit(db, {
       action: 'user.created',
@@ -118,15 +112,15 @@ export async function createInvitation(
       expiresAt,
       inviterLabel: inviter?.email ?? input.inviterUserId,
       allowedOrigins: input.allowedOrigins,
-      welcomeToken,
-      provisionedUserId,
+      welcomeToken: shell?.welcomeToken ?? null,
+      provisionedUserId: shell?.userId ?? null,
       base,
       invitationId: id,
     })
   } catch {
     await invitationsRepo.setInvitationStatus(db, id, input.orgId, 'canceled')
-    if (provisionedUserId) {
-      await usersRepo.deleteBaUserCascade(db, provisionedUserId)
+    if (shell) {
+      await usersRepo.deleteBaUserCascade(db, shell.userId)
     }
     throw AppError.internal('Failed to send invitation email')
   }
@@ -178,7 +172,13 @@ export async function acceptInvitation(
 
   const user = await usersRepo.findBaUserById(db, input.subjectUserId)
   if (!user?.email) throw AppError.unauthorized()
-  if (normalizeEmail(user.email) !== normalizeEmail(row.email)) {
+  // Keep the existing exact match. Matching only by normalization requires verified control
+  // of the current primary, not just a reservation when the invitation was sent.
+  const invitedEmail = normalizeEmail(row.email)
+  if (
+    user.email !== invitedEmail &&
+    (!user.emailVerified || normalizeEmail(user.email) !== invitedEmail)
+  ) {
     throw AppError.forbidden('Invitation email does not match session')
   }
 

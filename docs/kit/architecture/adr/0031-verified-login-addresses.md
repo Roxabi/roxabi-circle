@@ -21,9 +21,9 @@ summary: 'Verified login addresses on one stable User; the Kit owns proof and pr
 
 ## Status
 
-Accepted 2026-12-13. Binding on every change that implements login addresses. Nothing in this
-decision ships yet; [Implementation state](#implementation-state) separates the target from
-current behavior.
+Accepted 2026-12-13. Binding on every change that implements login addresses. Only the schema set
+and the read-only server checks ship; [Implementation state](#implementation-state) separates the
+target from current behavior.
 
 ## Context
 
@@ -88,6 +88,12 @@ A login address is a normalized address (D3) held by one User in one of these st
 Normalization is `normalizeEmail` from `@kit/auth`: trim surrounding whitespace and lower-case the
 whole address. It strips no dots or subaddress tags and applies no provider-specific folding. Two
 addresses are the same when their normalized forms are equal.
+
+The supported set is printable ASCII (U+0020 to U+007E) once surrounding whitespace, as
+JavaScript `trim` defines it, is removed. The boundary is checked on the trimmed address before
+lower-casing, so no character outside it folds into it. Nothing is transliterated, stripped of
+accents or merged. The address store refuses any other address, and an existing primary outside
+the set stops adoption (D9) without edits.
 
 Uniqueness covers all three states:
 
@@ -309,9 +315,11 @@ feature syncs nothing new.
 Adoption order for a Deployment:
 
 1. **Check collisions.** Run the Kit's read-only check for existing primaries that normalize to
-   the same address. A collision stops adoption and names the colliding User ids, not their
-   addresses. The Kit neither merges them nor chooses a winner; the operator resolves them through
-   the App's own process and checks again. The migration also fails as a whole if one remains.
+   the same address or fall outside the D3 supported set. A conflict stops adoption and names the
+   User ids concerned, not their addresses; a counts-only form names neither. The Kit neither
+   merges Users, chooses a winner nor edits an address; the operator resolves them through the
+   App's own process and checks again. The migration runs the same check first and fails as a
+   whole if a conflict remains.
 2. **Apply the schema.** Sync the set and apply it to the Deployment's D1 before deploying code
    that reads it. It reserves every existing primary for its User, keeps every `emailVerified`
    value, adds no secondary and edits no applied migration.
@@ -390,6 +398,12 @@ This record is the target. At acceptance, the Kit ships:
   setting `emailVerified` (Better Auth);
 - no secondary, pending request, proof, promotion, server check, purpose tag, schema set or opt-in.
 
+go-silex/unkillable-kit#723 adds the opt-in `login_addresses` schema set, which enforces D3 rules
+1 and 2 and the supported set in the database for every writer, and the read-only server checks
+of D6. Apart from that constraint, where a Deployment applies the set, and those checks, the items
+above still hold: no Kit code writes a secondary yet. The Example App adopts the set and uses the
+checks to find an existing User before provisioning or inviting; a match grants no authority.
+
 The `@kit/auth` README documents only shipped behavior and gains each part when it ships.
 
 ## Known limits
@@ -411,6 +425,9 @@ The `@kit/auth` README documents only shipped behavior and gains each part when 
   promotion.
 - **Aliases.** Normalization does not fold provider aliases; two aliases of one mailbox are two
   addresses.
+- **ASCII only.** Internationalized addresses are outside the supported set. A Deployment holding
+  one cannot adopt until its App resolves that User; widening the set needs an amendment with a
+  Unicode-aware normalization.
 
 ## Alternatives rejected
 

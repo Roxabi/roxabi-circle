@@ -41,11 +41,12 @@ export async function measureOrganizations(record: Set<string>) {
   await probe('GET /api/orgs/:orgId/members', 2, { ...apiKey, path: `${team}/members` })
 
   // Provision a new recipient on the measured create path; acceptance uses an existing login.
-  const createInvite = await probe('POST /api/orgs/:orgId/invitations', 18, {
+  const createInvite = await probe('POST /api/orgs/:orgId/invitations', 16, {
     path: `${team}/invitations`,
     headers: owner,
     body: { email: 'budget-invitee@kit.local', role: 'member' },
     status: 201,
+    exact: true,
   })
   const { invitation } = (await createInvite.json()) as { invitation: { id: string } }
   const listInvites = await probe('GET /api/orgs/:orgId/invitations', 2, {

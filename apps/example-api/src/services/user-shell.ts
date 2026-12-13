@@ -3,8 +3,9 @@
  */
 import { normalizeEmail } from '@kit/auth'
 import { resetPasswordIdentifier } from '@kit/auth/factory'
+import { findLoginAddressHolder } from '@kit/auth/repos/login-addresses'
 import { baVerification } from '@kit/auth/schema'
-import { AppError } from '@kit/core'
+import { isUniqueConstraintError } from '@kit/db'
 import { hashPassword } from 'better-auth/crypto'
 import { and, eq } from 'drizzle-orm'
 import type { DrizzleD1Database } from 'drizzle-orm/d1'
@@ -71,20 +72,25 @@ export async function revokeWelcomeToken(db: Db, userId: string, token: string):
 
 /**
  * Shell provision for S3 invite (no platform role). Does not send email — caller sends.
- * On email failure, caller must `deleteBaUserCascade`.
+ * A competing holder gets an ordinary invitation, never a welcome token or cleanup.
+ * On email failure, caller must `deleteBaUserCascade` only for a shell it created.
  */
 export async function provisionUserShell(
   db: Db,
   input: { email: string; name?: string },
-): Promise<{ userId: string; email: string; name: string; welcomeToken: string }> {
+): Promise<{ userId: string; welcomeToken: string } | null> {
   const email = normalizeEmail(input.email)
-  const existing = await usersRepo.findBaUserByEmail(db, email)
-  if (existing) {
-    throw AppError.conflict('User already exists')
-  }
   const userId = newUserId()
   const name = (input.name?.trim() || email.split('@')[0] || 'User').slice(0, 120)
-  const now = await createCredentialRow(db, { userId, email, name })
+  let now: Date
+  try {
+    now = await createCredentialRow(db, { userId, email, name })
+  } catch (error) {
+    if (!isUniqueConstraintError(error)) throw error
+    const holder = await findLoginAddressHolder(db, email)
+    if (!holder || holder.userId === userId) throw error
+    return null
+  }
   const welcomeToken = await issueWelcomeToken(db, userId, now)
-  return { userId, email, name, welcomeToken }
+  return { userId, welcomeToken }
 }

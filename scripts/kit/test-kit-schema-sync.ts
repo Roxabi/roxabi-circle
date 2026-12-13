@@ -16,6 +16,7 @@ import {
 import { join, resolve } from 'node:path'
 import { createGateLaunch } from './lib/gate-launch'
 import { kitAppNames } from './lib/kit-apps'
+import { testOptInSets } from './lib/kit-schema-opt-in-cases'
 import {
   editManifest,
   expectedSql,
@@ -139,18 +140,7 @@ await lifecycleFixtures(import.meta.path, root, 'kit-schema-sync', (tmp, suite, 
     assert.deepEqual(bytes(a2), before2)
     inventory(a2, a2Seed, 'core')
   })
-  const a2o = copy(a2d, 'case2-oidc')
-  suite.test('2o OIDC password evidence omitted by default', () =>
-    assert.equal(getManifest(a2o).modules.better_auth_oidc_fresh_login?.productFile, undefined),
-  )
-  suite.test('2o OIDC opt-in appends provider and password evidence in order', () => {
-    seed(a2o, '--modules', 'core,audit,oidc_provider')
-    const { modules: rows } = getManifest(a2o)
-    const provider = rows.better_auth_oidc_provider?.productFile
-    const evidence = rows.better_auth_oidc_fresh_login?.productFile
-    assert.ok(provider && evidence && provider < evidence)
-    inventory(a2o, a2dSeed, 'core,audit,oidc_provider')
-  })
+  testOptInSets(suite, fixtures, a2d, a2dSeed)
   suite.test('2 old empty sets remain byte-identical without audit on resync', () => {
     const dir = copy(a2, 'case2-old-default')
     editManifest(dir, (m) => {

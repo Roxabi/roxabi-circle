@@ -199,6 +199,12 @@
       "file": "0035_otel.sql",
       "set": "otel",
       "kitSha256": "23f97be6ffc7d3ab620c2f721a4c98cf0e66674d2793d35fbafcc8f8aeb97b64"
+    },
+    {
+      "id": "login_addresses",
+      "file": "0036_login_addresses.sql",
+      "set": "login_addresses",
+      "kitSha256": "1c53dc07d20419739aa35759d4e9623b03a92240b614be234edaf1a2225cc08c"
     }
   ]
 }

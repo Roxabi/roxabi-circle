@@ -4,6 +4,19 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 
 ## Unreleased
 
+### Authentication
+
+- Added the opt-in `login_addresses` schema set and read-only login address checks in
+  `@kit/auth/repos/login-addresses` (ADR-0031). With the set, the database refuses to give an
+  address to a second User whatever the writer, and accepts printable ASCII addresses only.
+  Before adopting it, run its read-only adoption check and resolve any collision or unsupported
+  address, then apply the migration before deploying; Products that do not adopt it are
+  unaffected.
+- The Example App adopts the set. Admin provisioning and invitations now find an existing User
+  whatever the case or surrounding whitespace of its stored address, instead of failing or
+  creating a second User. Invitations do not disclose reservations outside the Organization.
+  Accepting through a different spelling of the primary requires that primary to be verified.
+
 ### Documentation
 
 - Added a Product theme recipe for `@kit/ui`, including light and dark tokens, contrast and design-system mapping.

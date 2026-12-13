@@ -1,4 +1,5 @@
 import { isInvitableOrgRole, isPlatformRole, normalizeEmail, type PlatformRole } from '@kit/auth'
+import { findLoginAddressHolder } from '@kit/auth/repos/login-addresses'
 import * as orgsRepo from '@kit/auth/repos/orgs'
 import { AppError } from '@kit/core'
 import type { DrizzleD1Database } from 'drizzle-orm/d1'
@@ -28,11 +29,12 @@ export async function assertEmailAvailable(
   input: CreateAdminUserInput,
   email: string,
 ): Promise<void> {
-  const existing = await usersRepo.findBaUserByEmail(db, email)
-  if (!existing) return
+  // Occupancy, not identity: any User holding the address, as primary or secondary, blocks creation.
+  const holder = await findLoginAddressHolder(db, email)
+  if (!holder) return
   if (input.actorPlatformRole === 'staff') {
     const actorOrgs = await orgsRepo.listMembershipsForUser(db, input.actorUserId)
-    const targetOrgs = await orgsRepo.listMembershipsForUser(db, existing.id)
+    const targetOrgs = await orgsRepo.listMembershipsForUser(db, holder.userId)
     const actorSet = new Set(actorOrgs.map((m) => m.organizationId))
     const shared = targetOrgs.some((m) => actorSet.has(m.organizationId))
     if (!shared) throw AppError.notFound('User not found')

@@ -722,6 +722,33 @@ describe('Google sign-in through Better Auth', () => {
     expect(snapshot(sqlite)).toEqual(before)
   })
 
+  it('creates no second holder of an address another User holds as a secondary', async () => {
+    const admit = vi.fn(() => true)
+    const { auth, sqlite } = setup({ existing: false, googleOptions: { ...google, admit } })
+    sqlite.exec(readKitSchemaSql('0036_login_addresses.sql'))
+    sqlite
+      .prepare(
+        "INSERT INTO user (id, name, email, email_verified, created_at, updated_at) VALUES ('holder', 'Holder', 'holder@example.test', 1, 0, 0)",
+      )
+      .run()
+    sqlite
+      .prepare(
+        "INSERT INTO login_address (address, user_id, kind) VALUES ('person@example.test', 'holder', 'secondary')",
+      )
+      .run()
+    const before = snapshot(sqlite)
+    const ownership = sqlite.prepare('SELECT * FROM login_address ORDER BY address').all()
+    googleBoundary({ email: 'Person@example.test', email_verified: true, hd: 'example.test' })
+    const response = await callback(auth)
+    expect(new URL(response.headers.get('location')!).searchParams.get('error')).toBe(
+      'unable_to_create_user',
+    )
+    expect(responseCookies(response)).not.toContain('kit_session=')
+    expect(admit).toHaveBeenCalledOnce()
+    expect(snapshot(sqlite)).toEqual(before)
+    expect(sqlite.prepare('SELECT * FROM login_address ORDER BY address').all()).toEqual(ownership)
+  })
+
   it('creates only one identity when concurrent callbacks observe an unknown subject with different emails', async () => {
     let entered = 0
     let release!: () => void
