@@ -6,6 +6,7 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 
 ### Documentation
 
+- Added a Product theme recipe for `@kit/ui`, including light and dark tokens, contrast and design-system mapping.
 - The root README now presents the Kit for new readers: what it provides, a screenshot of the
   Example web App, an architecture diagram and the steps to build a Product on it. The local
   setup section is now `#quickstart`.

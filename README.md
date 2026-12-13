@@ -111,7 +111,7 @@ Packages never import Apps, and Product domain never enters a Package or an Exam
 4. Add your domain only in Product-owned paths such as `apps/<product>-*`. `bun run zero-edit` checks that Kit-owned paths still match the inherited Kit tip.
 5. Pull Kit upgrades with `bun run kit-upgrade`. It merges the new Kit tip into a clean Product clone, never pushes, and runs `zero-edit` after the merge.
 
-Read the [start-a-product playbook](docs/kit/playbooks/start-product.md) for the full day-0 checklist, then the [consumer contract](docs/kit/product-consumer-contract.md) for path ownership, exceptions and upgrades.
+Read the [start-a-product playbook](docs/kit/playbooks/start-product.md) for the full day-0 checklist, the [theme recipe](docs/kit/ui-kit.md#product-theme-recipe) for Product identity, and the [consumer contract](docs/kit/product-consumer-contract.md) for path ownership, exceptions and upgrades.
 
 ## Repository shape
 

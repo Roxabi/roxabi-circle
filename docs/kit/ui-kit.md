@@ -20,7 +20,153 @@ The Example App’s `public/theme-boot.js` uses `kit.theme` before React mounts;
 
 ## Zero-edit / product brand
 
-Custom font: import `@kit/ui/base.css` → App fonts → [App tokens](product-consumer-contract.md#design-overrides-accepted--no-exception-needed). Set `--font-sans` on `:root`; headings follow. Base alone uses system fonts.
+### Product theme recipe
+
+The Kit is visually neutral: `@kit/ui` ships no brand or brand preset. A Product owns its
+identity. Put styles under `apps/<product>-web/src/`, assets under its `public/`, and component
+compositions under its `src/components/`; do not edit `packages/ui` or Kit Apps. These are
+[accepted design overrides](product-consumer-contract.md#design-overrides-accepted--no-exception-needed),
+so they need no exception and preserve `bun run zero-edit`.
+
+#### Freshly generated web App
+
+The web App made by `create-product --web` starts without `@kit/ui` or Tailwind. In the
+Product repository, set up the Product App before applying the CSS below:
+
+1. Add dependencies in `apps/<product>-web/package.json`. Use the current Example App's
+   `@tailwindcss/vite` range; at this Kit revision:
+
+   ```bash
+   cd apps/<product>-web
+   bun add '@kit/ui@workspace:*'
+   bun add -d '@tailwindcss/vite@^4.3.5'
+   ```
+
+2. In the Product App's `vite.config.ts`, import `tailwindcss` from `@tailwindcss/vite` and
+   add `tailwindcss()` to `plugins` alongside `react()`, as the Example App does. Do not add
+   `tailwindcss` to the App manifest: the Kit UI Package imports it.
+3. In `src/main.tsx`, replace the `./style.css` import with `./index.css`. Copy any desired
+   layout rules from `style.css` into Product component CSS, but remove its hard-coded body
+   font, text color and background: they would override the theme tokens. Delete `src/style.css`
+   after moving any wanted rules so it is not left as an unused file.
+4. For light/dark switching, import `ThemeProvider` from `@kit/ui` and wrap the App with it,
+   using a Product-owned `storageKey`. Keep any pre-React boot script aligned with that key.
+
+The App manifest is Product-owned; the root `bun.lock` is shared. Review and commit the
+manifest and the entire lock diff, preserving other workspaces' ranges and resolutions. From the
+repository root, run `bun run zero-edit`, `bun run lock-ranges:check` and a frozen install; follow the
+[dependency ownership and admission procedure](security-dependabot.md#kit-and-product-ownership)
+for whole-lock review, the dependency guard and normal authorization. New resolutions must obey
+the [age policy](security-dependabot.md#young-version-exemptions); never bypass it.
+
+Import the base, optional Product fonts, Product tokens, then Product component styles in the
+App's CSS entry point. Use a Tailwind-enabled build, as in the Example App. `@kit/ui/base.css`
+uses system fonts; unlike `@kit/ui/styles.css` (also exported as `@kit/ui/globals.css`), it
+does not load Geist.
+
+```css
+/* apps/<product>-web/src/index.css */
+@import "@kit/ui/base.css";
+@import "./theme/product-fonts.css"; /* optional */
+@import "./theme/product-tokens.css";
+@import "./theme/product-components.css";
+
+@source "../../../packages/ui/src/**/*.{ts,tsx}";
+@source "./**/*.{ts,tsx}";
+```
+
+Create the optional font and component files in the Product App or omit their imports. Set
+`--font-sans` on `:root`; headings follow it. Define light values on `:root` and dark values on
+`.dark`, the class controlled by `ThemeProvider` above. A Product may retain any neutral Kit
+defaults it does not override.
+
+| Identity surface   | Kit tokens to consider                                                                                                                                            |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Page and surfaces  | `--background`, `--foreground`, `--card`, `--card-foreground`, `--popover`, `--popover-foreground`, `--overlay`                                                   |
+| Actions and states | `--primary`, `--primary-foreground`, `--secondary`, `--secondary-foreground`, `--accent`, `--accent-foreground`, `--muted`, `--muted-foreground`, `--destructive` |
+| Controls and focus | `--border`, `--input`, `--ring`; sidebar focus uses `--sidebar-ring`                                                                                              |
+| Sidebar            | `--sidebar`, `--sidebar-foreground`, `--sidebar-primary`, `--sidebar-primary-foreground`, `--sidebar-accent`, `--sidebar-accent-foreground`, `--sidebar-border`   |
+| Charts             | `--chart-1` through `--chart-5`                                                                                                                                   |
+| Shape and type     | `--radius` (derived sizes follow it), `--font-sans`                                                                                                               |
+
+#### Worked palette
+
+This sample is documentation only, not a Kit preset. Save it as
+`apps/<product>-web/src/theme/product-tokens.css`:
+
+```css
+:root {
+  --font-sans: Georgia, serif;
+  --radius: 0.875rem;
+  --background: #f7f8fa;
+  --foreground: #17212b;
+  --primary: #1d4ed8;
+  --primary-foreground: #ffffff;
+  --ring: #000000;
+  --sidebar-ring: #000000;
+  --chart-1: #1d4ed8;
+  --chart-2: #0f766e;
+  --chart-3: #7e22ce;
+  --chart-4: #b45309;
+  --chart-5: #be123c;
+}
+
+.dark {
+  --background: #111827;
+  --foreground: #eef2ff;
+  --primary: #93c5fd;
+  --primary-foreground: #111827;
+  --ring: #ffffff;
+  --sidebar-ring: #ffffff;
+  --chart-1: #93c5fd;
+  --chart-2: #5eead4;
+  --chart-3: #d8b4fe;
+  --chart-4: #fcd34d;
+  --chart-5: #fda4af;
+}
+```
+
+The shared font and radius apply in both modes. WCAG 2.2 relative-luminance contrast for
+`--foreground` against `--background` is **15.33:1** in light and **15.86:1** in dark
+(minimum 4.5:1 for normal text). Many Kit controls use `--ring` at 50% opacity: composited
+over the page background, its contrast is **3.92:1** in light and **5.25:1** in dark
+(minimum 3:1 for a focus indicator against adjacent colors). The opaque sidebar ring must
+also be checked against the actual sidebar surface. These figures cover only the stated
+pairs: check every text, chart and focus state against its actual adjacent surface, including
+transparency, and check focus visibility and area in the finished Product.
+
+#### Bridge an external design system
+
+Import the external system's CSS before the Product bridge, then map its light and dark values
+to Kit's semantic tokens. The bridge and any vendor integration belong to the Product App:
+
+```css
+@import "@kit/ui/base.css";
+@import "./theme/external-tokens.css";
+@import "./theme/kit-bridge.css";
+@import "./theme/product-components.css";
+```
+
+```css
+/* kit-bridge.css: external names are illustrative */
+:root {
+  --background: var(--ds-surface-light);
+  --foreground: var(--ds-text-light);
+  --primary: var(--ds-action-light);
+  --ring: var(--ds-focus-light);
+  --radius: var(--ds-radius);
+  --font-sans: var(--ds-font);
+}
+.dark {
+  --background: var(--ds-surface-dark);
+  --foreground: var(--ds-text-dark);
+  --primary: var(--ds-action-dark);
+  --ring: var(--ds-focus-dark);
+}
+```
+
+Map the remaining foreground, sidebar and chart tokens as needed; validate actual rendered
+contrast for each mode rather than assuming the external system's token names guarantee it.
 
 Modal backdrops: set `--overlay` on `:root` and `.dark` (default 10% black). On `ui:add`, keep `bg-overlay` in `dialog.tsx`, `alert-dialog.tsx`, and `sheet.tsx`.
 
