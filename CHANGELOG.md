@@ -8,6 +8,10 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 
 - Creating an Example App task now rolls back the task and assignees if notification admission fails, so a retry does not duplicate the task. The error response remains a generic HTTP 500.
 
+### Example App
+
+- Task comment drafts stay with the Organization and task they were written for.
+
 ### Tooling
 
 - Pre-push self-tests now accept a symlinked temporary directory on macOS. Cases that
