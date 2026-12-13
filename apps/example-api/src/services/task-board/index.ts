@@ -55,11 +55,11 @@ export async function ensureDefaultBoard(db: Db, orgId: string): Promise<void> {
     client
       .prepare(`UPDATE kit_tasks SET stage_id = (SELECT id FROM kit_task_stages
         WHERE org_id = ? AND board_key = ? AND label = ? ORDER BY id LIMIT 1)
-      WHERE stage_id IN (SELECT id FROM kit_task_stages
+      WHERE org_id = ? AND stage_id IN (SELECT id FROM kit_task_stages
         WHERE org_id = ? AND board_key = ? AND label = ?)
         AND stage_id <> (SELECT id FROM kit_task_stages
           WHERE org_id = ? AND board_key = ? AND label = ? ORDER BY id LIMIT 1)`)
-      .bind(orgId, board, stage.label, orgId, board, stage.label, orgId, board, stage.label),
+      .bind(orgId, board, stage.label, orgId, orgId, board, stage.label, orgId, board, stage.label),
     client
       .prepare(`DELETE FROM kit_task_stages
       WHERE org_id = ? AND board_key = ? AND label = ? AND id <> (SELECT id FROM kit_task_stages

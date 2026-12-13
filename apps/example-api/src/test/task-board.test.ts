@@ -7,6 +7,8 @@ import { expect, it, onTestFinished } from 'vitest'
 import { getPlatformProxy, unstable_splitSqlQuery } from 'wrangler'
 import { schema } from '../db/schema'
 import { ensureDefaultBoard } from '../services/task-board'
+import { createSeededDemoApi, sessionHeaders } from './api-fixture'
+import { businessSessionCookie } from './business-session.test-support'
 
 it('atomically initializes and repairs the main board without changing other boards', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'kit-task-board-'))
@@ -76,7 +78,8 @@ it('atomically initializes and repairs the main board without changing other boa
       (id, org_id, title, board_key, stage_id, created_by, created_at, updated_at) VALUES
       ('task1', 'legacy', 'Task one', 'main', 'b', 'actor', 1, 1),
       ('task2', 'legacy', 'Task two', 'main', 'd', 'actor', 1, 1),
-      ('task3', 'legacy', 'Custom task', 'custom', 'custom', 'actor', 1, 1)`),
+      ('task3', 'legacy', 'Custom task', 'custom', 'custom', 'actor', 1, 1),
+      ('task4', 'legacy', 'Cross-board task', 'custom', 'b', 'actor', 1, 1)`),
   ])
   await Promise.all([ensureDefaultBoard(db, 'legacy'), ensureDefaultBoard(db, 'legacy')])
   await assertCatalog('legacy')
@@ -86,6 +89,7 @@ it('atomically initializes and repairs the main board without changing other boa
     { id: 'task1', stage_id: 'a' },
     { id: 'task2', stage_id: 'c' },
     { id: 'task3', stage_id: 'custom' },
+    { id: 'task4', stage_id: 'a' },
   ])
   const custom = await d1.prepare("SELECT * FROM kit_task_stages WHERE id = 'custom'").first()
   expect(custom).toEqual({
@@ -101,4 +105,45 @@ it('atomically initializes and repairs the main board without changing other boa
   })
   await ensureDefaultBoard(db, 'legacy')
   await assertCatalog('legacy')
+
+  const { app, env } = await createSeededDemoApi({
+    env: { DB: d1 },
+    seed: { environment: 'test' },
+  })
+  const headers = sessionHeaders(await businessSessionCookie(env, 'staff@kit.local'), 'org_acme')
+  const todo = await d1
+    .prepare(
+      "SELECT id FROM kit_task_stages WHERE org_id = 'org_acme' AND board_key = 'main' AND label = 'Todo'",
+    )
+    .first<{ id: string }>()
+  const survivor = todo!.id
+  const duplicate = `${survivor}~duplicate`
+  await d1.batch([
+    d1
+      .prepare(`INSERT INTO kit_task_stages
+      SELECT ?, org_id, board_key, label, position, is_default, is_terminal, created_at, updated_at
+      FROM kit_task_stages WHERE id = ?`)
+      .bind(duplicate, survivor),
+    d1
+      .prepare(`INSERT INTO kit_tasks
+      (id, org_id, title, board_key, stage_id, created_by, created_at, updated_at)
+      VALUES ('patch-task', 'org_acme', 'Patch task', 'main', ?, 'user_staff', 1, 1)`)
+      .bind(survivor),
+  ])
+  const patch = (stageId: string) =>
+    app.request(
+      '/api/tasks/patch-task',
+      {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ stageId }),
+      },
+      env,
+    )
+  const rejected = await patch(duplicate)
+  expect(rejected.status).toBe(400)
+  expect(await rejected.json()).toMatchObject({ error: { message: 'Stage not on board' } })
+  const accepted = await patch(survivor)
+  expect(accepted.status).toBe(200)
+  expect(await accepted.json()).toMatchObject({ task: { id: 'patch-task', stageId: survivor } })
 }, 30_000)

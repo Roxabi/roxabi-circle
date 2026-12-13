@@ -7,6 +7,7 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 ### Tasks
 
 - The Example API initializes and repairs the default board catalog atomically, retaining tasks linked to duplicate stages.
+  A retired duplicate stage ID is rejected as `Stage not on board`; clients should reload the board's stages.
 
 ### Example App
 

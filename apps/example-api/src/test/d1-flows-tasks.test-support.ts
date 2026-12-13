@@ -149,7 +149,8 @@ async function measureTasks(probe: Probe, anchorId: string) {
   await probe('DELETE /api/tasks/comments/:commentId', 3, {
     path: `/api/tasks/comments/${comment.id}`,
   })
-  const updated = await probe('PATCH /api/tasks/:id', 9, {
+  // Main-board updates check for catalog repair before validating the selected stage.
+  const updated = await probe('PATCH /api/tasks/:id', 10, {
     path: taskPath,
     body: { done: true },
   })
