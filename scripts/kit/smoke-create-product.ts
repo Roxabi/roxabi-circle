@@ -205,7 +205,7 @@ async function smoke(realOrigin?: string) {
           else assert.ok(!existsSync(app), `${label} unexpected ${kind === 'mcp' ? 'MCP' : kind}`)
         }
         const shell = existsSync(join(tree, 'apps/sample-web/src/identity/identity.ts'))
-        assert.equal(shell, flags.includes('--web-shell'), `${label} web starter profile`)
+        assert.equal(shell, flags.includes('--web-shell'), `${label} web starter`)
       }
       checkApps()
       async function checkPoison() {

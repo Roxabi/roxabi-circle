@@ -8,7 +8,7 @@ bun --no-env-file --config=config/kit/bunfig.gates.toml --no-install scripts/kit
   --origin <owner>/<repo> --accept-parent-origin --commit [--web | --web-shell] [--mcp] [--skip-gh-default]
 ```
 
-`<name>` is a lowercase slug beginning with a letter, at most 39 characters, using letters, digits and hyphens, with no trailing hyphen. `--origin` identifies the Product, not an allowlisted Kit parent. `--accept-parent-origin` authorizes treating the current parent origin as a disposable clone; `--commit` authorizes two local commits with normal hooks and the existing Git identity. `--web` adds a web App, `--web-shell` one with a [shell](./start-product.md#web-starter-profiles). `--mcp` adds a Product-owned stdio App using `@kit/mcp` and `fastmcp`, with ping and whoami; hosted OAuth is a separate [composition decision](./start-product.md#core-vs-opt-in).
+`<name>` is a lowercase slug beginning with a letter, at most 39 characters, using letters, digits and hyphens, with no trailing hyphen. `--origin` identifies the Product, not an allowlisted Kit parent. `--accept-parent-origin` authorizes treating the current parent origin as a disposable clone; `--commit` authorizes two local commits with normal hooks and the existing Git identity. `--web` adds a web App, `--web-shell` one with a [shell](./start-product.md#web-starters). `--mcp` adds a Product-owned stdio App using `@kit/mcp` and `fastmcp`, with ping and whoami; hosted OAuth is a separate [composition decision](./start-product.md#core-vs-opt-in).
 
 ## Preflight
 

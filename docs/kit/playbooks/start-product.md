@@ -74,7 +74,7 @@ A product has one parent and does not add a remote to its grandparent. Kit HEAD 
 10. Cloudflare: fill `config/kit/deploy.cf.local.toml` (gitignored) from `config/kit/deploy.cf.example.toml` with the account ID, zone and hosts. Follow the [environment and cutover protocol](../environments.md): connect Builds/Pages to `deploy/main` or `deploy/staging`, not `main`/`staging`, and commit `config/product/deploy-gate.json` with your Product workflows.
     Set production `placement.region` near the D1 primary; confirm `served_by_colo` from a D1 read span using the [placement runbook](../deploy-cloudflare.md#production-worker-placement).
 
-## Web starter profiles
+## Web starters
 
 `--web` copies `apps/starter-web`, one signed-in page. `--web-shell` copies `apps/starter-web-shell`, a responsive `@kit/ui` shell with sign-in, Organization switcher, App-defined navigation, theme and language choices, and state pages.
 Its identity lives in `src/identity/`. Shell limits: no sign-up, password recovery, invitations, Organization creation, delegated sessions or Platform Role screens; locale stays in the browser. See its [README](../../../apps/starter-web-shell/README.md).
