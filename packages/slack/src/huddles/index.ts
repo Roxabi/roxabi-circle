@@ -1,6 +1,6 @@
-import { listHuddles, readHuddle } from './huddles/files'
-import { personalOAuth } from './huddles/oauth'
-import type { SlackHuddles, SlackHuddlesOptions } from './huddles/types'
+import { listHuddles, readHuddle } from './files'
+import { personalOAuth } from './oauth'
+import type { SlackHuddles, SlackHuddlesOptions } from './types'
 
 export type {
   HuddleCandidate,
@@ -12,7 +12,7 @@ export type {
   HuddleWindow,
   SlackHuddles,
   SlackHuddlesOptions,
-} from './huddles/types'
+} from './types'
 
 function assertHuddleOptions(options: SlackHuddlesOptions): void {
   const invalid = () => {

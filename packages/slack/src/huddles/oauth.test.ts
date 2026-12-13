@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createSlackHuddles } from '../huddles'
 import { createVault } from '../vault'
+import { createSlackHuddles } from '.'
 import type { HuddleSubject, SlackHuddlesOptions } from './types'
 
 const scopes =

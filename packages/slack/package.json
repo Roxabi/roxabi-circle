@@ -17,9 +17,9 @@
       "default": "./src/drizzle-schema.ts"
     },
     "./huddles": {
-      "types": "./src/huddles.ts",
-      "import": "./src/huddles.ts",
-      "default": "./src/huddles.ts"
+      "types": "./src/huddles/index.ts",
+      "import": "./src/huddles/index.ts",
+      "default": "./src/huddles/index.ts"
     },
     "./notifications": {
       "types": "./src/notifications.ts",
