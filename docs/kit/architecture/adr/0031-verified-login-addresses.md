@@ -401,7 +401,8 @@ This record is the target. At acceptance, the Kit ships:
 go-silex/unkillable-kit#723 adds the opt-in `login_addresses` schema set, which enforces D3 rules
 1 and 2 and the supported set in the database for every writer, and the read-only server checks
 of D6. Apart from that constraint, where a Deployment applies the set, and those checks, the items
-above still hold: no Kit code writes a secondary yet.
+above still hold: no Kit code writes a secondary yet. The Example App adopts the set and uses the
+checks to find an existing User before provisioning or inviting; a match grants no authority.
 
 The `@kit/auth` README documents only shipped behavior and gains each part when it ships.
 

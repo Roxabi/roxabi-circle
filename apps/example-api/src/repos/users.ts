@@ -1,4 +1,5 @@
 import { resetPasswordIdentifier } from '@kit/auth/factory'
+import { findLoginAddressHolder } from '@kit/auth/repos/login-addresses'
 import { baAccount, baMember, baUser, baVerification } from '@kit/auth/schema'
 import { and, desc, eq, inArray, like, lt, or } from 'drizzle-orm'
 import type { DrizzleD1Database } from 'drizzle-orm/d1'
@@ -12,10 +13,13 @@ export async function findBaUserById(db: Db, userId: string) {
   return rows[0] ?? null
 }
 
-/** BA user by email (exact match — callers should normalize first). */
+/**
+ * BA user whose primary is `email` once normalized, whatever spelling `user.email` kept at
+ * adoption (login_addresses set, ADR-0031 D3). A secondary resolves to nobody: it grants nothing.
+ */
 export async function findBaUserByEmail(db: Db, email: string) {
-  const rows = await db.select().from(baUser).where(eq(baUser.email, email)).limit(1)
-  return rows[0] ?? null
+  const holder = await findLoginAddressHolder(db, email)
+  return holder?.kind === 'primary' ? findBaUserById(db, holder.userId) : null
 }
 
 /** Insert BA user + credential account (seed / admin provision path). */

@@ -3,6 +3,7 @@
  */
 import { normalizeEmail } from '@kit/auth'
 import { resetPasswordIdentifier } from '@kit/auth/factory'
+import { findLoginAddressHolder } from '@kit/auth/repos/login-addresses'
 import { baVerification } from '@kit/auth/schema'
 import { AppError } from '@kit/core'
 import { hashPassword } from 'better-auth/crypto'
@@ -78,8 +79,7 @@ export async function provisionUserShell(
   input: { email: string; name?: string },
 ): Promise<{ userId: string; email: string; name: string; welcomeToken: string }> {
   const email = normalizeEmail(input.email)
-  const existing = await usersRepo.findBaUserByEmail(db, email)
-  if (existing) {
+  if (await findLoginAddressHolder(db, email)) {
     throw AppError.conflict('User already exists')
   }
   const userId = newUserId()

@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { inspect } from 'node:util'
 import { isUniqueConstraintError } from '@kit/db'
 import Database from 'better-sqlite3'
 import { eq } from 'drizzle-orm'
@@ -70,21 +71,45 @@ describe('login address ownership', () => {
 
   it('refuses conflict-policy writers instead of skipping, replacing or picking a winner', () => {
     const { sqlite } = setup()
+    sqlite
+      .prepare(
+        "INSERT INTO account (id, account_id, provider_id, user_id, created_at, updated_at) VALUES ('acc-ada', 'u-ada', 'credential', 'u-ada', 0, 0)",
+      )
+      .run()
+    const accounts = () => sqlite.prepare('SELECT id, user_id FROM account').all()
     for (const statement of [
       "INSERT OR IGNORE INTO \"user\" (id, name, email, created_at, updated_at) VALUES ('u-new', 'New', 'ADA@example.test', 0, 0)",
       "INSERT OR REPLACE INTO \"user\" (id, name, email, created_at, updated_at) VALUES ('u-new', 'New', 'Ada.Work@example.test', 0, 0)",
       "REPLACE INTO \"user\" (id, name, email, created_at, updated_at) VALUES ('u-bob', 'Bob', 'ada@example.test ', 0, 0)",
+      // The exact stored address: REPLACE would delete the holder before an AFTER trigger ran.
+      "INSERT OR REPLACE INTO \"user\" (id, name, email, created_at, updated_at) VALUES ('u-new', 'New', 'ada@example.test', 0, 0)",
+      "INSERT INTO \"user\" (id, name, email, created_at, updated_at) VALUES ('u-new', 'New', 'ada@example.test', 0, 0) ON CONFLICT (email) DO UPDATE SET id = excluded.id",
       "INSERT INTO \"user\" (id, name, email, created_at, updated_at) VALUES ('u-new', 'New', 'BOB@example.test', 0, 0) ON CONFLICT DO NOTHING",
       "UPDATE OR IGNORE \"user\" SET email = 'Ada@example.test' WHERE id = 'u-bob'",
       "UPDATE OR REPLACE \"user\" SET email = 'ada.work@example.test' WHERE id = 'u-bob'",
+      "UPDATE OR REPLACE \"user\" SET email = 'ada@example.test' WHERE id = 'u-bob'",
     ]) {
       expect(() => sqlite.prepare(statement).run(), statement).toThrow()
     }
-    expect(sqlite.prepare('SELECT id, email FROM "user" ORDER BY id').all()).toEqual([
+    const users = [
       { id: 'u-ada', email: 'ada@example.test' },
       { id: 'u-bob', email: 'bob@example.test' },
-    ])
+    ]
+    expect(sqlite.prepare('SELECT id, email FROM "user" ORDER BY id').all()).toEqual(users)
+    expect(accounts()).toEqual([{ id: 'acc-ada', user_id: 'u-ada' }])
     expect(loginAddressRows(sqlite)).toEqual(ownership)
+    expect(sqlite.prepare('SELECT count(*) FROM login_address_guard').pluck().get()).toBe(0)
+
+    // An exact duplicate under OR IGNORE is skipped as before the set: nothing changes hands.
+    for (const statement of [
+      "INSERT OR IGNORE INTO \"user\" (id, name, email, created_at, updated_at) VALUES ('u-new', 'New', 'ada@example.test', 0, 0)",
+      "UPDATE OR IGNORE \"user\" SET email = 'ada@example.test' WHERE id = 'u-bob'",
+    ]) {
+      expect(sqlite.prepare(statement).run().changes, statement).toBe(0)
+    }
+    expect(sqlite.prepare('SELECT id, email FROM "user" ORDER BY id').all()).toEqual(users)
+    expect(loginAddressRows(sqlite)).toEqual(ownership)
+    insertUser(sqlite, 'u-new', 'new@example.test')
     expect(sqlite.prepare('SELECT count(*) FROM login_address_guard').pluck().get()).toBe(0)
   })
 
@@ -147,7 +172,7 @@ describe('login address ownership', () => {
   it('refuses an address outside printable ASCII before lower-casing it', async () => {
     const { sqlite, db } = setup()
     insertUser(sqlite, 'u-ky', 'ky@example.test')
-    const characters = [...trimmedCodePoints, 0x1f, 0x7f, 0x85, 0x130, 0x212a]
+    const characters = [...trimmedCodePoints, 0x0, 0x1f, 0x7f, 0x85, 0x130, 0x212a]
     for (const codePoint of characters) {
       const character = String.fromCharCode(codePoint)
       const email = `${character}w${codePoint}@example.test${character}`
@@ -259,9 +284,16 @@ describe('login address server checks', () => {
     const sqlite = storeWithoutLoginAddresses()
     insertUser(sqlite, 'u-ada', 'ada@example.test')
     const db = repoDb(sqlite)
-    await expect(findLoginAddressHolder(db, 'free@example.test')).rejects.toThrow()
+    for (const read of [
+      findLoginAddressHolder(db, 'free@example.test'),
+      userLoginAddress(db, 'u-ada', 'free@example.test'),
+    ]) {
+      const error = await read.catch((caught: unknown) => caught)
+      expect(error).toMatchObject({ message: 'login address store unavailable' })
+      // No address in the error, its cause chain or its properties (ADR-0031 D10).
+      expect(inspect(error, { depth: null })).not.toContain('free@example.test')
+    }
     await expect(findLoginAddressHolder(db, 'zoë@example.test')).rejects.toThrow()
-    await expect(userLoginAddress(db, 'u-ada', 'ada@example.test')).rejects.toThrow()
     await expect(listUserLoginAddresses(db, 'u-ada')).rejects.toThrow()
   })
 })

@@ -109,14 +109,16 @@ describe('login_addresses on workerd D1', () => {
     await insertUser(db, 'u-dup', 'dup@example.test')
     await insertUser(db, 'u-dup-2', 'DUP@example.test ')
     await insertUser(db, 'u-zoe', 'zoë@example.test')
+    // GLOB stops at NUL: the printable prefix alone must not pass.
+    await insertUser(db, 'u-nul', 'nul@example.test\u0000x')
     expect(await countLoginAddressAdoptionConflicts(repo(db))).toEqual({
       collidingAddresses: 1,
       collidingUsers: 2,
-      unsupportedUsers: 1,
+      unsupportedUsers: 2,
     })
     expect(await findLoginAddressAdoptionConflicts(repo(db))).toEqual({
       collisions: [['u-dup', 'u-dup-2']],
-      unsupported: ['u-zoe'],
+      unsupported: ['u-nul', 'u-zoe'],
     })
 
     await expect(apply([loginAddressesFile])).rejects.toThrow(/CHECK constraint failed/)
@@ -125,7 +127,7 @@ describe('login_addresses on workerd D1', () => {
       .all()
     expect(tables.results).toEqual([])
 
-    await db.prepare("DELETE FROM \"user\" WHERE id IN ('u-dup-2', 'u-zoe')").run()
+    await db.prepare("DELETE FROM \"user\" WHERE id IN ('u-dup-2', 'u-zoe', 'u-nul')").run()
     await apply([loginAddressesFile])
     expect(await findLoginAddressHolder(repo(db), 'DUP@example.test')).toEqual({
       userId: 'u-dup',
@@ -164,8 +166,21 @@ describe('login_addresses on workerd D1', () => {
       claims[4]?.status === 'fulfilled' ? 1 : 2,
     )
 
-    await expect(insertUser(db, 'u-zoe', 'zoë@example.test')).rejects.toThrow(
-      'login_address: address outside printable ASCII',
-    )
+    for (const email of ['zoë@example.test', 'nul@example.test\u0000x']) {
+      await expect(insertUser(db, 'u-refused', email)).rejects.toThrow(
+        'login_address: address outside printable ASCII',
+      )
+    }
+    // Replacing the holder's exact row would delete it before an AFTER trigger could object.
+    await expect(
+      db
+        .prepare(
+          "INSERT OR REPLACE INTO \"user\" (id, name, email, created_at, updated_at) VALUES ('u-new', 'New', 'ada@example.test', 0, 0)",
+        )
+        .run(),
+    ).rejects.toThrow('login_address: address held by another User')
+    expect(
+      await db.prepare('SELECT id FROM "user" WHERE email = \'ada@example.test\'').first('id'),
+    ).toBe('u-ada')
   })
 })

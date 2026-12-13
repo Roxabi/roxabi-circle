@@ -680,8 +680,9 @@ creation, App provisioning, seeds and Workers still on the previous Kit version.
 - Such a write fails like a duplicate `user.email`. `isUniqueConstraintError` from `@kit/db`
   matches it, sign-up returns its usual refusal and Google sign-in redirects with
   `unable_to_create_user`.
-- A write using `INSERT OR IGNORE`, `OR REPLACE` or an upsert fails instead of being skipped or
-  moving the address.
+- A write using `INSERT OR IGNORE`, `OR REPLACE` or an upsert fails instead of being skipped,
+  replacing the holder or moving the address. Only an exact duplicate of a stored `user.email`
+  under `OR IGNORE` or `DO NOTHING` is still skipped, as without the set: nothing changes hands.
 - Changing `user.email` releases the former primary. Deleting a User releases all its addresses.
 - Apps never write `login_address` or `login_address_guard`. A pending request, added later,
   never holds an address.
@@ -707,7 +708,7 @@ first:
 - `listUserLoginAddresses` returns `null` for an unknown User. Pass it the signed-in User's own
   id: none of these functions authorizes its caller, and none is a route or grants authority.
 - Each throws when the store cannot be read, including before the set is applied. Never treat a
-  failure as a free address.
+  failure as a free address. The error, `login address store unavailable`, names no address.
 
 ### Adopt the set
 
@@ -727,13 +728,19 @@ first:
    address: resolve each case through the App's own process, then check again.
 
 2. **Sync and apply.** Add the set with `--modules core,audit,login_addresses` plus every set the
-   manifest records ([schema sync](../../docs/kit/kit-schema-sync.md)), then apply migrations
-   before deploying code that reads the store. The migration runs the same check first. If a
-   conflict remains, it fails with `CHECK constraint failed: colliding_users = 0` or
-   `... unsupported_users = 0` and Wrangler rolls the whole file back. Otherwise it reserves every
-   primary for its User. It keeps every `emailVerified` value, adds no secondary and leaves Users,
-   Accounts, memberships and sessions unchanged.
-3. **Deploy** the Kit version to every Worker that shares the auth D1.
+   manifest records ([schema sync](../../docs/kit/kit-schema-sync.md)), then apply migrations.
+   The migration runs the same check first. If a conflict remains, it fails with
+   `CHECK constraint failed: colliding_users = 0` or `... unsupported_users = 0` and Wrangler
+   rolls the whole file back. Otherwise it reserves every primary for its User. It keeps every
+   `emailVerified` value, adds no secondary and leaves Users, Accounts, memberships and sessions
+   unchanged.
+3. **Deploy** the Kit version to every Worker that shares the auth D1, only after step 2: code
+   that calls the server checks fails until the set is applied.
+
+The Example App carries the set in its migration journal and follows this order. Its
+provisioning treats any holder of the normalized address as taken, and its invitations reach the
+User whose primary it is, whatever spelling `user.email` kept. A match grants nothing: accepting
+an invitation still requires that User's session and the existing address check.
 
 A Deployment that never adopts the set syncs nothing new and behaves as before. With the set, a
 single-address App signs up, signs in and refuses taken addresses as before. A previous Kit

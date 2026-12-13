@@ -152,7 +152,7 @@ describe('login_addresses adoption', () => {
     )
     const expected = new Map<string, string | null>()
     sqlite.transaction(() => {
-      for (let codePoint = 1; codePoint <= 0xffff; codePoint++) {
+      for (let codePoint = 0; codePoint <= 0xffff; codePoint++) {
         if (codePoint >= 0xd800 && codePoint <= 0xdfff) continue
         const character = String.fromCharCode(codePoint)
         const email = `${character}U${codePoint}@example.test${character}`

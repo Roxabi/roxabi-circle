@@ -10,7 +10,11 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
   `@kit/auth/repos/login-addresses` (ADR-0031). With the set, the database refuses to give an
   address to a second User whatever the writer, and accepts printable ASCII addresses only.
   Before adopting it, run its read-only adoption check and resolve any collision or unsupported
-  address; Products that do not adopt it are unaffected.
+  address, then apply the migration before deploying; Products that do not adopt it are
+  unaffected.
+- The Example App adopts the set. Admin provisioning and invitations now find an existing User
+  whatever the case or surrounding whitespace of its stored address, instead of failing or
+  creating a second User.
 
 ### Documentation
 
