@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { checkExampleConfig } from './lib/cf-builds-example-check'
 import { type CfEntry, type CfResult, cloudflareFixture } from './lib/cf-builds-fixture'
 
 const ROOT = resolve(import.meta.dirname, '../..')
@@ -42,7 +43,7 @@ function checkCloudflareBuilds(): void {
   const deploy = 'api-deploy.ts'
   const web = 'web-build.ts'
   const workers = { WORKERS_CI_BRANCH: 'deploy/main' }
-  const pages = { CF_PAGES_BRANCH: 'deploy/main' }
+  const pages = { CF_PAGES_BRANCH: 'deploy/main', VITE_API_URL: 'https://api.example.com' }
   const ci = { ...workers, WORKERS_CI: '1', WORKERS_CI_COMMIT_SHA: sha }
   const bunRoot = `bun|${fixture}|--version`
   const bunCwd = `bun|${TMP}|--version`
@@ -63,7 +64,7 @@ function checkCloudflareBuilds(): void {
   const bunLog = `cf-builds: bun ${pin} (package.json#packageManager bun@${pin})\n`
   const badBunLog = bunLog.replace(`bun ${pin}`, 'bun 1.2.15')
   const deployLog = branchLog + bunLog
-
+  checkExampleConfig(test, run(web, { ...pages, VITE_API_URL: '' }), branchLog, calls)
   test('install the locked monorepo from its root', () => {
     success(run(install))
     calls(...installCalls)
@@ -92,7 +93,6 @@ function checkCloudflareBuilds(): void {
     calls(bunRoot, webCall)
   })
   rmSync(deps, { recursive: true })
-
   writeFileSync(manifest, '{\n  "name": "fixture"\n}\n')
   test('missing packageManager refuses before asking Bun', () => {
     refusal(run(install), [invalidPin])

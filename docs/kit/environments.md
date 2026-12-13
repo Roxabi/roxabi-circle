@@ -84,7 +84,9 @@ Better Auth sessions are **host-only cookies** (`HttpOnly` · `Secure` on stagin
 
 Kit showcase `[env.production]` does **not** yet set `workers_dev = false` (dogfood leftover). Products must set the flags; do not copy that omission.
 
-SPA `VITE_API_URL` is baked at **build** time. Separate staging SPA **requires** `VITE_API_URL` = that env’s `BETTER_AUTH_URL`. Defaulting to the prod API (kit `web-build.ts` does this for showcase) on a staging host + `credentials: include` writes **production** if CORS is opened.
+SPA `VITE_API_URL` is baked at **build** time; the Pages build `cf:showcase:build-web`
+requires it. Set it to that environment's `BETTER_AUTH_URL`. Using the production API on
+a staging host with `credentials: include` writes **production** if CORS is opened.
 
 ---
 
@@ -248,7 +250,7 @@ Provisioning example staging (B4) requires named staging D1/R2, a second Worker 
 | Open **prod** `CORS_ORIGINS` for the staging SPA               | Staging CORS on the staging Worker only              |
 | `ENVIRONMENT=development` on CF                                | Real `BETTER_AUTH_SECRET` (≥32, non-placeholder)     |
 | `wrangler deploy` with no `--env`                              | `--env staging` or `--env production`                |
-| Copy showcase `ALLOW_PUBLIC_SIGNUP=true`                       | Product default: unset / false                       |
+| Enable public signup without Product policy                    | Product default: unset / false                       |
 
 ---
 
