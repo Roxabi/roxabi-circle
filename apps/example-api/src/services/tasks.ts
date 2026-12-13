@@ -19,55 +19,12 @@ import { deleteTaskWithComments } from '../repos/task-comments'
 import type { NotificationRuntimePorts } from './notifications/service'
 import { insertTaskWithNotifications } from './notifications/task-create'
 import { recordTaskCreationAudit, recordTaskMutation } from './task-audit'
+import { ensureDefaultBoard } from './task-board'
 import { assertAssigneesAreMembers, replaceAssigneesOrThrow } from './tasks-assignees'
 
 type Db = DrizzleD1Database<typeof schema>
 
-const DEFAULT_BOARD = 'main'
-
-export async function ensureDefaultBoard(db: Db, orgId: string): Promise<void> {
-  const existing = await tasksRepo.listStages(db, orgId, DEFAULT_BOARD)
-  if (existing.length > 0) return
-  const now = Date.now()
-  const stages = [
-    {
-      id: crypto.randomUUID(),
-      orgId,
-      boardKey: DEFAULT_BOARD,
-      label: 'Todo',
-      position: 0,
-      isDefault: true,
-      isTerminal: false,
-      createdAt: now,
-      updatedAt: now,
-    },
-    {
-      id: crypto.randomUUID(),
-      orgId,
-      boardKey: DEFAULT_BOARD,
-      label: 'Doing',
-      position: 1,
-      isDefault: false,
-      isTerminal: false,
-      createdAt: now,
-      updatedAt: now,
-    },
-    {
-      id: crypto.randomUUID(),
-      orgId,
-      boardKey: DEFAULT_BOARD,
-      label: 'Done',
-      position: 2,
-      isDefault: false,
-      isTerminal: true,
-      createdAt: now,
-      updatedAt: now,
-    },
-  ]
-  for (const s of stages) {
-    await tasksRepo.insertStage(db, s)
-  }
-}
+export { ensureDefaultBoard } from './task-board'
 
 function toApiTask(row: typeof kitTasks.$inferSelect, assigneeIds: string[]) {
   return {
@@ -226,6 +183,7 @@ export async function updateTaskForOrg(
   audience: Audience,
   raw: unknown,
 ) {
+  await ensureDefaultBoard(db, orgId)
   const existing = await tasksRepo.getTask(db, orgId, id)
   if (!existing) throw AppError.notFound('Task not found')
   if (!canViewTask({ visibility: existing.visibility as 'internal' | 'shared' }, audience)) {
