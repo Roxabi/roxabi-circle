@@ -27,7 +27,7 @@ Add a page under `src/pages/`, register its route below the shell layout in `src
 
 ## Organization data
 
-The active Organization is one of the session's memberships, remembered in the browser; a remembered ID outside the memberships is ignored. Switching Organization cancels every App query except the session, discards late responses, drops cached App data and remounts the page, so data for the previous Organization is refetched before it is shown again. Key every Organization query with `organizationQueryKey(organizationId, ...)` and send that same Organization in the request, as `src/pages/members.tsx` does. Sign-in and sign-out clear the whole cache.
+The active Organization is one of the session's active memberships, remembered in the browser; a remembered ID outside them is ignored, and a suspended Organization is not offered. Switching Organization cancels every App query except the session, discards late responses, drops cached App data and remounts the page, so data for the previous Organization is refetched before it is shown again. Key every Organization query with `organizationQueryKey(organizationId, ...)` and send that same Organization in the request, as `src/pages/members.tsx` does. Sign-in and sign-out clear the whole cache.
 
 An App query that receives 401 rechecks the session; an expired session returns to sign-in. A failed background refetch keeps the loaded session.
 
@@ -37,7 +37,7 @@ The App uses `POST /api/auth/sign-in/email` with `{ email, password }`, `POST /a
 
 ## Limits
 
-- No sign-up, password recovery, invitations or Organization creation: the starter API provides none. Add them with the API routes they need.
+- No sign-up, password recovery, invitation or Organization creation screens. The starter API offers email sign-up when `ALLOW_PUBLIC_SIGNUP=true` and none of the others; add the screens and the routes they need.
 - No delegated sessions (impersonation or Organization representation) and no Platform Role screens.
 - Locale is stored in the browser, not in the URL. The theme boot script is an external file; adapt it if a content security policy forbids it.
 - The member list shows user IDs and roles, as returned by the starter API.

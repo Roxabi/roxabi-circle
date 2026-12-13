@@ -27,8 +27,8 @@ export const en = {
   navMembers: 'Members',
   organization: 'Organization',
   organizations: 'Organizations',
-  noOrganizationTitle: 'No Organization yet',
-  noOrganizationDescription: 'Ask an administrator to add you to an Organization.',
+  noOrganizationTitle: 'No active Organization',
+  noOrganizationDescription: 'Ask an administrator to add you to an active Organization.',
   overviewDescription: (organization: string, role: string) =>
     `You are working in ${organization} with the ${role} role.`,
   overviewHint: 'Replace this page with your Product’s first screen.',

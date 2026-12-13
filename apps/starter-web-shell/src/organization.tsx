@@ -51,16 +51,18 @@ export function forgetOrganization() {
 
 type OrganizationContextValue = {
   organizations: readonly MeOrg[]
-  /** The selected membership, or `null` when the user belongs to no Organization. */
+  /** The selected membership, or `null` when the user belongs to no active Organization. */
   active: MeOrg | null
   select: (organizationId: string) => void
 }
 
 const OrganizationContext = createContext<OrganizationContextValue | null>(null)
 
-/** Tracks the active Organization among the session's memberships; a stored ID outside them is ignored. */
+/** Tracks the active Organization among the session's active memberships; a stored ID outside them is ignored. */
 export function OrganizationProvider({ children }: { children: ReactNode }) {
-  const { orgs } = useSignedInSession()
+  const session = useSignedInSession()
+  // Organization routes refuse a suspended Organization: only active memberships are selectable.
+  const orgs = useMemo(() => session.orgs.filter((org) => org.status === 'active'), [session.orgs])
   const queryClient = useQueryClient()
   const [picked, setPicked] = useState(readStoredOrganization)
   const active = orgs.find((org) => org.id === picked) ?? orgs[0] ?? null

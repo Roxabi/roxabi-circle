@@ -30,6 +30,16 @@ import { OrganizationSwitcher } from './org-switcher'
 import { LoadingPage, SessionErrorPage } from './state-pages'
 import { UserMenu } from './user-menu'
 
+function BrandLink() {
+  const { setOpenMobile } = useSidebar()
+  return (
+    <SidebarMenuButton size="lg" render={<Link to="/" onClick={() => setOpenMobile(false)} />}>
+      <BrandMark />
+      <span className="truncate font-semibold">{identity.name}</span>
+    </SidebarMenuButton>
+  )
+}
+
 function NavigationMenu({ pathname }: { pathname: string }) {
   const { m } = useLocale()
   const { setOpenMobile } = useSidebar()
@@ -91,10 +101,7 @@ function ShellFrame() {
         <SidebarHeader>
           <SidebarMenu>
             <SidebarMenuItem>
-              <SidebarMenuButton size="lg" render={<Link to="/" />}>
-                <BrandMark />
-                <span className="truncate font-semibold">{identity.name}</span>
-              </SidebarMenuButton>
+              <BrandLink />
             </SidebarMenuItem>
           </SidebarMenu>
           <OrganizationSwitcher />

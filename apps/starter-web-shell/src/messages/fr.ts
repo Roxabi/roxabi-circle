@@ -29,8 +29,9 @@ export const fr: Messages = {
   navMembers: 'Membres',
   organization: 'Organisation',
   organizations: 'Organisations',
-  noOrganizationTitle: 'Aucune Organisation',
-  noOrganizationDescription: 'Demandez à un administrateur de vous ajouter à une Organisation.',
+  noOrganizationTitle: 'Aucune Organisation active',
+  noOrganizationDescription:
+    'Demandez à un administrateur de vous ajouter à une Organisation active.',
   overviewDescription: (organization: string, role: string) =>
     `Vous travaillez dans ${organization} avec le rôle ${role}.`,
   overviewHint: 'Remplacez cette page par le premier écran de votre Produit.',

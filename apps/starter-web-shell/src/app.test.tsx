@@ -96,7 +96,7 @@ describe('shell session', () => {
   it('tells a user without an Organization what to do', async () => {
     stubApi(() => json(session([])))
     mount('/')
-    expect(await screen.findByText('No Organization yet')).toBeInTheDocument()
+    expect(await screen.findByText('No active Organization')).toBeInTheDocument()
   })
 })
 

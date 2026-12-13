@@ -98,6 +98,21 @@ describe('Organization switching', () => {
     ).toBeInTheDocument()
   })
 
+  it('selects and offers only active Organizations', async () => {
+    localStorage.setItem(identity.storageKeys.organization, alpha.id)
+    stubApi((path) => {
+      if (path === '/api/me') return json(session([{ ...alpha, status: 'suspended' }, beta]))
+      throw new Error(`Unexpected request: ${path}`)
+    })
+    const { user } = mount('/')
+    expect(
+      await screen.findByText('You are working in Beta with the member role.'),
+    ).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /Beta/ }))
+    expect(await screen.findByRole('menuitemradio', { name: /Beta/ })).toBeInTheDocument()
+    expect(screen.queryByRole('menuitemradio', { name: /Alpha/ })).toBeNull()
+  })
+
   it('starts in the remembered Organization and forgets it on sign-out', async () => {
     localStorage.setItem(identity.storageKeys.organization, beta.id)
     stubApi((path) => {
