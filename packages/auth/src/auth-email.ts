@@ -68,18 +68,18 @@ export async function resolveRecipientEmailLocale(
 /** Kit-set purpose of a reset to a verified primary; every other auth send is ordinary. */
 type RecoveryPurpose = 'recovery'
 
-/** A reset's purpose for its User, after spending any extra budget it needs (ADR-0031 D8). */
-export type ResetPurpose = (user: {
-  email: string
-  emailVerified: boolean
-}) => Promise<RecoveryPurpose | undefined>
+/**
+ * Kit check at the handoff of a reset for `userId` to `to`: its purpose, after spending any extra
+ * budget it needs, or a throw that cancels the send (ADR-0031 D8).
+ */
+export type ResetPurpose = (userId: string, to: string) => Promise<RecoveryPurpose | undefined>
 
 async function sendAuthEmail(
   emailPort: AuthEmailPort,
   input: AuthEmailInput,
   kind: AuthEmailRenderInput['kind'],
   defaultExpiresInSec: number,
-  purpose?: RecoveryPurpose,
+  handoff?: (to: string) => Promise<RecoveryPurpose | undefined>,
 ): Promise<void> {
   const { email, emailConfig } = input
   const locale = await resolveRecipientEmailLocale(emailConfig, email)
@@ -116,7 +116,8 @@ async function sendAuthEmail(
     message =
       kind === 'magic-link' ? buildMagicLinkEmailText(params) : buildResetPasswordEmailText(params)
   }
-  // An ordinary send carries no `purpose` key at all.
+  // Decided last, right before the port; an ordinary send carries no `purpose` key at all.
+  const purpose = await handoff?.(message.to)
   const sent = await emailPort.send(purpose === undefined ? message : { ...message, purpose })
   if (!sent.ok) throw new Error('email send returned not ok')
 }
@@ -144,7 +145,7 @@ export function createResetPasswordSender(
     url,
     token,
   }: {
-    user: { email: string; emailVerified: boolean }
+    user: { id: string; email: string }
     url: string
     token: string
   }) => {
@@ -159,13 +160,12 @@ export function createResetPasswordSender(
     callback.search = ''
     const resetUrl = new URL(redirectTo, callback)
     resetUrl.searchParams.set('token', token)
-    const purpose = await resetPurpose?.(user)
     await sendAuthEmail(
       emailPort,
       { email: user.email, url: resetUrl.href, emailConfig, expiresInSec, ...tokenHref },
       'reset-password',
       RESET_PASSWORD_TOKEN_EXPIRES_IN_SEC,
-      purpose,
+      resetPurpose && ((to) => resetPurpose(user.id, to)),
     )
   }
 }

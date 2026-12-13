@@ -765,14 +765,18 @@ in and recovers through the primary only. Once enabled, every Better Auth mount 
 | Password reset   | mail to the primary  | mail to the current verified primary only |
 | Password sign-up | refused as taken     | refused as taken                          |
 
-- The primary is looked up first, as before. Only an address that no primary matches reads the
-  set, and only a verified secondary resolves. A pending request resolves nothing and never
-  hides the User holding the address.
+- The stored primary is looked up first, as before. Only an address that lookup misses reads the
+  set, which resolves it to its holder: a verified secondary, or a primary stored in another
+  spelling, such as an adopted mixed-case one. A pending request resolves nothing and never hides
+  the User holding the address.
 - The account rules apply whatever the address: a disabled User cannot sign in,
   `DISABLE_PASSWORD_AUTH` and the sign-up setting cover every address, and a magic link to a held
   address signs its holder in without creating a User. Signing in never changes the primary.
 - An unreadable set refuses the request, with no User created, instead of treating the address
-  as unknown. A primary still signs in without reading it.
+  as unknown. A primary still signs in without reading it; its reset is not sent.
+- **Current primary.** Right before a reset reaches the port, the Kit checks that its recipient is
+  still the User's primary. After a primary change during the request, nothing is sent, to
+  either address; a new request goes to the new primary.
 - **Recovery mail.** A reset sent to the User's verified primary reaches the App's `EmailPort`
   with `purpose: 'recovery'`. A reset to an unverified primary, magic links and every other send
   carry no `purpose`. The Kit sets it, never the request. Transports, the recipient allowlist,

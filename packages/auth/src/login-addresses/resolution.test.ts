@@ -5,7 +5,7 @@ import { createEmailPort, type EmailPort, type SendEmailBinding } from '@kit/ema
 import type Database from 'better-sqlite3'
 import { drizzle } from 'drizzle-orm/d1'
 import { Hono } from 'hono'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { composeBetterAuth } from '../better-auth-factory'
 import type { KitComposition } from '../construction/kit-composition'
 import { type BetterAuthHandlerEnv, createBetterAuthHandler } from '../policy/better-auth-handler'
@@ -30,6 +30,8 @@ type MountOptions = {
   disablePasswordAuth?: boolean
   /** The App's port under the recording layer; defaults to an accepting port. */
   emailPort?: EmailPort
+  /** Runs while a mail is rendered: after Better Auth's lookup, before the handoff to the port. */
+  onRender?: () => void
 }
 
 // One distinct client address per request keeps the address budget out of the way; e-mail
@@ -63,7 +65,9 @@ function mount(sqlite: Database.Database, options: MountOptions = {}) {
       emailConfig: {
         productName: 'Kit',
         fallbackLocale: 'en',
-        resolveRecipientLocale: () => undefined,
+        resolveRecipientLocale: () => {
+          options.onRender?.()
+        },
       },
     },
     options.composition ?? resolution,
@@ -313,18 +317,56 @@ describe('verified login addresses on the Kit mount', () => {
     expect((await kit.magicLink(secondary)).userId).toBe(ada)
   })
 
+  it('cancels a reset whose recipient stops being the primary before the handoff', async () => {
+    const { sqlite, ada } = await twoAddressStore()
+    let switches = 1
+    const kit = mount(sqlite, {
+      onRender: () => {
+        if (switches-- > 0) switchPrimary(sqlite, ada, secondary)
+      },
+    })
+
+    // Better Auth looked Ada up while `primary` was hers; it is a secondary by the handoff.
+    expect(await kit.reset(primary)).toEqual({ status: 200, mail: [] })
+    expect(deliveries((await kit.reset(primary)).mail)).toEqual([[secondary, 'recovery']])
+  })
+
+  it('resolves a primary stored in another spelling to its User', async () => {
+    const { sqlite, ada } = await twoAddressStore()
+    sqlite.prepare('UPDATE "user" SET email = ? WHERE id = ?').run('Ada@Example.test', ada)
+    const kit = mount(sqlite)
+
+    expect(await kit.signIn(primary)).toMatchObject({ status: 200, userId: ada })
+    expect((await kit.magicLink(primary)).userId).toBe(ada)
+    expect(
+      deliveries([...(await kit.reset(primary)).mail, ...(await kit.reset(secondary)).mail]),
+    ).toEqual([
+      ['Ada@Example.test', 'recovery'],
+      ['Ada@Example.test', 'recovery'],
+    ])
+    const open = mount(sqlite, { allowPublicSignup: true })
+    expect((await open.signUp(primary)).status).toBe(400)
+    expect(sqlite.prepare('SELECT count(*) FROM "user"').pluck().get()).toBe(1)
+  })
+
   it('shares one e-mail budget toward the primary across addresses', async () => {
     const { sqlite } = await twoAddressStore()
     const kit = mount(sqlite)
     const throughSecondary = 12
-
-    for (let n = 0; n < throughSecondary; n += 1) await kit.reset(secondary)
-    for (let n = throughSecondary; n < BA_THROTTLE_LIMIT; n += 1) await kit.reset(primary)
-    expect(kit.sent).toHaveLength(BA_THROTTLE_LIMIT)
-    // The primary's budget is spent: naming it is throttled, and another address sends nothing.
-    expect(await kit.reset(primary)).toEqual({ status: 429, mail: [] })
-    expect(await kit.reset(secondary)).toEqual({ status: 200, mail: [] })
-    expect(deliveries(kit.sent).every(([to]) => to === primary)).toBe(true)
+    // Every request falls in one fixed throttle window.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(Date.UTC(2026, 0, 1))
+    try {
+      for (let n = 0; n < throughSecondary; n += 1) await kit.reset(secondary)
+      for (let n = throughSecondary; n < BA_THROTTLE_LIMIT; n += 1) await kit.reset(primary)
+      expect(kit.sent).toHaveLength(BA_THROTTLE_LIMIT)
+      // The primary's budget is spent: naming it is throttled, and another address sends nothing.
+      expect(await kit.reset(primary)).toEqual({ status: 429, mail: [] })
+      expect(await kit.reset(secondary)).toEqual({ status: 200, mail: [] })
+      expect(deliveries(kit.sent).every(([to]) => to === primary)).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('keeps magic links and a reset to an unverified primary ordinary', async () => {
@@ -387,8 +429,9 @@ describe('verified login addresses on the Kit mount', () => {
     expect((await kit.signUp('new@example.test')).status).toBe(500)
     expect((await kit.magicLink('new@example.test')).verify).toBe(500)
     expect(sqlite.prepare('SELECT count(*) FROM "user"').pluck().get()).toBe(1)
-    // A primary is found before the set is read.
+    // A primary is found before the set is read; its reset is checked against the set, unsent.
     expect(await kit.signIn(primary)).toMatchObject({ status: 200, userId: ada })
+    expect(await kit.reset(primary)).toEqual({ status: 200, mail: [] })
   })
 
   it('leaves a single-address mount unchanged without the composition', async () => {

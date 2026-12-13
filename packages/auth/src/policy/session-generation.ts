@@ -18,14 +18,14 @@ type AfterCommit = NonNullable<
 >
 type HeldEnd = { store: AfterCommit; queue: AfterCommit['pendingHooks'] }
 
-/** The User holding `address` as a verified secondary, or `null` (ADR-0031 D7). */
-export type SecondaryHolder = (address: string) => Promise<string | null>
+/** The User holding `address` in the login address set, or `null` (ADR-0031 D7). */
+export type AddressHolder = (address: string) => Promise<string | null>
 
 export function createSessionGeneration(
   db: KitRepoDb,
   schema: BetterAuthTables,
   google: boolean,
-  secondaryHolder?: SecondaryHolder,
+  addressHolder?: AddressHolder,
 ) {
   const { user, session, account } = schema
   const verified = defineRequestState<Generation | null>(() => null)
@@ -262,9 +262,9 @@ export function createSessionGeneration(
 
   return {
     async prepareSignIn(email: string) {
-      // The same order as the sign-in lookup: the primary first, then a verified secondary.
+      // The same order as the sign-in lookup: the stored primary first, then the login address set.
       let proof = await activeGeneration(eq(user.email, email.toLowerCase()))
-      const holder = proof || !secondaryHolder ? null : await secondaryHolder(email)
+      const holder = proof || !addressHolder ? null : await addressHolder(email)
       if (holder !== null) proof = await activeGeneration(eq(user.id, holder))
       await verified.set(proof)
     },

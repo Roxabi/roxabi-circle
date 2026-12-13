@@ -149,7 +149,7 @@ export function composeBetterAuth(
   const auth = onFirstUse((): KitBetterAuth => {
     const db = store()
     const addresses = loginAddressResolution ? createLoginAddressResolution(db) : undefined
-    const generation = createSessionGeneration(db, schema, google, addresses?.secondaryHolder)
+    const generation = createSessionGeneration(db, schema, google, addresses?.addressHolder)
     const provider = providerComposition(
       opts.oidcProvider,
       (id) => isAccountActive(db, id, schema.user),

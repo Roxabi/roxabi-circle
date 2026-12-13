@@ -3,23 +3,25 @@
  * through `KitComposition.loginAddressResolution`.
  *
  * The lookups of password sign-in and sign-up, magic-link verification and password reset read
- * the primary first, exactly as before. Only an address no primary matches is read from
- * `login_address`, and only a `secondary` row resolves. A pending request is never held there, so
- * it neither resolves nor hides a holder. An unreadable store refuses the request: the address is
+ * the stored primary first, exactly as before. Only an address that lookup misses is read from
+ * `login_address`, which resolves it to its holder: a verified secondary, or a primary stored in
+ * another spelling or promoted between the two reads. A pending request is never held there, so it
+ * neither resolves nor hides a holder. An unreadable store refuses the request: the address is
  * never treated as unknown, so no User is created for it.
  */
 import { tryGetCurrentAuthEndpointContext } from '@better-auth/core/context'
 import type { BetterAuthPlugin } from 'better-auth'
 import { createAuthMiddleware } from 'better-auth/api'
 import type { ResetPurpose } from '../auth-email'
+import { normalizeEmail } from '../org-roles'
 import { emailBudgetKey } from '../policy/email-budget'
-import type { SecondaryHolder } from '../policy/session-generation'
+import type { AddressHolder } from '../policy/session-generation'
 import { BA_THROTTLE_LIMIT, BA_THROTTLE_WINDOW_MS } from '../repos/ba-throttle'
 import type { KitRepoDb } from '../repos/db-type'
-import { findLoginAddressHolder } from '../repos/login-addresses'
+import { findLoginAddressHolder, userLoginAddress } from '../repos/login-addresses'
 import { assertRateLimit } from '../repos/rate-limit'
 
-/** Better Auth endpoints whose account lookup reaches the holder of a verified secondary. */
+/** Better Auth endpoints whose account lookup reaches the holder of a login address. */
 const RESOLVED_PATHS: Readonly<Record<string, true>> = {
   '/sign-in/email': true,
   '/sign-up/email': true,
@@ -28,10 +30,8 @@ const RESOLVED_PATHS: Readonly<Record<string, true>> = {
 }
 
 export function createLoginAddressResolution(db: KitRepoDb) {
-  const secondaryHolder: SecondaryHolder = async (address) => {
-    const holder = await findLoginAddressHolder(db, address)
-    return holder?.kind === 'secondary' ? holder.userId : null
-  }
+  const addressHolder: AddressHolder = async (address) =>
+    (await findLoginAddressHolder(db, address))?.userId ?? null
 
   // Better Auth merges a context a before hook returns into this endpoint call only.
   const resolveLookups = createAuthMiddleware(async (ctx) => {
@@ -39,7 +39,7 @@ export function createLoginAddressResolution(db: KitRepoDb) {
     const findUserByEmail: typeof adapter.findUserByEmail = async (email, options) => {
       const found = await adapter.findUserByEmail(email, options)
       if (found) return found
-      const userId = await secondaryHolder(email)
+      const userId = await addressHolder(email)
       const user = userId === null ? null : await adapter.findUserById(userId)
       if (!user) return null
       return {
@@ -60,20 +60,25 @@ export function createLoginAddressResolution(db: KitRepoDb) {
   } satisfies BetterAuthPlugin
 
   /**
-   * A reset to a verified primary is `recovery`; a reset to an unverified primary stays ordinary.
-   * Requested through another address of the User, it also spends the primary's e-mail budget, so
-   * requests through every address share one budget toward it. A full budget throws before the
-   * send: Better Auth logs the failed send and answers as for any reset request.
+   * Runs at the handoff to the port, so a primary change committed since Better Auth looked the
+   * User up is seen. The mail leaves only while `to` is still the User's primary; otherwise the
+   * send is cancelled, never redirected. A verified primary makes it `recovery`; an unverified one
+   * stays ordinary. Requested through another address, it also spends the primary's e-mail budget,
+   * so requests through every address share one budget toward it. A cancelled send or a full budget
+   * throws: Better Auth logs the failed send and answers as for any reset request.
    */
-  const resetPurpose: ResetPurpose = async (user) => {
-    if (!user.emailVerified) return
+  const resetPurpose: ResetPurpose = async (userId, to) => {
+    const holding = await userLoginAddress(db, userId, to)
+    if (holding?.kind !== 'primary') throw new Error('reset recipient is no longer the primary')
+    if (!holding.verified) return
+    const primary = normalizeEmail(to)
     const requested: unknown = tryGetCurrentAuthEndpointContext()?.body?.email
-    if (typeof requested !== 'string' || requested.toLowerCase() !== user.email.toLowerCase()) {
-      const key = await emailBudgetKey(user.email)
+    if (typeof requested !== 'string' || normalizeEmail(requested) !== primary) {
+      const key = await emailBudgetKey(primary)
       await assertRateLimit(db, key, BA_THROTTLE_LIMIT, BA_THROTTLE_WINDOW_MS)
     }
     return 'recovery'
   }
 
-  return { plugin, secondaryHolder, resetPurpose }
+  return { plugin, addressHolder, resetPurpose }
 }
