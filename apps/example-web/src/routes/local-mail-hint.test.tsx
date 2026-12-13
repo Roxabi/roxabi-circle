@@ -1,9 +1,8 @@
 import { RouterProvider } from '@tanstack/react-router'
 import { fireEvent, screen } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type * as ApiModule from '../lib/api'
 import { ApiError, apiFetch } from '../lib/api'
-import { en } from '../messages/en'
 import { routeTree } from '../routeTree'
 import { createApiDispatcher } from '../test/api-mock'
 import { createTestQueryClient } from '../test/query-client'
@@ -29,7 +28,6 @@ beforeEach(() => {
       .on('POST', '/api/auth/sign-in/magic-link', () => ({})).fetch,
   )
 })
-afterEach(() => vi.unstubAllEnvs())
 
 async function open(path: string) {
   const queryClient = createTestQueryClient()
@@ -38,24 +36,27 @@ async function open(path: string) {
   renderWithAppProviders(<RouterProvider router={router} />, { queryClient })
 }
 
-describe.each([true, false])('email hint with DEV=%s', (dev) => {
-  it('keeps the reset response generic and shows the hint only in development', async () => {
-    vi.stubEnv('DEV', dev)
+describe('email request confirmation', () => {
+  it('shows a neutral reset response without local email guidance', async () => {
     await open('/forgot-password')
     const email = await screen.findByLabelText('Email')
     fireEvent.change(email, { target: { value: 'person@example.com' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send reset link' }))
-    expect(await screen.findByText(en.forgotSentDesc)).toBeTruthy()
-    expect(Boolean(screen.queryByText(en.localEmailHint))).toBe(dev)
+    expect(
+      await screen.findByText('If an account uses this address, a reset link has been sent to it.'),
+    ).toBeTruthy()
+    expect(screen.queryByText(/API log|check your email/i)).toBeNull()
   })
 
-  it('keeps the magic-link response generic and shows the hint only in development', async () => {
-    vi.stubEnv('DEV', dev)
+  it('shows a neutral magic-link response without local email guidance', async () => {
     await open('/login')
     fireEvent.click(await screen.findByRole('button', { name: 'Magic link' }))
     fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'person@example.com' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send magic link' }))
-    expect(await screen.findByText(en.magicSentDesc)).toBeTruthy()
-    expect(Boolean(screen.queryByText(en.localEmailHint))).toBe(dev)
+    expect(await screen.findByText('Request received')).toBeTruthy()
+    expect(
+      screen.getByText('If an account uses this address, a sign-in link has been sent to it.'),
+    ).toBeTruthy()
+    expect(screen.queryByText(/API log|check your email/i)).toBeNull()
   })
 })

@@ -18,7 +18,6 @@ export type Messages = {
   forgotDesc: string
   forgotSubmit: string
   forgotEmailHint: string
-  localEmailHint: string
   forgotEmailRequired: string
   forgotSentTitle: string
   forgotSentDesc: string
@@ -320,12 +319,11 @@ export const fr: Messages = {
   forgotTitle: 'Réinitialiser le mot de passe',
   forgotDesc: 'Entrez votre e-mail — nous enverrons un lien si un compte existe.',
   forgotSubmit: 'Envoyer le lien',
-  forgotEmailHint: 'Consultez votre messagerie pour recevoir le lien.',
-  localEmailHint:
-    'En démonstration locale, les e-mails sont écrits dans le journal de l’API et ne sont pas envoyés.',
+  forgotEmailHint: 'Saisissez l’adresse e-mail associée à votre compte.',
   forgotEmailRequired: 'E-mail requis',
-  forgotSentTitle: 'Demande enregistrée',
-  forgotSentDesc: 'Si un compte existe, un e-mail de réinitialisation a été envoyé.',
+  forgotSentTitle: 'Demande reçue',
+  forgotSentDesc:
+    'Si un compte utilise cette adresse, un lien de réinitialisation lui a été envoyé.',
   resetPasswordTitle: 'Nouveau mot de passe',
   resetPasswordDesc: 'Choisissez un mot de passe d’au moins 8 caractères.',
   resetPasswordNew: 'Nouveau mot de passe',
@@ -350,8 +348,8 @@ export const fr: Messages = {
   loginModePassword: 'Mot de passe',
   loginModeMagic: 'Lien magique',
   magicSubmit: 'Envoyer le lien',
-  magicSentTitle: 'Vérifiez votre e-mail',
-  magicSentDesc: 'Si un compte existe, un lien de connexion a été envoyé.',
+  magicSentTitle: 'Demande reçue',
+  magicSentDesc: 'Si un compte utilise cette adresse, un lien de connexion lui a été envoyé.',
   magicHint: 'Le lien est valable environ 5 minutes.',
   email: 'E-mail',
   password: 'Mot de passe',

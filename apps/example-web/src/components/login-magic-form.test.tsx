@@ -83,7 +83,6 @@ describe('LoginMagicForm', () => {
     expect(onSent).not.toHaveBeenCalled()
     expect(toast.message).not.toHaveBeenCalled()
     expect(toast.error).toHaveBeenCalledWith(en.error, { description: en.errInternal })
-    expect(toast.message).not.toHaveBeenCalledWith('Check your email', expect.anything())
     expect(toast.message).not.toHaveBeenCalledWith(en.magicSentTitle, expect.anything())
   })
 
@@ -95,8 +94,8 @@ describe('LoginMagicForm', () => {
     await submitValidEmail()
 
     expect(onSent).toHaveBeenCalledTimes(1)
-    expect(toast.message).toHaveBeenCalledWith(en.magicSentTitle, {
-      description: en.magicSentDesc,
+    expect(toast.message).toHaveBeenCalledWith('Request received', {
+      description: 'If an account uses this address, a sign-in link has been sent to it.',
     })
     expect(toast.error).not.toHaveBeenCalled()
   })

@@ -48,9 +48,6 @@ export function ForgotPasswordPage() {
             </Link>
           }
         />
-        {import.meta.env.DEV ? (
-          <p className="text-center text-xs text-muted-foreground">{m.localEmailHint}</p>
-        ) : null}
       </div>
     </div>
   )
