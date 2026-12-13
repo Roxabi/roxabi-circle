@@ -5,11 +5,13 @@ import { foundationsEn } from './foundations-catalog'
 import type { Messages } from './fr'
 import { impersonationEn } from './impersonation-catalog'
 import { keysEn } from './keys-catalog'
+import { sortEn } from './sort-catalog'
 export const en: Messages = {
   ...formOverlayEn,
   ...foundationsEn,
   ...impersonationEn,
   ...keysEn,
+  ...sortEn,
   appTitle: 'Unkillable Kit',
   appSubtitle: 'Your workspace at a glance',
   login: 'Sign in',
@@ -70,7 +72,6 @@ export const en: Messages = {
   tableFilterWithBody: 'With body',
   tableFilterEmptyBody: 'Empty body',
   tableNoResults: 'No results for this filter / search',
-  tableSortHint: 'Click to sort',
   settings: 'Settings',
   settingsDesc: 'Theme, language and demo account',
   appearance: 'Appearance',

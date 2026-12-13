@@ -1,14 +1,4 @@
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-  Button,
-} from '@kit/ui'
+import { Button, ConfirmationDialog } from '@kit/ui'
 import { useHotkey } from '@tanstack/react-hotkeys'
 import { useSearch } from '@tanstack/react-router'
 import { Plus } from 'lucide-react'
@@ -81,48 +71,32 @@ export function NotesPage() {
 
       <NotesCreateDialog open={open} onOpenChange={setOpen} returnFocusRef={returnFocusRef} />
 
-      <AlertDialog
+      <ConfirmationDialog
         open={!!pendingDelete}
         onOpenChange={(v) => {
           if (!v) setPendingDelete(null)
         }}
+        title={m.delete}
+        description={m.confirmDelete}
+        labels={{ confirm: m.delete, cancel: m.cancel, pending: m.loading }}
+        onConfirm={async () => {
+          if (!pendingDelete) return
+          await deleteNote.mutateAsync(pendingDelete.id)
+          toast.success(m.noteDeleted)
+        }}
+        onError={(e) => toast.error(m.error, { description: apiErrorToMessage(e, m) })}
       >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{m.delete}</AlertDialogTitle>
-            <AlertDialogDescription>{m.confirmDelete}</AlertDialogDescription>
-          </AlertDialogHeader>
-          {pendingDelete ? (
-            <div className="space-y-2">
-              <p className="text-sm font-medium text-foreground">{pendingDelete.title}</p>
-              {pendingDelete.body?.trim() ? (
-                <div className="prose prose-sm dark:prose-invert max-w-none text-muted-foreground">
-                  <SafeMarkdown>{pendingDelete.body}</SafeMarkdown>
-                </div>
-              ) : null}
-            </div>
-          ) : null}
-          <AlertDialogFooter>
-            <AlertDialogCancel>{m.cancel}</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              disabled={deleteNote.isPending}
-              onClick={() =>
-                pendingDelete &&
-                deleteNote.mutate(pendingDelete.id, {
-                  onSuccess: () => {
-                    toast.success(m.noteDeleted)
-                    setPendingDelete(null)
-                  },
-                  onError: (e) => toast.error(m.error, { description: apiErrorToMessage(e, m) }),
-                })
-              }
-            >
-              {m.delete}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+        {pendingDelete ? (
+          <div className="space-y-2">
+            <p className="text-sm font-medium text-foreground">{pendingDelete.title}</p>
+            {pendingDelete.body?.trim() ? (
+              <div className="prose prose-sm dark:prose-invert max-w-none text-muted-foreground">
+                <SafeMarkdown>{pendingDelete.body}</SafeMarkdown>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+      </ConfirmationDialog>
     </div>
   )
 }

@@ -5,6 +5,7 @@ import { type FormOverlayMessages, formOverlayFr } from './form-overlay-catalog'
 import { type FoundationsMessages, foundationsFr } from './foundations-catalog'
 import { type ImpersonationMessages, impersonationFr } from './impersonation-catalog'
 import { type KeysMessages, keysFr } from './keys-catalog'
+import { type SortMessages, sortFr } from './sort-catalog'
 
 export type Messages = {
   appTitle: string
@@ -69,7 +70,6 @@ export type Messages = {
   tableFilterWithBody: string
   tableFilterEmptyBody: string
   tableNoResults: string
-  tableSortHint: string
   settings: string
   settingsDesc: string
   appearance: string
@@ -302,13 +302,15 @@ export type Messages = {
   FoundationsMessages &
   ImpersonationMessages &
   KeysMessages &
-  ChangelogCatalogMessages
+  ChangelogCatalogMessages &
+  SortMessages
 
 export const fr: Messages = {
   ...formOverlayFr,
   ...foundationsFr,
   ...impersonationFr,
   ...keysFr,
+  ...sortFr,
   appTitle: 'Unkillable Kit',
   appSubtitle: 'Votre espace de travail en un coup d’œil',
   login: 'Connexion',
@@ -370,7 +372,6 @@ export const fr: Messages = {
   tableFilterWithBody: 'Avec corps',
   tableFilterEmptyBody: 'Corps vide',
   tableNoResults: 'Aucun résultat pour ce filtre / recherche',
-  tableSortHint: 'Cliquer pour trier',
   settings: 'Paramètres',
   settingsDesc: 'Thème, langue et compte démo',
   appearance: 'Apparence',

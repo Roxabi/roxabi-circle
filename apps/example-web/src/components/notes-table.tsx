@@ -4,12 +4,6 @@ import {
   CardContent,
   CardHeader,
   CardTitle,
-  Empty,
-  EmptyContent,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyMedia,
-  EmptyTitle,
   Input,
   Select,
   SelectContent,
@@ -17,7 +11,7 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
-  Skeleton,
+  StateBlock,
   Table,
   TableBody,
   TableCell,
@@ -190,43 +184,39 @@ export function NotesTable({
       </CardHeader>
       <CardContent>
         {notes.isLoading ? (
-          <div className="flex flex-col gap-2">
-            <Skeleton className="h-10 w-full" />
-            <Skeleton className="h-10 w-full" />
-            <Skeleton className="h-10 w-full" />
-          </div>
+          <StateBlock state="loading" title={m.loading} />
         ) : notes.isError ? (
-          <div className="flex flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-destructive/40 py-12 text-center">
-            <p className="text-sm font-medium text-destructive">{m.loadFailed}</p>
-            <p className="max-w-sm text-xs text-muted-foreground">
-              {apiErrorToMessage(notes.error, m)}
-            </p>
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => {
-                void notes.refetch()
-              }}
-            >
-              {m.retry}
-            </Button>
-          </div>
+          <StateBlock
+            state="error"
+            className="border border-dashed border-destructive/40 py-12"
+            title={m.loadFailed}
+            description={apiErrorToMessage(notes.error, m)}
+            action={
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  void notes.refetch()
+                }}
+              >
+                {m.retry}
+              </Button>
+            }
+          />
         ) : !hasSourceData ? (
-          <Empty className="border border-dashed border-border py-12">
-            <EmptyHeader>
-              <EmptyMedia variant="icon">
-                <Plus className="size-4" aria-hidden />
-              </EmptyMedia>
-              <EmptyTitle>{m.empty}</EmptyTitle>
-              <EmptyDescription>{m.notesDesc}</EmptyDescription>
-            </EmptyHeader>
-            <EmptyContent>
+          <StateBlock
+            state="empty"
+            className="border border-dashed border-border py-12"
+            icon={<Plus className="size-4" aria-hidden />}
+            title={m.empty}
+            description={m.notesDesc}
+            action={
               <Button variant="secondary" size="sm" onClick={onCreate}>
                 <Plus />
                 {m.createNote}
               </Button>
-            </EmptyContent>
-          </Empty>
+            }
+          />
         ) : rows.length === 0 ? (
           <p className="py-8 text-center text-sm text-muted-foreground">{m.tableNoResults}</p>
         ) : (
@@ -239,7 +229,6 @@ export function NotesTable({
                       key={header.id}
                       header={header}
                       sortHint={m.tableSortHint}
-                      withAriaSort
                       className={header.column.id === 'actions' ? 'w-[100px]' : undefined}
                     />
                   ))}

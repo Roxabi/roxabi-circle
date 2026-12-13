@@ -1,0 +1,43 @@
+import { ArrowDown, ArrowUp, ArrowUpDown } from 'lucide-react'
+import type { MouseEventHandler, ReactNode } from 'react'
+import { TableHead } from '../ui/table'
+
+export type SortableTableHeadProps = {
+  children: ReactNode
+  direction: 'ascending' | 'descending' | 'none'
+  onSort: MouseEventHandler<HTMLButtonElement>
+  sortHint: string
+  label?: string
+  announcement: string
+  className?: string
+}
+
+export function SortableTableHead({
+  children,
+  direction,
+  onSort,
+  sortHint,
+  label,
+  announcement,
+  className,
+}: SortableTableHeadProps) {
+  const Icon =
+    direction === 'ascending' ? ArrowUp : direction === 'descending' ? ArrowDown : ArrowUpDown
+  return (
+    <TableHead className={className} aria-sort={direction}>
+      <button
+        type="button"
+        className="inline-flex items-center gap-1 font-medium hover:text-foreground"
+        onClick={onSort}
+        title={sortHint}
+        aria-label={label}
+      >
+        {children}
+        <Icon className="size-3.5 opacity-70" aria-hidden />
+      </button>
+      <span className="sr-only" aria-live="polite" aria-atomic="true">
+        {announcement}
+      </span>
+    </TableHead>
+  )
+}

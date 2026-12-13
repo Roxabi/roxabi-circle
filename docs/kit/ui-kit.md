@@ -187,6 +187,17 @@ Keep branding and shells in the App; release notes use `@kit/changelog` behind A
 ## Exports
 
 See `packages/ui/src/index.ts` and the catalogue for exports.
+
+`StateBlock` accepts `state` (`loading`, `empty`, `error`, `forbidden`), App-owned `title`,
+optional `description`, `icon` and `action`. Error uses an assertive alert; other states use
+a polite status. `ConfirmationDialog` takes controlled `open`/`onOpenChange`, `title`,
+`description`, `labels` (`confirm`, `cancel`, `pending`), `onConfirm` and `onError`.
+Confirmation closes only after the action succeeds; rejection calls `onError` and keeps it open.
+`SortableTableHead` accepts `direction`, `onSort`, `sortHint` and an App-localized
+`announcement` that changes with the sort; use `TableHead` for unsortable columns.
+`SegmentedControl` takes a group `label`, `items`, `value` and `onValueChange`; it keeps
+one selection and supports arrow-key focus. All text is supplied by the App.
+Existing `Empty`, `AlertDialog`, `TableHead` and `ToggleGroup` remain available for other compositions.
 `Tabs` + `TabsList` + `TabsTrigger` + `TabsContent` switch local panels.
 Set `activateOnFocus={false}` on `TabsList` for manual activation.
 Pass App i18n labels: `PasswordInput` `showPasswordLabel`/`hidePasswordLabel`; `DialogContent`, `DialogFooter`, `SheetContent` `closeLabel`; `Sidebar` `mobileTitle`/`mobileDescription`; `SidebarTrigger`, `SidebarRail` `toggleLabel`.
