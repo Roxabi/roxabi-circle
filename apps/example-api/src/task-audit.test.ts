@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { auditEvents, schema } from './db/schema'
 import type { KitDb } from './lib/db-type'
 import { seedDemoDatabase } from './seed/seed-db'
+import * as taskCreate from './services/notifications/task-create'
 import * as taskAudit from './services/task-audit'
 import * as tasksService from './services/tasks'
 import { hashFixtureCredential } from './test/fixture-credential'
@@ -59,14 +60,16 @@ describe('task afterMutation audit', () => {
     const inserted = new Promise<string>((resolve) => {
       signalInserted = resolve
     })
-    const insert = tasksRepo.insertTask
-    const insertSpy = vi.spyOn(tasksRepo, 'insertTask').mockImplementationOnce(async (...args) => {
-      const result = await insert(...args)
-      signalInserted(result.id)
-      await blocked
-      return result
-    })
+    const insert = taskCreate.insertTaskWithNotifications
+    const insertSpy = vi
+      .spyOn(taskCreate, 'insertTaskWithNotifications')
+      .mockImplementationOnce(async (...args) => {
+        await insert(...args)
+        signalInserted(args[2].id)
+        await blocked
+      })
     const events = vi.spyOn(taskAudit, 'recordTaskMutation')
+    const creationEvents = vi.spyOn(taskAudit, 'recordTaskCreationAudit')
     try {
       const creating = tasksService.createTaskForOrg(
         db,
@@ -101,7 +104,9 @@ describe('task afterMutation audit', () => {
       release()
       const created = await creating
       expect(created.assigneeIds).toEqual(['user_team_owner'])
-      const createEvent = events.mock.calls.find(([, , event]) => event.kind === 'create')?.[2]
+      const createEvent = creationEvents.mock.calls.find(
+        ([, event]) => event.kind === 'create',
+      )?.[1]
       expect(createEvent?.assignees).toEqual({ added: ['user_staff'], removed: [] })
       expect((await tasksService.getTaskForOrg(db, ORG, id, 'staff')).assigneeIds).toEqual([
         'user_team_owner',
@@ -110,12 +115,14 @@ describe('task afterMutation audit', () => {
       release()
       insertSpy.mockRestore()
       events.mockRestore()
+      creationEvents.mockRestore()
     }
   })
 
   it('emits set-based assignee deltas without putting assignees in audit metadata', async () => {
     const db = await seed()
     const spy = vi.spyOn(taskAudit, 'recordTaskMutation')
+    const creationSpy = vi.spyOn(taskAudit, 'recordTaskCreationAudit')
     try {
       const created = await tasksService.createTaskForOrg(
         db,
@@ -129,7 +136,7 @@ describe('task afterMutation audit', () => {
           assigneeIds: ['user_staff', 'user_staff'],
         },
       )
-      expect(spy.mock.calls.at(-1)?.[2].assignees).toEqual({
+      expect(creationSpy.mock.calls.at(-1)?.[1].assignees).toEqual({
         added: ['user_staff'],
         removed: [],
       })
@@ -195,9 +202,10 @@ describe('task afterMutation audit', () => {
           boardKey: 'main',
         },
       )
-      expect(spy.mock.calls.at(-1)?.[2].assignees).toEqual({ added: [], removed: [] })
+      expect(creationSpy.mock.calls.at(-1)?.[1].assignees).toEqual({ added: [], removed: [] })
     } finally {
       spy.mockRestore()
+      creationSpy.mockRestore()
     }
   })
 
