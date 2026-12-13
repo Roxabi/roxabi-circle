@@ -56,7 +56,48 @@ export function partitionProof(workspace: string, runnerHash: string) {
   }
 }
 
+/**
+ * The warning of a part that ends less than 25 % under its job timeout (go-silex/unkillable-kit#684).
+ * The part job passes its first step's epoch second and the timeout it runs under; a missing or
+ * malformed value, or a start after now or more than the timeout ago, cannot be this live job's,
+ * so there is nothing to compare. Whole seconds; at exactly 75 % there is no warning.
+ */
+export function partMarginWarning(
+  env: Record<string, string | undefined>,
+  now: number,
+  workspace: string,
+  index: number,
+  count: number,
+): string | undefined {
+  const started = env.COVERAGE_PART_STARTED_AT ?? ''
+  const timeout = env.COVERAGE_PART_TIMEOUT_MINUTES ?? ''
+  if (!(/^[1-9]\d{0,11}$/.test(started) && /^[1-9]\d{0,3}$/.test(timeout))) return undefined
+  const elapsed = Math.floor(now / 1000) - Number(started)
+  const threshold = Number(timeout) * 45 // 75 % of the timeout, in seconds
+  if (elapsed <= threshold || elapsed > Number(timeout) * 60) return undefined
+  const message = `${workspace} coverage part ${index}/${count} ran ${elapsed} s since the part job's first step, over the ${threshold} s threshold (75 % of its ${timeout}-minute timeout). Raise the declared count in config/product/coverage-partitions.txt (up to 6) or recalibrate config/product/coverage-file-weights.json.`
+  // Workflow-command data escaping keeps `%` and line breaks literal in the annotation.
+  return `::warning title=Coverage part timeout margin::${message.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A')}`
+}
+
+/** The margin warning reports, whatever the part's outcome, and changes none of it. */
 export function runPart(
+  root: string,
+  workspace: string,
+  index: number,
+  count: number,
+  raw: string,
+  bound: Identity,
+) {
+  try {
+    executePart(root, workspace, index, count, raw, bound)
+  } finally {
+    const warning = partMarginWarning(process.env, Date.now(), workspace, index, count)
+    if (warning) console.log(warning)
+  }
+}
+
+function executePart(
   root: string,
   workspace: string,
   index: number,
