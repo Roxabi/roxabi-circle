@@ -53,6 +53,7 @@ The table is generated from each ADR's `summary` and status; regenerate it with 
 | [ADR-0028](./adr/0028-production-alerts-heartbeat.md)                  | Dedicated production alerts Worker with bounded external heartbeat monitoring           |
 | [ADR-0029](./adr/0029-inference-connector-ai-gateway.md)               | Server profiles select AI Gateway dynamic routes                                        |
 | [ADR-0030](./adr/0030-otel-otlp-ingestion.md)                          | Multi-tenant OTLP/HTTP ingestion, write-only ingest keys and D1 storage (@kit/otel)     |
+| [ADR-0031](./adr/0031-verified-login-addresses.md)                     | Verified login addresses on one stable User; the Kit owns proof and primary selection   |
 <!-- ADR-INDEX:END -->
 
 ## Reading an ADR
