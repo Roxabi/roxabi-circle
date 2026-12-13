@@ -18,6 +18,8 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 
 ### Example App
 
+- Removed the legacy showcase domain from production configuration. Public signup stays closed,
+  and an Example App web deployment now requires an explicit API URL.
 - Task comment drafts stay with the Organization and task they were written for.
 - The demo now uses Unkillable Kit branding, clearer copy, a styled missing-page screen and
   sample work for the suggested account.

@@ -10,7 +10,9 @@ if (process.env.KIT_SHOWCASE_DEPLOY !== '1') {
   Products: build apps/<product>-web with your own VITE_API_URL.`)
 }
 requireDeployBranch(ROOT, 'build')
-process.env.VITE_API_URL ||= 'https://api.boilerplate.roxabi.dev'
+if (!process.env.VITE_API_URL?.trim()) {
+  refuse('error: VITE_API_URL is required to build the Example App web bundle.')
+}
 ensureShowcaseInstall(ROOT)
 const app = join(ROOT, 'apps/example-web')
 run('bun', ['run', 'build'], app)

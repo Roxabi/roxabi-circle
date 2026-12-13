@@ -1,6 +1,6 @@
 # Runbook — Cloudflare deploy (kit showcase)
 
-**Status:** shipping.  
+**Status:** No public showcase is currently deployed. Replace the example hosts before deploying.
 **CD model:** **Cloudflare Builds** (git pull → build + deploy **on Cloudflare**) from the CI-gated branch **`deploy/main`**.  
 GitHub CI = quality (`validate:full`) + the **Deploy gate** that moves `deploy/main`. GH does **not** ship the showcase.
 
@@ -19,7 +19,7 @@ GitHub CI = quality (`validate:full`) + the **Deploy gate** that moves `deploy/m
 
 Generic protocol (staging **and** production, product + kit): [`environments.md`](./environments.md).
 
-This page is the **kit showcase** instance: CD from **`deploy/main` only** until B4 adds `[env.staging]` for `example-*`.
+Example App CD uses **`deploy/main` only**.
 
 ```text
 dev → PR → GitHub CI (validate:full)       # prove quality
@@ -28,7 +28,7 @@ dev → PR → GitHub CI (validate:full)       # prove quality
                    → Deploy gate: all green → fast-forward deploy/main to that SHA
                         → Cloudflare Workers Builds  (API)   ← production branch deploy/main
                         → Cloudflare Pages build     (SPA)   ← production branch deploy/main
-                             → live on *.roxabi.dev
+                             → available on operator-configured hosts
 ```
 
 | Layer    | Who                                                                | What                                                                                                                      |
@@ -168,7 +168,10 @@ The kit **never** hardcodes which legal CF account is “the” account for all 
 
 1. Fill `config/kit/deploy.cf.local.toml` (`cf_account_id`, zone, hosts)
 2. Connect **Builds** on **that** account in the dashboard
-3. Showcase hosts in `wrangler.toml` `[env.production]` are the **kit dogfood** map (Mickael / `roxabi.dev`) — products use `apps/<product>-*/wrangler.toml`
+3. Configure the Example API `[env.production]` with `CORS_ORIGINS` (`https://app.example.com`),
+   `BETTER_AUTH_URL` (`https://api.example.com`) and an onboarded `EMAIL_FROM` (`noreply@example.com`).
+   Missing origins or auth URL are rejected outside development/test; `cf` requires a sender.
+   Configure a route for the API host. Products use their own `apps/<product>-*/wrangler.toml`.
 
 ---
 
@@ -250,16 +253,17 @@ Token: include **D1 Edit** if migrate fails with auth errors.
 
 ## 4. Connect Pages (SPA) — kit HEAD only
 
-| Setting                      | Value                                                                                                                                                                                                                                          |
-| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Production branch**        | **`deploy/main`** only (CI-gated — never `main`)                                                                                                                                                                                               |
-| **Root directory**           | _(empty)_                                                                                                                                                                                                                                      |
-| **Build command**            | `bun run cf:showcase:build-web`                                                                                                                                                                                                                |
-| **Build output directory**   | `apps/example-web/dist`                                                                                                                                                                                                                        |
-| **Build variables**          | `KIT_SHOWCASE_DEPLOY=1` · `VITE_API_URL=https://api.boilerplate.roxabi.dev` · required `BUN_VERSION` = the version in `package.json#packageManager` · `SKIP_DEPENDENCY_INSTALL=1` (`web-build.ts` installs when `node_modules` is absent; §4b) |
-| **Non-production / preview** | prefer **off** for showcase                                                                                                                                                                                                                    |
+| Setting                      | Value                                                                                                                                         |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Production branch**        | **`deploy/main`** only (CI-gated — never `main`)                                                                                              |
+| **Root directory**           | _(empty)_                                                                                                                                     |
+| **Build command**            | `bun run cf:showcase:build-web`                                                                                                               |
+| **Build output directory**   | `apps/example-web/dist`                                                                                                                       |
+| **Build variables**          | `KIT_SHOWCASE_DEPLOY=1` · `VITE_API_URL=https://api.example.com` · `BUN_VERSION` (packageManager version) · `SKIP_DEPENDENCY_INSTALL=1` (§4b) |
+| **Non-production / preview** | prefer **off** for showcase                                                                                                                   |
 
-The [Pages build image's Bun row](https://developers.cloudflare.com/pages/configuration/build-image/#supported-languages-and-tools) lists `BUN_VERSION` as the environment variable and leaves the File column blank. Set the variable to the pinned version, without `bun@` or any `+metadata` suffix.
+`VITE_API_URL` is required; replace the example with your API host. Set `BUN_VERSION` to the
+pinned version, without `bun@` or `+metadata`. The build installs missing dependencies (§4b).
 
 ---
 
@@ -414,11 +418,11 @@ Public email sign-up is **opt-in** (`ALLOW_PUBLIC_SIGNUP=true`):
 | `GET /health` | `allowPublicSignup: false`                | `true`                                  |
 | SPA           | no CTA · `/sign-up` redirects to `/login` | `/sign-up` + link from `/login`         |
 
-Showcase production sets `ALLOW_PUBLIC_SIGNUP=true` (intentional dogfood). Product consumers leave the var **unset or false** unless they want open registration — do not copy the showcase block.
+The Example App leaves `ALLOW_PUBLIC_SIGNUP` unset in every environment. Products opt in only if needed.
 
 The showcase API mounts Better Auth per the [Better Auth mount contract](./product-consumer-contract.md#better-auth-mount) (`apps/example-api/src/routes/auth.ts`): a **D1 fixed-window rate limit**, kit constants, on every request but the two session reads. Buckets and residual risks: [`auth-abuse-response.md`](./auth-abuse-response.md). Enough for dogfood; not a full WAF.
 
-**Edge (no product code)** — zone `roxabi.dev` in CF dashboard:
+**Edge (no product code)** — the operator's configured zone in the CF dashboard:
 
 | Control                                           | Where                    | Needs app code?   |
 | ------------------------------------------------- | ------------------------ | ----------------- |
@@ -427,7 +431,7 @@ The showcase API mounts Better Auth per the [Better Auth mount contract](./produ
 | WAF custom rate limit (e.g. `/api/auth/*`)        | Zone → Security → WAF    | No                |
 | Turnstile / interactive captcha                   | needs widget in login UI | **Yes** (product) |
 
-Captcha in-app is optional for showcase; prefer zone bot/WAF if abuse grows.
+Captcha is optional; consider zone bot/WAF controls.
 
 ---
 
@@ -441,23 +445,23 @@ Captcha in-app is optional for showcase; prefer zone bot/WAF if abuse grows.
 
 ## 7. Smoke
 
-| Check                                           | Expect                                                                 |
-| ----------------------------------------------- | ---------------------------------------------------------------------- |
-| `GET https://api.boilerplate.roxabi.dev/health` | 200 + `environment":"production"`                                      |
-| `GET https://boilerplate.roxabi.dev/`           | 200 SPA                                                                |
-| CF dashboard → Deployments                      | New version after `deploy/main` moves (Deploy gate run after CI green) |
-| `git ls-remote origin deploy/main`              | = the SHA pushed in the latest successful promotion for `main`         |
+| Check                                | Expect                                                                 |
+| ------------------------------------ | ---------------------------------------------------------------------- |
+| `GET https://api.example.com/health` | 200 + `environment":"production"`                                      |
+| `GET https://app.example.com/`       | 200 SPA                                                                |
+| CF dashboard → Deployments           | New version after `deploy/main` moves (Deploy gate run after CI green) |
+| `git ls-remote origin deploy/main`   | = the SHA pushed in the latest successful promotion for `main`         |
 
 ---
 
 ## 8. Kit showcase hosts
 
-| Role           | Hostname                                          |
-| -------------- | ------------------------------------------------- |
-| Web            | `https://boilerplate.roxabi.dev`                  |
-| API            | `https://api.boilerplate.roxabi.dev`              |
-| Pages fallback | `https://boilerplate-7xy.pages.dev`               |
-| API fallback   | `https://boilerplate-api.mickael-b5e.workers.dev` |
+No public showcase is currently deployed. These are placeholders, not live hosts:
+
+| Role | Example host              |
+| ---- | ------------------------- |
+| Web  | `https://app.example.com` |
+| API  | `https://api.example.com` |
 
 Health path: **`/health`**.
 

@@ -28,9 +28,8 @@ name = "EMAIL"
 binding = "AI"
 
 # Non-secret defaults for local/dev tooling. Secrets stay in .dev.vars / CF secrets.
-# ALLOW_PUBLIC_SIGNUP unset here (fail-closed). Products opt in via their own
-# apps/<product>-api/wrangler.toml [env.<name>].vars (not .dev.vars — local only).
-# Do not copy [env.production] below (showcase hosts + ALLOW_PUBLIC_SIGNUP=true).
+# ALLOW_PUBLIC_SIGNUP is unset in every Example App environment (fail-closed).
+# Products opt in via their own apps/<product>-api/wrangler.toml vars.
 [vars]
 DEMO_USER_EMAIL = "demo@kit.local"
 CORS_ORIGINS = "http://localhost:5173,http://127.0.0.1:5173"
@@ -79,8 +78,8 @@ class_name = "NotificationDeliveryWorkflow"
 
 [env.production]
 name = "boilerplate-api"
-vars = { ENVIRONMENT = "production", DEMO_USER_EMAIL = "demo@kit.local", CORS_ORIGINS = "https://boilerplate.roxabi.dev", BETTER_AUTH_URL = "https://api.boilerplate.roxabi.dev", EMAIL_TRANSPORT = "cf", EMAIL_FROM = "noreply@roxabi.dev", EMAIL_FROM_NAME = "Kit Showcase", ALLOW_PUBLIC_SIGNUP = "true" }
-routes = [{ pattern = "api.boilerplate.roxabi.dev", custom_domain = true }]
+# Set CORS_ORIGINS, BETTER_AUTH_URL and EMAIL_FROM for the chosen deployment.
+vars = { ENVIRONMENT = "production", DEMO_USER_EMAIL = "demo@kit.local", EMAIL_TRANSPORT = "cf", EMAIL_FROM_NAME = "Kit Example" }
 
 [[env.production.d1_databases]]
 binding = "DB"
