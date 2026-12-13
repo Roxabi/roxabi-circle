@@ -22,6 +22,13 @@ export async function recordTaskMutation(
   )
 }
 
+export async function recordTaskCreationAudit(db: KitDb, event: TaskMutationEvent): Promise<void> {
+  await runTaskMutationHook(
+    { afterMutation: async (fired) => appendAudit(db, taskMutationAudit(fired)) },
+    event,
+  )
+}
+
 export async function recordTaskLinkMutation(
   db: KitDb,
   event: TaskMutationEvent & { kind: 'link_create' },

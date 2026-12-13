@@ -7,6 +7,7 @@ import {
   filterTasksForAudience,
   findDefaultStage,
   isStageOnBoard,
+  isTerminalStage,
   suggestedDoneForStage,
   updateTaskInputSchema,
 } from '@kit/tasks'
@@ -16,7 +17,8 @@ import type { DrizzleD1Database } from 'drizzle-orm/d1'
 import type { schema } from '../db/schema'
 import { deleteTaskWithComments } from '../repos/task-comments'
 import type { NotificationRuntimePorts } from './notifications/service'
-import { recordTaskMutation } from './task-audit'
+import { recordTaskCreationAudit, recordTaskMutation } from './task-audit'
+import { insertTaskWithNotifications } from './task-create'
 import { assertAssigneesAreMembers, replaceAssigneesOrThrow } from './tasks-assignees'
 
 type Db = DrizzleD1Database<typeof schema>
@@ -158,8 +160,9 @@ export async function createTaskForOrg(
   const now = Date.now()
   const id = crypto.randomUUID()
   const assignees = [...new Set(input.assigneeIds ?? [])]
-  await tasksRepo.insertTask(
+  await insertTaskWithNotifications(
     db,
+    runtime,
     {
       id,
       orgId,
@@ -180,8 +183,9 @@ export async function createTaskForOrg(
       updatedAt: now,
     },
     assignees,
+    isTerminalStage(stages, stageId),
   )
-  await recordTaskMutation(db, runtime, {
+  await recordTaskCreationAudit(db, {
     kind: 'create',
     orgId,
     taskId: id,
