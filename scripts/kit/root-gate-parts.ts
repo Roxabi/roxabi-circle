@@ -75,7 +75,7 @@ export function partMarginWarning(
   const elapsed = Math.floor(now / 1000) - Number(started)
   const threshold = Number(timeout) * 45 // 75 % of the timeout, in seconds
   if (elapsed <= threshold || elapsed > Number(timeout) * 60) return undefined
-  const message = `${workspace} coverage part ${index}/${count} ran ${elapsed} s since job start, over the ${threshold} s threshold (75 % of its ${timeout}-minute timeout). Raise the declared count in config/product/coverage-partitions.txt (up to 6) or recalibrate config/product/coverage-file-weights.json.`
+  const message = `${workspace} coverage part ${index}/${count} ran ${elapsed} s since the part job's first step, over the ${threshold} s threshold (75 % of its ${timeout}-minute timeout). Raise the declared count in config/product/coverage-partitions.txt (up to 6) or recalibrate config/product/coverage-file-weights.json.`
   // Workflow-command data escaping keeps `%` and line breaks literal in the annotation.
   return `::warning title=Coverage part timeout margin::${message.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A')}`
 }

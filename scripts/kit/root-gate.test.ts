@@ -2399,13 +2399,13 @@ function partTimeoutMargin() {
   assert.equal(warn(225_999), undefined)
   assert.equal(
     warn(226_000),
-    '::warning title=Coverage part timeout margin::apps/example-api coverage part 2/3 ran 226 s since job start, over the 225 s threshold (75 %25 of its 5-minute timeout). Raise the declared count in config/product/coverage-partitions.txt (up to 6) or recalibrate config/product/coverage-file-weights.json.',
+    "::warning title=Coverage part timeout margin::apps/example-api coverage part 2/3 ran 226 s since the part job's first step, over the 225 s threshold (75 %25 of its 5-minute timeout). Raise the declared count in config/product/coverage-partitions.txt (up to 6) or recalibrate config/product/coverage-file-weights.json.",
   )
   // The threshold follows the timeout the job runs under.
   assert.equal(warn(270_000, undefined, '6'), undefined)
   assert.match(
     warn(271_000, `${start}`, '6') ?? '',
-    / ran 271 s since job start, over the 270 s threshold \(75 %25 of its 6-minute timeout\)\./,
+    / ran 271 s since the part job's first step, over the 270 s threshold \(75 %25 of its 6-minute timeout\)\./,
   )
   // No start time, or one that cannot be this live job's, warns of nothing.
   for (const startedAt of [
