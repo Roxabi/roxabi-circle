@@ -1,14 +1,42 @@
-import { resolve } from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { gateFlags, run, statusOf } from './lib/hook-runtime.ts'
+import { materializeStaged } from './lib/lefthook-snapshot.ts'
 
 const root = resolve(import.meta.dirname, '../..')
+const scratch = mkdtempSync(join(tmpdir(), 'kit-pre-commit-'))
+const index = join(scratch, 'index')
+const snapshot = join(scratch, 'tree')
 const hookEnv = { ...process.env, PWD: root }
-const gate = (name: string) =>
-  run('bun', [...gateFlags(root), `scripts/kit/${name}.ts`], { cwd: root, env: hookEnv })
-const snapshot = gate('lefthook-snapshot-deletes')
-if (snapshot !== 0) process.exit(snapshot)
-
-const env: NodeJS.ProcessEnv = { ...hookEnv, QG_FILE_MODE: 'staged' }
+const git = (args: string[], env: NodeJS.ProcessEnv = hookEnv) =>
+  spawnSync('git', args, {
+    cwd: root,
+    env,
+    stdio: ['ignore', 'pipe', 'inherit'],
+    maxBuffer: Infinity,
+  })
+const indexPath = git(['rev-parse', '--git-path', 'index'])
+if (statusOf(indexPath)) process.exit(statusOf(indexPath))
+const rawPath = indexPath.stdout.subarray(0, indexPath.stdout.length - 1)
+const liveIndex = rawPath[0] === 47 ? rawPath : Buffer.concat([Buffer.from(`${root}/`), rawPath])
+copyFileSync(liveIndex, index)
+const temporary = { ...hookEnv, GIT_INDEX_FILE: index }
+const start = git(['write-tree'], temporary)
+if (statusOf(start)) process.exit(statusOf(start))
+const gitDir = git(['rev-parse', '--absolute-git-dir'])
+if (statusOf(gitDir)) process.exit(statusOf(gitDir))
+const gitLink = join(scratch, 'git-dir')
+symlinkSync(gitDir.stdout.subarray(0, gitDir.stdout.length - 1), gitLink)
+const gate = (name: string, env: NodeJS.ProcessEnv, args: string[] = []) =>
+  run('bun', [...gateFlags(root), `scripts/kit/${name}.ts`, ...args], { cwd: root, env })
+const env: NodeJS.ProcessEnv = {
+  ...temporary,
+  GIT_DIR: gitLink,
+  GIT_WORK_TREE: snapshot,
+  QG_FILE_MODE: 'staged',
+}
 for (const name of [
   'QG_FILE_EXEMPTIONS',
   'QG_FILE_MAX',
@@ -16,18 +44,18 @@ for (const name of [
   'QG_FILE_PRODUCT_EXEMPTIONS',
 ])
   delete env[name]
-// Inherited Bun options can preload code before the file-length gate runs.
 delete env.BUN_OPTIONS
-for (const name of Object.keys(env)) {
-  if (name.startsWith('BUN_CONFIG_')) delete env[name]
-}
+for (const name of Object.keys(env)) if (name.startsWith('BUN_CONFIG_')) delete env[name]
 
-// The foreground check must not block signal delivery to the process holding the snapshot.
-async function checkGate(command: string, args: string[], env: NodeJS.ProcessEnv): Promise<number> {
+async function checkGate(
+  command: string,
+  args: string[],
+  childEnv: NodeJS.ProcessEnv,
+): Promise<number> {
   try {
     return await Bun.spawn([command, ...args], {
       cwd: root,
-      env,
+      env: childEnv,
       stdin: 'inherit',
       stdout: 'inherit',
       stderr: 'inherit',
@@ -42,15 +70,13 @@ let brokenPipe = false
 const signals = ['SIGHUP', 'SIGINT', 'SIGTERM', 'SIGQUIT', 'SIGPIPE'] as const
 const handlers = signals.map((signal) => {
   const handler = () => {
-    // Bash ignores QUIT itself and takes the foreground command's status through EXIT.
     if (signal === 'SIGQUIT') return
-    // Bash finishes the foreground command before running the EXIT trap on a parent-only PIPE.
     if (signal === 'SIGPIPE') {
       brokenPipe = true
       return
     }
-    gate('lefthook-restore-deletes')
     removeHandlers()
+    rmSync(scratch, { recursive: true, force: true })
     process.kill(process.pid, signal)
   }
   process.on(signal, handler)
@@ -59,17 +85,35 @@ const handlers = signals.map((signal) => {
 function removeHandlers(): void {
   for (const [signal, handler] of handlers) process.off(signal, handler)
 }
-
-let check = 1
-let restore = 1
+function changed(): number {
+  console.error('index changed during pre-commit; review and commit again')
+  return 1
+}
 try {
-  check = await checkGate('bun', [...gateFlags(root), 'scripts/kit/check_file_length.ts'], env)
-  if (check === 0 && !brokenPipe) {
-    check = await checkGate('bun', [...gateFlags(root), 'scripts/kit/trufflehog-check.ts'], hookEnv)
+  mkdirSync(snapshot)
+  const checkout = git(['checkout-index', '--all', `--prefix=${snapshot}/`], temporary)
+  let check = statusOf(checkout) || materializeStaged(root, snapshot, temporary)
+  if (!check) {
+    symlinkSync(gitLink, join(snapshot, '.git'))
+    check = gate('lefthook-biome-staged', env, [snapshot])
   }
+  if (!check)
+    check = await checkGate('bun', [...gateFlags(root), 'scripts/kit/check_file_length.ts'], env)
+  if (!(check || brokenPipe)) {
+    check = await checkGate(
+      'bun',
+      [...gateFlags(root), 'scripts/kit/trufflehog-check.ts', '--staged-root', snapshot],
+      temporary,
+    )
+  }
+  if (!(check || brokenPipe)) {
+    const currentIndex = join(scratch, 'current-index')
+    copyFileSync(liveIndex, currentIndex)
+    const current = git(['write-tree'], { ...hookEnv, GIT_INDEX_FILE: currentIndex })
+    check = statusOf(current) || (current.stdout.equals(start.stdout) ? 0 : changed())
+  }
+  process.exitCode = brokenPipe ? 141 : check
 } finally {
   removeHandlers()
-  // The original EXIT trap runs under errexit: a failed restore takes precedence.
-  restore = gate('lefthook-restore-deletes')
+  rmSync(scratch, { recursive: true, force: true })
 }
-process.exitCode = restore || (brokenPipe ? 141 : check) || gate('lefthook-biome-staged')

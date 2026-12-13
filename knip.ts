@@ -49,8 +49,6 @@ const config: KnipConfig = {
         'scripts/kit/lefthook-biome-staged.ts',
         'scripts/kit/lefthook-commit-msg.ts',
         'scripts/kit/lefthook-pre-commit.ts',
-        'scripts/kit/lefthook-restore-deletes.ts',
-        'scripts/kit/lefthook-snapshot-deletes.ts',
         'scripts/kit/pre-push-validate.ts',
         'scripts/kit/print-coverage-summary.ts',
         'scripts/kit/resolve-tree-identity.ts',

@@ -16,7 +16,8 @@ GitHub CI     → same applicable gates    # guardrail only
 merge-on-green (current exact-head authorization receipt + checks)
 ```
 
-After Biome, pre-commit restages indexed ACMR paths literally using tracked-only updates, including indexed ignored files. It excludes ignored untracked neighbors and preserves staged deletions. `test:lefthook-deletes` exercises these boundaries.
+Pre-commit checks staged files, never formats. Changes after its last read can escape it;
+pre-push `validate:full` is the guardrail. `test:lefthook-deletes` covers the hook.
 
 | Layer                               | Role                                                                                                    | Cost expectation                             |
 | ----------------------------------- | ------------------------------------------------------------------------------------------------------- | -------------------------------------------- |

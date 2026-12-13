@@ -24,6 +24,9 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 
 ### Tooling
 
+- Pre-commit checks staged content without rewriting the index or worktree. Formatting and lint
+  errors stop the commit with a fix command.
+- **Product action:** Fix the reported files and stage them before retrying the commit.
 - **Product action:** Root `bun run dev` now starts only the Example API and web Apps.
   Start Product Apps with their own filtered development commands.
 - The Example API starts locally without a Cloudflare login; remote Workers AI is opt-in.
