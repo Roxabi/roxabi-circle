@@ -25,6 +25,7 @@ import type { BetterAuthLike } from './better-auth-port'
 import type { BetterAuthTables } from './better-auth-schema'
 import { apiErrorOptions, authenticationLinkOrigins } from './better-auth-urls'
 import { authSchema, readCallOptions } from './construction/call-options'
+import type { KitComposition } from './construction/kit-composition'
 import { lazily, onFirstUse } from './construction/on-first-use'
 import { createSafeHandler } from './construction/safe-handler'
 import { sessionCookieName } from './cookie-name'
@@ -37,6 +38,7 @@ import {
   googleRedirectOnlyPlugins,
 } from './google/sign-in'
 import { logBetterAuthEvent } from './logging/better-auth-logger'
+import { loginAddressProofPlugin } from './login-addresses/plugin'
 import { type OidcProviderConfig, providerComposition } from './oidc/oidc-config'
 import { registerLogoutD1 } from './oidc/oidc-logout-planning'
 import { createKitOrganizationPlugin } from './org-plugin'
@@ -96,7 +98,19 @@ export type CreateBetterAuthOpts = {
 } & AuthEmailOptions
 
 export function createBetterAuth(input: CreateBetterAuthOpts): KitBetterAuth {
+  return composeBetterAuth(input, {})
+}
+
+/** Internal: Kit code and tests only. */
+export function composeBetterAuth(
+  input: CreateBetterAuthOpts,
+  composition: KitComposition,
+): KitBetterAuth {
   const opts = readCallOptions(input)
+  // Read at the call, like every factory option: later edits to the object change nothing.
+  const loginAddressProofs = composition.loginAddressProofs && {
+    renderProof: composition.loginAddressProofs.renderProof,
+  }
   assertAuthSecret('BETTER_AUTH_SECRET', opts.secret, {
     allowKitPlaceholder: opts.allowKitPlaceholderSecret,
   })
@@ -112,6 +126,9 @@ export function createBetterAuth(input: CreateBetterAuthOpts): KitBetterAuth {
   const publicSignup = opts.allowPublicSignup ?? false
   const { emailPort, emailConfig } = opts
   assertEmailConfig(emailPort, emailConfig)
+  if (loginAddressProofs && !(emailPort && emailConfig)) {
+    throw new Error('login address proofs require emailPort and emailConfig')
+  }
   // Better Auth treats falsy overrides as unset when issuing tokens.
   const magicLinkExpiresIn = opts.magicLinkExpiresIn || MAGIC_LINK_EXPIRES_IN_SEC
   const resetPasswordTokenExpiresIn =
@@ -201,6 +218,9 @@ export function createBetterAuth(input: CreateBetterAuthOpts): KitBetterAuth {
         createKitOrganizationPlugin(),
         ...provider.plugins,
         ...googleRedirectOnlyPlugins(google),
+        ...(loginAddressProofs && emailPort && emailConfig
+          ? [loginAddressProofPlugin(loginAddressProofs, { db, emailPort, emailConfig, tokenHref })]
+          : []),
         ...(emailPort && emailConfig
           ? [
               magicLink({

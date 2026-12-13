@@ -32,7 +32,7 @@
   "docs/kit/auth-abuse-response.md": {
     "overLimitLines": 4,
     "maxLineBytes": 663,
-    "fileBytes": 16066
+    "fileBytes": 16576
   },
   "docs/kit/ci-app-setup.md": {
     "overLimitLines": 10,
@@ -52,7 +52,7 @@
   "docs/kit/kit-schema-sync.md": {
     "overLimitLines": 3,
     "maxLineBytes": 725,
-    "fileBytes": 7530
+    "fileBytes": 7580
   },
   "docs/kit/playbooks/create-product-day0.md": {
     "overLimitLines": 5,

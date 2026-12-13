@@ -668,8 +668,8 @@ Users, including pre-created unverified invitees, link their Accounts.
 ## Login addresses (opt-in schema set)
 
 [ADR-0031](../../docs/kit/architecture/adr/0031-verified-login-addresses.md) is the target. This
-release ships its storage and read-only server checks only: no route, factory opt-in, request,
-proof or promotion, and sign-in is unchanged.
+release ships storage, read-only server checks and internally composed holder operations. There
+is no public factory opt-in, address resolution or promotion, and sign-in is unchanged.
 
 The opt-in `login_addresses` schema set holds one row per held address: each User's primary,
 kept in step with `user.email` by database triggers, and verified secondaries, which only later
@@ -685,8 +685,8 @@ creation, App provisioning, seeds and Workers still on the previous Kit version.
   `DO NOTHING`, or update the holder's own row in an upsert. This is a per-claim guarantee:
   `OR FAIL` can keep earlier successful rows in a multi-row statement.
 - Changing `user.email` releases the former primary. Deleting a User releases all its addresses.
-- Apps never write `login_address` or `login_address_guard`. A pending request, added later,
-  never holds an address.
+- Apps never write `login_address`, `login_address_guard` or `login_address_request`. The
+  `login_address_requests` module stores pending requests, which never hold an address.
 
 Supported addresses are printable ASCII (U+0020 to U+007E) once surrounding whitespace is
 trimmed; the check runs before lower-casing and never transliterates. Writing any other address
@@ -711,6 +711,75 @@ first:
 - Each throws when the store cannot be read, including before the set is applied. Never treat a
   failure as a free address. The error, `login address store unavailable`, names no address.
 
+### Holder operations (not yet activatable)
+
+The following operations exist only through internal composition, not the public
+`createBetterAuth` factory. Apps cannot activate them until the opt-in ships with the whole
+lifecycle in go-silex/unkillable-kit#726. Resolution at sign-in and promotion are not yet
+available.
+
+Routes are relative to the Better Auth `/api/auth` mount:
+
+| Operation | Route                           | Session           | Body                     | Success (200)                                                                                                   |
+| --------- | ------------------------------- | ----------------- | ------------------------ | --------------------------------------------------------------------------------------------------------------- |
+| List      | `GET /login-addresses`          | Holder            | —                        | `{ primary: { address, verified }, secondaries: [{ address }], pending: { address, kind, expiresAt } \| null }` |
+| Request   | `POST /login-addresses/request` | Fresh holder      | `{ email, callbackURL }` | `{ pending: { address, kind, expiresAt } }`                                                                     |
+| Prove     | `POST /login-addresses/prove`   | Requesting holder | `{ token }`              | `{ address, kind, verified: true }`                                                                             |
+
+`kind` is `primary` or `secondary`. List hides expired pending requests. Only a holder's own
+browser session is accepted: an `Authorization` header is refused, as are Impersonation and
+Organization representation. The existing session guard also refuses disabled Users and stale
+credential generations. API keys, hosted MCP tokens and delegation cannot manage addresses.
+
+Request accepts a valid printable ASCII mailbox with one `@` and no whitespace or delimiters,
+and stores and sends it lower-cased. While the primary is unverified, only a proof of that
+primary is accepted; once verified, a request adds a secondary. The response does not reveal
+whether another User holds the requested address. A User has at most one pending request: a new
+request replaces the earlier one, even if its send fails. Failed sends withdraw the new request.
+Expired requests remain stored until replaced or the User is deleted.
+
+`callbackURL` identifies the App confirmation page, relative or absolute on a trusted origin.
+The Kit appends `token` and checks the resulting link against the token-link origin policy. The
+App must show the receiving account's primary on that page before the holder explicitly POSTs
+the token: following the mail link with GET never consumes it. Tokens are valid for one hour,
+stored only as a digest and single-use.
+
+Proving a secondary succeeds only if no User holds it and the primary is still verified. Proving
+a primary verifies it only if it is still the User's primary. The proof and write commit together;
+there is no transfer or merge. Proof grants no session, sign-in, membership, invitation
+acceptance or primary change. Primary proof preserves Accounts, sessions and credential generation.
+
+| HTTP | Code                      | Refusal                                                   |
+| ---- | ------------------------- | --------------------------------------------------------- |
+| 400  | `ADDRESS_INVALID`         | Invalid mailbox address                                   |
+| 400  | `ADDRESS_PROOF_INVALID`   | Expired, consumed, superseded or mismatched proof         |
+| 401  | `UNAUTHORIZED`            | Missing session or an `Authorization` header              |
+| 403  | `HOLDER_SESSION_REQUIRED` | Impersonation or Organization representation              |
+| 403  | `SESSION_NOT_FRESH`       | Request requires a fresh session                          |
+| 403  | `PRIMARY_NOT_VERIFIED`    | Another address requested while the primary is unverified |
+| 403  | `INVALID_CALLBACK_URL`    | Callback or token link fails origin policy                |
+| 409  | `ADDRESS_ALREADY_HELD`    | Holder already holds the requested verified address       |
+| 409  | `ADDRESS_UNAVAILABLE`     | Another User holds the address at completion              |
+| 429  | `RATE_LIMITED`            | A budget is full; `Retry-After` gives the wait            |
+| 502  | `INTERNAL_ERROR`          | Proof mail was refused or failed (5xx bodies are masked)  |
+
+Proof mail alone carries `purpose: 'address-proof'` on `EmailPort.send`; ordinary sends carry no
+purpose. The optional field also allows `recovery`, reserved for the later lifecycle. Transports
+ignore purpose and apply the same recipient allowlist, From pin, staging prefix and required
+staging allowlist, token-link origin policy and log redaction as for ordinary mail. An App port
+may apply a distinct proof recipient policy above, never instead of, those restrictions.
+
+`@kit/email` provides `buildAddressProofEmailText` in English and French. The dedicated
+`renderProof` renderer takes `{ kind: 'address-proof', to, url, locale, productName,
+expiresInSec }`; `emailConfig.render` continues to receive only `magic-link` and
+`reset-password`. Recipient locale comes from `emailConfig.resolveRecipientLocale(address)`.
+
+All three routes spend the address and session front buckets (20 per 15 minutes each). After
+validation, before recording or sending, request spends the per-holder proof budget (5 per 15
+minutes across addresses and sessions), then the e-mail bucket of the normalized requested
+address, shared with sign-in mail to it (20 per 15 minutes). Neither is repaid, even when the
+send fails. See the [auth abuse runbook](../../docs/kit/auth-abuse-response.md).
+
 ### Adopt the set
 
 1. **Check the Deployment's D1, read-only.** `loginAddressAdoptionCountsSql` returns one row:
@@ -730,7 +799,9 @@ first:
 
 2. **Sync and apply.** Add the set with `--modules core,audit,login_addresses` plus every set the
    manifest records ([schema sync](../../docs/kit/kit-schema-sync.md)), then apply migrations.
-   The migration runs the same check first. If a conflict remains, it fails with
+   Adoption appends 0036 then 0037; a Deployment that already applied 0036 syncs and applies
+   0037 before deploying code that reads the request table. The 0036 migration runs the same
+   check first. If a conflict remains, it fails with
    `CHECK constraint failed: colliding_users = 0` or `... unsupported_users = 0` and Wrangler
    rolls the whole file back. Otherwise it reserves every primary for its User. It keeps every
    `emailVerified` value, adds no secondary and leaves Users, Accounts, memberships and sessions

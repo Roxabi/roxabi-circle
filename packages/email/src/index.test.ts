@@ -368,6 +368,36 @@ describe('createEmailPort (product path — leaves not public)', () => {
     expect(send).toHaveBeenCalledTimes(1)
   })
 
+  it('applies staging transport restrictions equally to address proofs', async () => {
+    const send = cfSendMock()
+    const port = createEmailPort({
+      transport: 'cf',
+      environment: 'staging',
+      email: { send },
+      from: 'noreply@example.com',
+      allowDomains: ['example.test'],
+    })
+    const message = { to: 'recipient@other.test', subject: 'Confirm', text: 'Proof' }
+    await expect(port.send(message)).rejects.toMatchObject({
+      code: 'EMAIL_RECIPIENT_DOMAIN_NOT_ALLOWED',
+    })
+    await expect(port.send({ ...message, purpose: 'address-proof' })).rejects.toMatchObject({
+      code: 'EMAIL_RECIPIENT_DOMAIN_NOT_ALLOWED',
+    })
+    expect(send).not.toHaveBeenCalled()
+
+    await port.send({ ...message, to: 'recipient@example.test', purpose: 'address-proof' })
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send.mock.calls[0]?.[0]).toEqual({
+      to: 'recipient@example.test',
+      from: { email: 'noreply@example.com' },
+      subject: '[TEST STAGING] Confirm',
+      text: 'Proof',
+      html: undefined,
+    })
+    expect(send.mock.calls[0]?.[0]).not.toHaveProperty('purpose')
+  })
+
   it('allowlist runs on scrubbed to (trailing LS still matches allowlist domain)', async () => {
     const send = cfSendMock()
     const port = createEmailPort({
