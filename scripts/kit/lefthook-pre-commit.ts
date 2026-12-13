@@ -1,9 +1,9 @@
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { gateFlags, run, statusOf } from './lib/hook-runtime.ts'
-import { materializeStaged, syncFormatted } from './lib/lefthook-snapshot.ts'
+import { materializeStaged } from './lib/lefthook-snapshot.ts'
 
 const root = resolve(import.meta.dirname, '../..')
 const scratch = mkdtempSync(join(tmpdir(), 'kit-pre-commit-'))
@@ -17,12 +17,14 @@ const git = (args: string[], env: NodeJS.ProcessEnv = hookEnv) =>
     stdio: ['ignore', 'pipe', 'inherit'],
     maxBuffer: Infinity,
   })
-const start = git(['write-tree'])
-if (statusOf(start)) process.exit(statusOf(start))
-const startTree = start.stdout.toString('ascii').trim()
+const indexPath = git(['rev-parse', '--git-path', 'index'])
+if (statusOf(indexPath)) process.exit(statusOf(indexPath))
+const rawPath = indexPath.stdout.subarray(0, indexPath.stdout.length - 1)
+const liveIndex = rawPath[0] === 47 ? rawPath : Buffer.concat([Buffer.from(`${root}/`), rawPath])
+copyFileSync(liveIndex, index)
 const temporary = { ...hookEnv, GIT_INDEX_FILE: index }
-const initial = git(['read-tree', startTree], temporary)
-if (statusOf(initial)) process.exit(statusOf(initial))
+const start = git(['write-tree'], temporary)
+if (statusOf(start)) process.exit(statusOf(start))
 const gitDir = git(['rev-parse', '--absolute-git-dir'])
 if (statusOf(gitDir)) process.exit(statusOf(gitDir))
 const gitLink = join(scratch, 'git-dir')
@@ -88,13 +90,12 @@ function changed(): number {
   return 1
 }
 try {
-  let check = gate('lefthook-biome-staged', temporary)
-  const expected = check ? undefined : git(['write-tree'], temporary)
-  if (expected && statusOf(expected)) check = statusOf(expected)
+  mkdirSync(snapshot)
+  const checkout = git(['checkout-index', '--all', `--prefix=${snapshot}/`], temporary)
+  let check = statusOf(checkout) || materializeStaged(root, snapshot, temporary)
   if (!check) {
-    mkdirSync(snapshot)
-    const checkout = git(['checkout-index', '--all', `--prefix=${snapshot}/`], temporary)
-    check = statusOf(checkout) || materializeStaged(root, snapshot, temporary)
+    symlinkSync(gitLink, join(snapshot, '.git'))
+    check = gate('lefthook-biome-staged', env, [snapshot])
   }
   if (!check)
     check = await checkGate('bun', [...gateFlags(root), 'scripts/kit/check_file_length.ts'], env)
@@ -105,32 +106,11 @@ try {
       temporary,
     )
   }
-  if (!(check || brokenPipe) && expected) {
-    const current = git(['write-tree'])
+  if (!(check || brokenPipe)) {
+    const currentIndex = join(scratch, 'current-index')
+    copyFileSync(liveIndex, currentIndex)
+    const current = git(['write-tree'], { ...hookEnv, GIT_INDEX_FILE: currentIndex })
     check = statusOf(current) || (current.stdout.equals(start.stdout) ? 0 : changed())
-    if (!check) {
-      const patch = git(['diff', '--cached', '--binary', startTree], temporary)
-      check = statusOf(patch)
-      if (!check && patch.stdout.length) {
-        check = statusOf(
-          spawnSync('git', ['apply', '--cached', '--binary', '-'], {
-            cwd: root,
-            env: hookEnv,
-            input: patch.stdout,
-            stdio: ['pipe', 'inherit', 'inherit'],
-          }),
-        )
-      }
-      if (!check) {
-        const final = git(['write-tree'])
-        check = statusOf(final) || (final.stdout.equals(expected.stdout) ? 0 : changed())
-      }
-      if (!check) {
-        syncFormatted(root, startTree, expected.stdout.toString('ascii').trim())
-        const final = git(['write-tree'])
-        check = statusOf(final) || (final.stdout.equals(expected.stdout) ? 0 : changed())
-      }
-    }
   }
   process.exitCode = brokenPipe ? 141 : check
 } finally {

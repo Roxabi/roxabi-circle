@@ -16,8 +16,8 @@ GitHub CI     → same applicable gates    # guardrail only
 merge-on-green (current exact-head authorization receipt + checks)
 ```
 
-Pre-commit formats and checks staged blobs. Concurrent index changes refuse the commit;
-unstaged edits and staged deletions remain intact. `test:lefthook-deletes` covers these cases.
+Pre-commit checks staged files, never formats. Changes after its last read can escape it;
+pre-push `validate:full` is the guardrail. `test:lefthook-deletes` covers the hook.
 
 | Layer                               | Role                                                                                                    | Cost expectation                             |
 | ----------------------------------- | ------------------------------------------------------------------------------------------------------- | -------------------------------------------- |

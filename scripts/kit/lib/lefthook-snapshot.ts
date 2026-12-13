@@ -1,7 +1,9 @@
+import { isUtf8 } from 'node:buffer'
 import { spawnSync } from 'node:child_process'
-import { lstatSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { lstatSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { rawRecords } from './checkout-ls-files.ts'
+import { quoteGitPath } from './git-path-quote.ts'
 import { statusOf } from './hook-runtime.ts'
 
 export function materializeStaged(root: string, snapshot: string, env: NodeJS.ProcessEnv): number {
@@ -13,6 +15,12 @@ export function materializeStaged(root: string, snapshot: string, env: NodeJS.Pr
   })
   if (statusOf(paths)) return statusOf(paths)
   for (const raw of rawRecords(paths.stdout)) {
+    if (!isUtf8(raw)) {
+      console.error(
+        `lefthook-biome-staged: cannot check ${quoteGitPath(raw)} because its path is not valid UTF-8. Rename the file before committing.`,
+      )
+      return 1
+    }
     const path = raw.toString('utf8')
     const destination = join(snapshot, path)
     const stat = lstatSync(destination, { throwIfNoEntry: false })
@@ -28,31 +36,4 @@ export function materializeStaged(root: string, snapshot: string, env: NodeJS.Pr
     writeFileSync(destination, blob.stdout)
   }
   return 0
-}
-
-export function syncFormatted(root: string, before: string, after: string): void {
-  const paths = spawnSync('git', ['diff', '--name-only', '-z', before, after], {
-    cwd: root,
-    stdio: ['ignore', 'pipe', 'inherit'],
-    maxBuffer: Infinity,
-  })
-  if (statusOf(paths)) throw new Error('cannot identify formatted paths')
-  for (const raw of rawRecords(paths.stdout)) {
-    const path = raw.toString('utf8')
-    const destination = join(root, path)
-    const stat = lstatSync(destination, { throwIfNoEntry: false })
-    if (!stat?.isFile()) continue
-    const oldBlob = spawnSync('git', ['show', `${before}:${path}`], {
-      cwd: root,
-      stdio: ['ignore', 'pipe', 'ignore'],
-      maxBuffer: Infinity,
-    })
-    const newBlob = spawnSync('git', ['show', `${after}:${path}`], {
-      cwd: root,
-      stdio: ['ignore', 'pipe', 'ignore'],
-      maxBuffer: Infinity,
-    })
-    if (oldBlob.status !== 0 || newBlob.status !== 0) continue
-    if (readFileSync(destination).equals(oldBlob.stdout)) writeFileSync(destination, newBlob.stdout)
-  }
 }

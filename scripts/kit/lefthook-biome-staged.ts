@@ -1,56 +1,41 @@
 import { isUtf8 } from 'node:buffer'
 import { spawnSync } from 'node:child_process'
+import { resolve } from 'node:path'
 import { rawRecords, stagedDiff } from './lib/checkout-ls-files.ts'
 import { quoteGitPath } from './lib/git-path-quote.ts'
 import { statusOf } from './lib/hook-runtime.ts'
 
+const snapshot = process.argv[2]
+if (!snapshot) throw new Error('lefthook-biome-staged: missing snapshot path')
 const staged = stagedDiff('ignore')
 const status = statusOf(staged)
 if (status) process.exit(status)
+const files: string[] = []
 for (const raw of rawRecords(staged.stdout)) {
   if (!isUtf8(raw)) {
     console.error(
-      `lefthook-biome-staged: cannot format ${quoteGitPath(raw)} because its path is not valid UTF-8. Rename the file before committing.`,
+      `lefthook-biome-staged: cannot check ${quoteGitPath(raw)} because its path is not valid UTF-8. Rename the file before committing.`,
     )
     process.exit(1)
   }
+  files.push(raw.toString('utf8'))
 }
-for (const raw of rawRecords(staged.stdout)) {
-  const path = raw.toString('utf8')
-  const entry = spawnSync('git', ['--literal-pathspecs', 'ls-files', '--stage', '-z', '--', path], {
-    stdio: ['ignore', 'pipe', 'inherit'],
-  })
-  if (statusOf(entry)) process.exit(statusOf(entry))
-  const match = /^(100[0-7]{3}) ([0-9a-f]+) 0\t/.exec(entry.stdout.toString('utf8'))
-  if (!match) continue
-  const blob = spawnSync('git', ['cat-file', 'blob', match[2]], {
-    stdio: ['ignore', 'pipe', 'inherit'],
-    maxBuffer: Infinity,
-  })
-  if (statusOf(blob)) process.exit(statusOf(blob))
-  const formatted = spawnSync(
-    'bunx',
-    [
-      'biome',
-      'check',
-      '--write',
-      '--no-errors-on-unmatched',
-      '--files-ignore-unknown=true',
-      `--stdin-file-path=${path}`,
-    ],
-    { input: blob.stdout, stdio: ['pipe', 'pipe', 'inherit'], maxBuffer: Infinity },
+if (files.length) {
+  const biome = resolve(import.meta.dirname, '../../node_modules/.bin/biome')
+  const result = spawnSync(
+    biome,
+    ['check', '--no-errors-on-unmatched', '--files-ignore-unknown=true', '--', ...files],
+    {
+      cwd: snapshot,
+      env: process.env,
+      stdio: 'inherit',
+    },
   )
-  if (statusOf(formatted)) process.exit(statusOf(formatted))
-  if (formatted.stdout.equals(blob.stdout)) continue
-  const hash = spawnSync('git', ['hash-object', '-w', '--stdin'], {
-    input: formatted.stdout,
-    stdio: ['pipe', 'pipe', 'inherit'],
-  })
-  if (statusOf(hash)) process.exit(statusOf(hash))
-  const updated = spawnSync(
-    'git',
-    ['update-index', '--cacheinfo', match[1], hash.stdout.toString('ascii').trim(), path],
-    { stdio: 'inherit' },
-  )
-  if (statusOf(updated)) process.exit(statusOf(updated))
+  process.exitCode = statusOf(result)
+  if (process.exitCode) {
+    const quoted = files.map((file) => `'${file.replaceAll("'", "'\\''")}'`).join(' ')
+    console.error(
+      `lefthook-biome-staged: fix the reported paths, then stage the fixes. For formatting and safe fixes, run:\n  bunx biome check --write -- ${quoted}`,
+    )
+  }
 }
