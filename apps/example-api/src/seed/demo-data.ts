@@ -37,22 +37,28 @@ export const SEED_USERS: readonly SeedUser[] = [
 
 export const SEED_NOTES: readonly SeedNote[] = [
   {
+    id: 'note_seed_staff',
+    subject: 'user_staff',
+    title: 'Team meeting',
+    body: 'Share progress, discuss upcoming priorities and celebrate the team’s wins.',
+  },
+  {
     id: 'note_seed_welcome',
     subject: 'user_demo',
     title: 'Welcome to the kit',
-    body: 'Seeded note for demo@kit.local — try /notes and /design-system (admin).',
+    body: 'Keep your ideas, meeting notes and next steps together here.',
   },
   {
     id: 'note_seed_admin',
     subject: 'user_demo',
-    title: 'Admin tip',
-    body: 'role=admin · design system at /design-system · dual auth cookie + sk_.',
+    title: 'Planning ahead',
+    body: 'Review priorities with the team and agree on the next milestone.',
   },
   {
     id: 'note_seed_user_b',
     subject: 'user_b',
     title: 'User B note',
-    body: 'Belongs to demo-b@kit.local — subject-scoped (IDOR isolation demo).',
+    body: 'A personal space for ideas and reminders.',
   },
 ] as const
 
@@ -70,21 +76,21 @@ export const SEED_ITEMS: readonly SeedItem[] = [
     subject: 'user_demo',
     code: 'demo-sku',
     label: 'Demo catalog item',
-    description: 'MasterData pattern seed — /app/items',
+    description: 'An example item in your catalog.',
   },
   {
     id: 'item_seed_catalog_b',
     subject: 'user_demo',
     code: 'demo-sku-2',
     label: 'Second catalog row',
-    description: 'List filter demo',
+    description: 'Another item in your catalog.',
   },
   {
     id: 'item_seed_user_b',
     subject: 'user_b',
     code: 'user-b-sku',
     label: 'User B item',
-    description: 'IDOR isolation seed for demo-b',
+    description: 'An item in your personal catalog.',
   },
 ] as const
 

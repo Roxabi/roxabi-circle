@@ -8,13 +8,19 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 
 - The Example API initializes and repairs the default board catalog atomically, retaining tasks linked to duplicate stages.
   A retired duplicate stage ID is rejected as `Stage not on board`; clients should reload the board's stages.
+- Creating an Example App task now rolls back the task and assignees if notification admission fails, so a retry does not duplicate the task. The error response remains a generic HTTP 500.
 
 ### Example App
 
 - Task comment drafts stay with the Organization and task they were written for.
+- The demo now uses Unkillable Kit branding, clearer copy, a styled missing-page screen and
+  sample work for the suggested account.
 
 ### Tooling
 
+- **Product action:** Root `bun run dev` now starts only the Example API and web Apps.
+  Start Product Apps with their own filtered development commands.
+- The Example API starts locally without a Cloudflare login; remote Workers AI is opt-in.
 - Pre-push self-tests now accept a symlinked temporary directory on macOS. Cases that
   create non-UTF-8 filenames run on Linux, where those names can be created.
 

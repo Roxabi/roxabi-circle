@@ -21,6 +21,9 @@ The kit parent URL and repository lineage are operator concerns outside this mon
 
 ## Local onboarding
 
+Install Bun 1.4.5 (see `packageManager` in `package.json`) and Node.js 26
+(see `.node-version`; Wrangler runs on Node). Local development needs no Cloudflare account.
+
 From the repository root:
 
 ```bash
@@ -31,7 +34,11 @@ bun run db:seed
 bun run dev
 ```
 
-The local API health endpoint is `http://127.0.0.1:8787/health`; the web app is served at `http://127.0.0.1:5173`. `.dev.vars` is gitignored and must contain only local values.
+The local API health endpoint is `http://127.0.0.1:8787/health`; the web app is served at `http://127.0.0.1:5173`. Sign in with `staff@kit.local` / `demo-password-change-me`. `.dev.vars` is gitignored and must contain only local values.
+
+Workers AI is unavailable locally. To opt in to remote Workers AI, run
+`bun run --filter @kit/example-api dev:ai` instead of root `bun run dev`, and start the
+web App separately. This requires a Cloudflare login and a configured AI Gateway.
 
 ### Demo users
 

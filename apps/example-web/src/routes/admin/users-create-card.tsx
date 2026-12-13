@@ -141,8 +141,8 @@ export function AdminUsersCreateCard() {
                 aria-label={m.adminUserPlane}
               >
                 <option value="">{m.adminUserPlaneClient}</option>
-                <option value="staff">staff</option>
-                <option value="super_admin">super_admin</option>
+                <option value="staff">{m.adminUserPlaneStaff}</option>
+                <option value="super_admin">{m.adminUserPlaneSuper}</option>
               </select>
             </div>
           ) : null}

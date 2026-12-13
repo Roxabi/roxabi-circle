@@ -119,7 +119,7 @@ export function TanstackSection() {
   return (
     <Section id="tanstack" title={m.dsTanstack} description={m.dsTanstackDesc}>
       <div className="grid gap-4">
-        <DemoBox title="@tanstack/react-form + Zod">
+        <DemoBox title={m.dsFormExample}>
           <form
             className="flex max-w-md flex-col gap-3"
             onSubmit={(e) => {
@@ -151,12 +151,10 @@ export function TanstackSection() {
               {m.submit}
             </Button>
           </form>
-          <p className="mt-2 text-xs text-muted-foreground">
-            Live forms also on /login and /app/notes.
-          </p>
+          <p className="mt-2 text-xs text-muted-foreground">{m.dsFormExampleHint}</p>
         </DemoBox>
 
-        <DemoBox title="@tanstack/react-table + UI Table">
+        <DemoBox title={m.dsTableExample}>
           <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:items-center">
             <Input
               value={tsSearch}
@@ -216,12 +214,10 @@ export function TanstackSection() {
               )}
             </TableBody>
           </Table>
-          <p className="mt-2 text-xs text-muted-foreground">
-            Product list dogfood: /app/notes (sort + search + filter).
-          </p>
+          <p className="mt-2 text-xs text-muted-foreground">{m.dsTableExampleHint}</p>
         </DemoBox>
 
-        <DemoBox title="@tanstack/markdown/react">
+        <DemoBox title={m.dsMarkdownExample}>
           <div className="prose prose-sm dark:prose-invert max-w-none rounded-lg border border-border p-4">
             <SafeMarkdown>{mdSample}</SafeMarkdown>
           </div>

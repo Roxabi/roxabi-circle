@@ -35,7 +35,10 @@ and implement their own Deployment's security-audit retention before opting in.
 
 - Configure `.dev.vars` first: see [local onboarding](../../README.md#local-onboarding).
 - Prepare local data: `bun run --filter @kit/example-api db:migrate`, then `bun run --filter @kit/example-api db:seed`.
-- Start: `bun run --filter @kit/example-api dev`.
+- Start locally without a Cloudflare account: `bun run --filter @kit/example-api dev`.
+  Workers AI is unavailable locally; inference calls fail with `CONFIG_INVALID` when not configured.
+- To use remote Workers AI, configure an AI Gateway and log in to Cloudflare, then run
+  `bun run --filter @kit/example-api dev:ai` instead.
 - To try representation, sign in as the seeded Staff Agent, open Members in Acme Client and
   represent Team Owner. After returning, sign in as Team Owner to read the personal journal
   in Settings. No hosted Deployment is opted in by the local seed.
