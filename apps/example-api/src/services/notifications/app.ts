@@ -93,31 +93,36 @@ export function createAppNotificationPersistencePorts(db: KitDb): NotificationPe
       return rows
     },
     async admit(batch) {
-      const refs: DeliveryRef[] = [
-        ...batch.users.flatMap((user) =>
-          user.deliveries.map((delivery) => ({
-            orgId: batch.orgId,
-            kind: 'user' as const,
-            id: delivery.id,
-          })),
-        ),
-        ...batch.organizations.map((delivery) => ({
-          orgId: batch.orgId,
-          kind: 'organization' as const,
-          id: delivery.id,
-        })),
-      ]
-      const identities = await Promise.all(
-        refs.map(async (ref) => ({
-          ref,
-          workflowId: await deliveryWorkflowId(ref),
-          admissionDeadlineAt: batch.now + 86_400_000,
-        })),
-      )
-      return admitNotifications(db, batch, identities)
+      return admitNotifications(db, batch, await deliveryIdentities(batch))
     },
     resolve: (input) => resolveNotifications(db, input),
   }
+}
+
+export async function deliveryIdentities(
+  batch: Parameters<NotificationPersistencePorts['admit']>[0],
+) {
+  const refs: DeliveryRef[] = [
+    ...batch.users.flatMap((user) =>
+      user.deliveries.map((delivery) => ({
+        orgId: batch.orgId,
+        kind: 'user' as const,
+        id: delivery.id,
+      })),
+    ),
+    ...batch.organizations.map((delivery) => ({
+      orgId: batch.orgId,
+      kind: 'organization' as const,
+      id: delivery.id,
+    })),
+  ]
+  return Promise.all(
+    refs.map(async (ref) => ({
+      ref,
+      workflowId: await deliveryWorkflowId(ref),
+      admissionDeadlineAt: batch.now + 86_400_000,
+    })),
+  )
 }
 
 export function createAppNotificationService(

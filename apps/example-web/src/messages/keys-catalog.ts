@@ -14,7 +14,7 @@ export type KeysMessages = {
 
 export const keysEn: KeysMessages = {
   keys: 'API keys',
-  keysDesc: 'Mint an sk_ key for MCP / machine auth',
+  keysDesc: 'Connect your tools with a personal API key.',
   mintKey: 'Generate key',
   mintKeyDesc: 'Plaintext key is shown only once.',
   keyScopes: 'Scopes',
@@ -28,7 +28,7 @@ export const keysEn: KeysMessages = {
 
 export const keysFr: KeysMessages = {
   keys: 'Clés API',
-  keysDesc: 'Mint une clé sk_ pour MCP / machine auth',
+  keysDesc: 'Connectez vos outils avec une clé API personnelle.',
   mintKey: 'Générer une clé',
   mintKeyDesc: 'La clé en clair n’est affichée qu’une fois.',
   keyScopes: 'Autorisations',

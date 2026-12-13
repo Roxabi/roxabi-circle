@@ -86,14 +86,11 @@ export function DashboardPage() {
 
         <Card>
           <CardHeader className="pb-2">
-            <CardDescription>{m.session}</CardDescription>
+            <CardDescription>{m.account}</CardDescription>
             <CardTitle className="truncate text-base font-medium">
-              {me.data?.subject ?? '—'}
+              {me.data?.email ?? '—'}
             </CardTitle>
           </CardHeader>
-          <CardContent className="text-xs text-muted-foreground">
-            {m.authMethod}: {me.data?.authMethod ?? '—'}
-          </CardContent>
         </Card>
 
         <Card>

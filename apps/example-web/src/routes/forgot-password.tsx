@@ -1,5 +1,5 @@
 import { ForgotPasswordForm } from '@kit/auth/react'
-import { Button, cn, LocaleSwitcher } from '@kit/ui'
+import { buttonVariants, cn, LocaleSwitcher } from '@kit/ui'
 import { Link } from '@tanstack/react-router'
 import { GalleryVerticalEnd } from 'lucide-react'
 import { toast } from 'sonner'
@@ -43,9 +43,9 @@ export function ForgotPasswordPage() {
             message: (title, description) => toast.message(title, { description }),
           }}
           loginLink={
-            <Button variant="ghost" className="w-full" render={<Link to="/login" />}>
+            <Link to="/login" className={cn(buttonVariants({ variant: 'ghost' }), 'w-full')}>
               {m.backToLogin}
-            </Button>
+            </Link>
           }
         />
       </div>

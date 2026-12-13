@@ -9,6 +9,7 @@ import {
 import { AuthGate } from './components/auth-gates'
 import { EnvBanner } from './components/env-banner'
 import { RouteErrorComponent } from './components/route-error'
+import { RouteNotFound } from './components/route-not-found'
 import { defaultHomePath, ensureMe, isUnauthorized, type MeResponse } from './lib/auth'
 import { isFlowRunId } from './lib/flows'
 import { parseInvitationId } from './lib/invitation-id'
@@ -44,6 +45,7 @@ const rootRoute = createRootRouteWithContext<RouterContext>()({
     </div>
   ),
   errorComponent: RouteErrorComponent,
+  notFoundComponent: RouteNotFound,
 })
 
 const loginRoute = createRoute({

@@ -4,14 +4,23 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 
 ## Unreleased
 
+### Tasks
+
+- Creating an Example App task now rolls back the task and assignees if notification admission fails, so a retry does not duplicate the task. The error response remains a generic HTTP 500.
+
 ### Example App
 
 - Task comment drafts stay with the Organization and task they were written for.
+- The demo now uses Unkillable Kit branding, clearer copy, a styled missing-page screen and
+  sample work for the suggested account.
 
 ### Tooling
 
 - Pre-commit formats and checks staged blobs without replacing concurrent staging or including
   unstaged edits. A concurrent index change refuses the commit; review and retry.
+- **Product action:** Root `bun run dev` now starts only the Example API and web Apps.
+  Start Product Apps with their own filtered development commands.
+- The Example API starts locally without a Cloudflare login; remote Workers AI is opt-in.
 - Pre-push self-tests now accept a symlinked temporary directory on macOS. Cases that
   create non-UTF-8 filenames run on Linux, where those names can be created.
 

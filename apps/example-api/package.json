@@ -6,13 +6,14 @@
   "type": "module",
   "kitBetterAuth": "src/lib/better-auth.ts",
   "scripts": {
-    "dev": "wrangler dev",
+    "dev": "CLOUDFLARE_CF_FETCH_ENABLED=false WRANGLER_SEND_METRICS=false wrangler dev --local",
+    "dev:ai": "wrangler dev",
     "types": "wrangler types src/worker-configuration.d.ts --include-env=false",
     "typecheck": "wrangler types src/worker-configuration.d.ts --include-env=false --check && bun check --no-script --no-pretty -p tsconfig.json",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
-    "db:migrate": "wrangler d1 migrations apply example-api-local --local",
-    "db:seed": "bun scripts/seed-local.ts",
+    "db:migrate": "CLOUDFLARE_CF_FETCH_ENABLED=false WRANGLER_SEND_METRICS=false wrangler d1 migrations apply example-api-local --local",
+    "db:seed": "CLOUDFLARE_CF_FETCH_ENABLED=false WRANGLER_SEND_METRICS=false bun scripts/seed-local.ts",
     "db:seed:reset": "bun scripts/seed-local.ts --reset",
     "db:reset": "bun run db:migrate && bun run db:seed:reset",
     "build": "wrangler deploy --dry-run --outdir=dist"
