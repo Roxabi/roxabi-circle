@@ -4,6 +4,10 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 
 ## Unreleased
 
+### Tasks
+
+- The Example API initializes and repairs the default board catalog atomically, retaining tasks linked to duplicate stages.
+
 ### Tooling
 
 - Pre-push self-tests now accept a symlinked temporary directory on macOS. Cases that
