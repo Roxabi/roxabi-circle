@@ -4,6 +4,12 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 
 ## Unreleased
 
+### Documentation
+
+- The root README now presents the Kit for new readers: what it provides, a screenshot of the
+  Example web App, an architecture diagram and the steps to build a Product on it. The local
+  setup section is now `#quickstart`.
+
 ### Tasks
 
 - Creating an Example App task now rolls back the task and assignees if notification admission fails, so a retry does not duplicate the task. The error response remains a generic HTTP 500.
