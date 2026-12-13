@@ -17,8 +17,8 @@ import type { DrizzleD1Database } from 'drizzle-orm/d1'
 import type { schema } from '../db/schema'
 import { deleteTaskWithComments } from '../repos/task-comments'
 import type { NotificationRuntimePorts } from './notifications/service'
+import { insertTaskWithNotifications } from './notifications/task-create'
 import { recordTaskCreationAudit, recordTaskMutation } from './task-audit'
-import { insertTaskWithNotifications } from './task-create'
 import { assertAssigneesAreMembers, replaceAssigneesOrThrow } from './tasks-assignees'
 
 type Db = DrizzleD1Database<typeof schema>

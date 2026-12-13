@@ -5,14 +5,14 @@ import { interpretAdmitResults, planAdmitNotifications } from '@kit/notification
 import { canViewTask } from '@kit/tasks'
 import { kitTaskAssignees, kitTasks } from '@kit/tasks/schema'
 import { sql } from 'drizzle-orm'
-import type { KitDb } from '../lib/db-type'
+import type { KitDb } from '../../lib/db-type'
+import { resolveAudience } from '../tasks-audience'
 import {
   createAppNotificationPersistencePorts,
   createAppNotificationService,
   deliveryIdentities,
-} from './notifications/app'
-import type { NotificationRuntimePorts } from './notifications/service'
-import { resolveAudience } from './tasks-audience'
+} from './app'
+import type { NotificationRuntimePorts } from './service'
 
 /** Persist the task and notification intentions together; the service hands off after commit. */
 export async function insertTaskWithNotifications(
