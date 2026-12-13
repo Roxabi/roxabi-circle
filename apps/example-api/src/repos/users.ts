@@ -1,5 +1,4 @@
 import { resetPasswordIdentifier } from '@kit/auth/factory'
-import { findLoginAddressHolder } from '@kit/auth/repos/login-addresses'
 import { baAccount, baMember, baUser, baVerification } from '@kit/auth/schema'
 import { and, desc, eq, inArray, like, lt, or } from 'drizzle-orm'
 import type { DrizzleD1Database } from 'drizzle-orm/d1'
@@ -11,18 +10,6 @@ type Db = DrizzleD1Database<typeof schema>
 export async function findBaUserById(db: Db, userId: string) {
   const rows = await db.select().from(baUser).where(eq(baUser.id, userId)).limit(1)
   return rows[0] ?? null
-}
-
-/**
- * BA user whose primary is `email` once normalized, whatever spelling `user.email` kept at
- * adoption (login_addresses set, ADR-0031 D3). Under another spelling only a verified primary
- * answers, and a secondary never does: a reservation alone grants nothing.
- */
-export async function findBaUserByEmail(db: Db, email: string) {
-  const holder = await findLoginAddressHolder(db, email)
-  if (holder?.kind !== 'primary') return null
-  const user = await findBaUserById(db, holder.userId)
-  return user && (user.email === email || holder.verified) ? user : null
 }
 
 /** Insert BA user + credential account (seed / admin provision path). */

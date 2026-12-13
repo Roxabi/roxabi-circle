@@ -177,9 +177,14 @@ describe('login_addresses on workerd D1', () => {
     const { db } = await localD1(kitSchemaFiles())
     await insertUser(db, 'u-ada', 'ada@example.test')
     await insertUser(db, 'u-bob', 'bob@example.test')
+    await db
+      .prepare(
+        "INSERT INTO login_address (address, user_id, kind) VALUES ('ada.work@example.test', 'u-ada', 'secondary')",
+      )
+      .run()
     const state = async () => [
       (await db.prepare('SELECT id, email FROM "user" ORDER BY id').all()).results,
-      (await db.prepare('SELECT address, user_id FROM login_address ORDER BY address').all())
+      (await db.prepare('SELECT address, user_id, kind FROM login_address ORDER BY address').all())
         .results,
     ]
     const before = await state()
@@ -203,5 +208,18 @@ describe('login_addresses on workerd D1', () => {
       else await expect(run, sql + email).rejects.toThrow()
       expect(await state(), sql + email).toEqual(before)
     }
+    const replay = db.prepare(
+      `INSERT OR REPLACE INTO "user" (id, name, email, created_at, updated_at)
+       VALUES ('u-bob', 'Replay', ?, 0, 0) ON CONFLICT (id) DO NOTHING`,
+    )
+    for (const email of ['ADA@example.test', ' Ada.Work@example.test ']) {
+      await replay.bind(email).run()
+      expect(await state()).toEqual(before)
+    }
+    await insertUser(db, 'u-next', 'next@example.test')
+    expect(await findLoginAddressHolder(repo(db), 'next@example.test')).toMatchObject({
+      userId: 'u-next',
+      kind: 'primary',
+    })
   })
 })

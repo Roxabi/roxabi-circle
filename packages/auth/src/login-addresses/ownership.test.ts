@@ -114,6 +114,16 @@ describe('login address ownership', () => {
     expect(sqlite.prepare(upserts[1]!).run('ada@example.test').changes).toBe(1)
     expect(() => sqlite.prepare(upserts[2]!).run('ada@example.test')).toThrow()
     expect(state()).toEqual(before)
+
+    // A replay skips an existing id after the insert guard has run. Neither holder may change.
+    const replay = sqlite.prepare(
+      `INSERT OR REPLACE INTO "user" (id, name, email, created_at, updated_at)
+       VALUES ('u-bob', 'Replay', ?, 0, 0) ON CONFLICT (id) DO NOTHING`,
+    )
+    for (const email of ['ADA@example.test', ' Ada.Work@example.test ']) {
+      expect(replay.run(email).changes).toBe(0)
+      expect(state()).toEqual(before)
+    }
     insertUser(sqlite, 'u-new', 'new@example.test')
     expect(sqlite.prepare('SELECT count(*) FROM login_address_guard').pluck().get()).toBe(0)
   })

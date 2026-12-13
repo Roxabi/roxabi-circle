@@ -1,12 +1,14 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { baInvitation, baMember, baUser } from '@kit/auth/schema'
+import { baInvitation, baMember, baUser, baVerification } from '@kit/auth/schema'
 import { eq } from 'drizzle-orm'
 import { describe, expect, it } from 'vitest'
 import { seedDemoDatabase } from '../seed/seed-db'
+import { provisionUserShell } from '../services/user-shell'
 import { createApiTestContext, sessionHeaders, TEST_ORIGIN } from './api-fixture'
 import { businessSessionCookie } from './business-session.test-support'
 import { hashFixtureCredential } from './fixture-credential'
+import { captureMail } from './mail-capture'
 
 const ENV = {
   ALLOW_PUBLIC_SIGNUP: 'false',
@@ -99,21 +101,95 @@ describe('Example App after adopting login_addresses', () => {
     expect(await memberships()).toMatchObject([{ organizationId: 'org_team', role: 'member' }])
   })
 
-  it('refuses to invite an unverified legacy primary under another spelling, creating nothing', async () => {
+  it('never issues a welcome token when another User wins the shell creation race', async () => {
     const context = await adoptedExample()
     const before = await userIds(context)
-    const ownerCookie = await businessSessionCookie(context.env, 'team-owner@kit.local')
+    const verifications = () => context.db.select().from(baVerification)
+    const tokens = await verifications()
+    const shell = await provisionUserShell(context.db, { email: 'legacy.member@kit.local' })
+    expect(shell).toBeNull()
+    expect(await userIds(context)).toEqual(before)
+    expect(await verifications()).toEqual(tokens)
+  })
 
-    const create = await post(context, '/api/orgs/org_team/invitations', ownerCookie, {
-      email: 'unverified.member@kit.local',
+  it('does not provision or admit a User through a secondary', async () => {
+    const context = await adoptedExample()
+    const before = await userIds(context)
+    const email = 'other.member@kit.local'
+    await context.env.DB.prepare(
+      "INSERT INTO login_address (address, user_id, kind) VALUES (?, 'user_legacy', 'secondary')",
+    )
+      .bind(email)
+      .run()
+    const owner = await businessSessionCookie(context.env, 'team-owner@kit.local')
+    const create = await post(context, '/api/orgs/org_team/invitations', owner, {
+      email,
       role: 'member',
     })
-    expect(create.status).toBe(409)
+    expect(create.status).toBe(201)
     expect(await userIds(context)).toEqual(before)
-    const invitations = await context.db
-      .select()
-      .from(baInvitation)
-      .where(eq(baInvitation.email, 'unverified.member@kit.local'))
-    expect(invitations).toEqual([])
+    const { invitation } = (await create.json()) as { invitation: { id: string } }
+    const holder = await businessSessionCookie(context.env, LEGACY_PRIMARY)
+    const accept = await post(context, `/api/invitations/${invitation.id}/accept`, holder, {})
+    expect(accept.status).toBe(403)
+    expect(
+      await context.db.select().from(baMember).where(eq(baMember.userId, 'user_legacy')),
+    ).toEqual([])
+  })
+
+  it('sends a real invitation without disclosing a reservation or treating it as proof', async () => {
+    const context = await adoptedExample()
+    const before = await userIds(context)
+    const mail = captureMail()
+    const owner = await businessSessionCookie(context.env, 'team-owner@kit.local')
+    const invite = async (email: string) => {
+      const response = await post(context, '/api/orgs/org_team/invitations', owner, {
+        email,
+        role: 'member',
+      })
+      expect(response.status).toBe(201)
+      const body = (await response.json()) as { invitation: { id: string } }
+      expect(body).toEqual({
+        requestId: expect.any(String),
+        invitation: {
+          id: expect.stringMatching(/^inv_[a-f0-9]{32}$/),
+          email,
+          organizationId: 'org_team',
+          inviterId: 'user_team_owner',
+          status: 'pending',
+          role: 'member',
+          createdAt: expect.any(String),
+          expiresAt: expect.any(String),
+        },
+      })
+      return body.invitation.id
+    }
+
+    const email = 'unverified.member@kit.local'
+    const id = await invite(email)
+    expect(mail.message(email).text).toContain(`/invite/accept?invitationId=${id}`)
+    expect(await userIds(context)).toEqual(before)
+    const free = 'new.member@kit.local'
+    await invite(free)
+    expect(mail.link(free, 'Set your password').pathname).toBeTruthy()
+
+    const holder = await businessSessionCookie(context.env, UNVERIFIED_PRIMARY)
+    const accept = () => post(context, `/api/invitations/${id}/accept`, holder, {})
+    expect((await accept()).status).toBe(403)
+    expect(
+      await context.db.select().from(baMember).where(eq(baMember.userId, 'user_unverified')),
+    ).toEqual([])
+    expect(
+      await context.db.select().from(baInvitation).where(eq(baInvitation.id, id)),
+    ).toMatchObject([{ email, status: 'pending' }])
+
+    await context.db
+      .update(baUser)
+      .set({ emailVerified: true })
+      .where(eq(baUser.id, 'user_unverified'))
+    expect((await accept()).status).toBe(200)
+    expect(
+      await context.db.select().from(baMember).where(eq(baMember.userId, 'user_unverified')),
+    ).toMatchObject([{ organizationId: 'org_team', role: 'member' }])
   })
 })

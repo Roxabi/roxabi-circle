@@ -1,12 +1,12 @@
 import { normalizeEmail } from '@kit/auth'
 import * as invitationsRepo from '@kit/auth/repos/invitations'
+import { findLoginAddressHolder } from '@kit/auth/repos/login-addresses'
 import * as orgsRepo from '@kit/auth/repos/orgs'
 import { AppError } from '@kit/core'
 import { buildInviteEmailText, type EmailPort } from '@kit/email'
 import type { DrizzleD1Database } from 'drizzle-orm/d1'
 import type { schema } from '../db/schema'
 import { emailTemplateOptions } from '../lib/email-config'
-import * as usersRepo from '../repos/users'
 import * as orgRolesService from './org-roles'
 import { sendWelcomeEmail } from './welcome-email'
 
@@ -20,7 +20,7 @@ export async function assertInvitationCreateable(
     email: string
     role: string
   },
-): Promise<{ org: NonNullable<Awaited<ReturnType<typeof orgsRepo.findOrgById>>>; email: string }> {
+) {
   const org = await orgsRepo.findOrgById(db, input.orgId)
   if (!org) throw AppError.notFound('Organization not found')
   if (org.status !== 'active') {
@@ -33,9 +33,9 @@ export async function assertInvitationCreateable(
       email: ['Valid email required'],
     })
   }
-  const existingUser = await usersRepo.findBaUserByEmail(db, email)
-  if (existingUser) {
-    const membership = await orgsRepo.findMembership(db, input.orgId, existingUser.id)
+  const holder = await findLoginAddressHolder(db, email)
+  if (holder?.kind === 'primary') {
+    const membership = await orgsRepo.findMembership(db, input.orgId, holder.userId)
     if (membership) {
       throw AppError.conflict('User is already a member of this organization')
     }
@@ -44,7 +44,8 @@ export async function assertInvitationCreateable(
   if (pendingDup) {
     throw AppError.conflict('A pending invitation already exists for this email')
   }
-  return { org, email }
+  // Occupancy prevents a duplicate shell. It neither identifies the invitee nor grants access.
+  return { org, email, occupied: holder !== null }
 }
 
 export async function sendInvitationMail(args: {

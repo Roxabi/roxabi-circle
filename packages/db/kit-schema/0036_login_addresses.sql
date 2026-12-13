@@ -32,13 +32,13 @@ CREATE TABLE login_address (
 CREATE UNIQUE INDEX login_address_primary_uidx ON login_address (user_id) WHERE kind = 'primary';
 CREATE INDEX login_address_user_id_idx ON login_address (user_id);
 
--- A statement's conflict policy (OR IGNORE, OR REPLACE, OR FAIL, upsert) also governs its trigger
--- bodies. So the BEFORE triggers act while "user" is still untouched. When another User holds the
--- address, they record that in this guard, then claim the address under another spelling, which
--- its key refuses with a UNIQUE error; the same spelling already meets the user.email key, as
--- without the set. A policy that skips or replaces either conflict leaves the guard, and the
--- AFTER trigger fails the whole statement. Each claim clears the guard first.
-CREATE TABLE login_address_guard (user_id TEXT NOT NULL);
+-- The outer conflict policy also governs trigger writes. BEFORE must never change ownership:
+-- an upsert can skip the User row and its AFTER trigger. Record only a conflict bit, cleared
+-- before each claim. For a normalized-only conflict, inserting the bit twice gives the usual
+-- UNIQUE error before OR FAIL can leave a partial User. Exact duplicates still go through
+-- user.email (including DO NOTHING). If IGNORE or REPLACE lets the User write through, AFTER
+-- aborts the statement before touching the mirror. A skipped row leaves at most the bit.
+CREATE TABLE login_address_guard (occupied INTEGER PRIMARY KEY);
 
 INSERT INTO login_address (address, user_id, kind)
 SELECT lower(trim(email, char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279))), id, 'primary'
@@ -50,24 +50,22 @@ BEGIN
   SELECT RAISE(ABORT, 'login_address: address outside printable ASCII')
   WHERE (trim(NEW.email, char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279)) GLOB '*[^ -~]*' OR instr(trim(NEW.email, char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279)), char(0)) > 0);
   DELETE FROM login_address_guard;
-  INSERT INTO login_address_guard (user_id)
-  SELECT NEW.id FROM login_address
+  INSERT INTO login_address_guard (occupied)
+  SELECT 1 FROM login_address
   WHERE address = lower(trim(NEW.email, char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279)))
     AND user_id <> NEW.id;
-  INSERT INTO login_address (address, user_id, kind)
-  SELECT address, NEW.id, 'secondary' FROM login_address
-  WHERE address = lower(trim(NEW.email, char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279)))
-    AND user_id <> NEW.id
-    AND NOT EXISTS (SELECT 1 FROM "user" WHERE email = NEW.email AND id <> NEW.id);
+  INSERT INTO login_address_guard (occupied)
+  SELECT occupied FROM login_address_guard
+  WHERE NOT EXISTS (SELECT 1 FROM "user" WHERE email = NEW.email);
 END;
 
 CREATE TRIGGER login_address_user_insert
 AFTER INSERT ON "user"
 BEGIN
+  SELECT RAISE(ABORT, 'login_address: address held by another User')
+  WHERE EXISTS (SELECT 1 FROM login_address_guard);
   INSERT INTO login_address (address, user_id, kind)
   VALUES (lower(trim(NEW.email, char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279))), NEW.id, 'primary');
-  SELECT RAISE(ABORT, 'login_address: address held by another User')
-  WHERE EXISTS (SELECT 1 FROM login_address_guard WHERE user_id = NEW.id);
 END;
 
 CREATE TRIGGER login_address_user_email_claim
@@ -79,15 +77,13 @@ BEGIN
   SELECT RAISE(ABORT, 'login_address: address outside printable ASCII')
   WHERE (trim(NEW.email, char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279)) GLOB '*[^ -~]*' OR instr(trim(NEW.email, char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279)), char(0)) > 0);
   DELETE FROM login_address_guard;
-  INSERT INTO login_address_guard (user_id)
-  SELECT NEW.id FROM login_address
+  INSERT INTO login_address_guard (occupied)
+  SELECT 1 FROM login_address
   WHERE address = lower(trim(NEW.email, char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279)))
     AND user_id <> NEW.id;
-  INSERT INTO login_address (address, user_id, kind)
-  SELECT address, NEW.id, 'secondary' FROM login_address
-  WHERE address = lower(trim(NEW.email, char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279)))
-    AND user_id <> NEW.id
-    AND NOT EXISTS (SELECT 1 FROM "user" WHERE email = NEW.email AND id <> NEW.id);
+  INSERT INTO login_address_guard (occupied)
+  SELECT occupied FROM login_address_guard
+  WHERE NOT EXISTS (SELECT 1 FROM "user" WHERE email = NEW.email);
 END;
 
 -- A new primary releases the former one. An address the same User holds as a secondary becomes the
@@ -97,11 +93,11 @@ AFTER UPDATE OF email ON "user"
 WHEN lower(trim(NEW.email, char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279)))
   IS NOT lower(trim(OLD.email, char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279)))
 BEGIN
+  SELECT RAISE(ABORT, 'login_address: address held by another User')
+  WHERE EXISTS (SELECT 1 FROM login_address_guard);
   DELETE FROM login_address
   WHERE user_id = NEW.id
     AND (kind = 'primary' OR address = lower(trim(NEW.email, char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279))));
   INSERT INTO login_address (address, user_id, kind)
   VALUES (lower(trim(NEW.email, char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279))), NEW.id, 'primary');
-  SELECT RAISE(ABORT, 'login_address: address held by another User')
-  WHERE EXISTS (SELECT 1 FROM login_address_guard WHERE user_id = NEW.id);
 END;
