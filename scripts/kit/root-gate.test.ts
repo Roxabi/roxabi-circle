@@ -2486,7 +2486,7 @@ function partialRerunRaw() {
   const stage = (raw: string, attempt: string) =>
     stageParts(root, workspace, 6, raw, identity(attempt), mkdtempSync(join(base, 'stage-')))
   const hint =
-    /Attempt 2 lacks the evidence of jobs it did not re-run .*"Re-run all jobs" on the same SHA/
+    /Attempt 2 accepts only its own evidence, never an earlier attempt's, so a rerun of only the failed jobs cannot pass: if it was one, use "Re-run all jobs" on the same SHA/
   function refused(raw: string, attempt: string, refusal: RegExp, partial: boolean, label: string) {
     assert.throws(
       () => stage(raw, attempt),
@@ -3055,7 +3055,7 @@ fi
     assert.equal(rerun.status, 1, rerun.stdout + rerun.stderr)
     assert.match(
       rerun.stderr,
-      /^root-gate: raw artifact inventory mismatch\. Attempt 2 lacks the evidence of jobs it did not re-run and never reuses an earlier attempt's: partial reruns are unsupported, use "Re-run all jobs" on the same SHA \(gh run rerun without --failed\)$/m,
+      /^root-gate: raw artifact inventory mismatch\. Attempt 2 accepts only its own evidence, never an earlier attempt's, so a rerun of only the failed jobs cannot pass: if it was one, use "Re-run all jobs" on the same SHA \(gh run rerun without --failed\)$/m,
     )
     assert.equal(existsSync(calls), false, 'a partial rerun ran native Vitest')
     assert.equal(existsSync(receipt), false)

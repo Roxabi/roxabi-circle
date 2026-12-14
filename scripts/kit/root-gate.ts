@@ -4,7 +4,12 @@ import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import { lockProvenanceRefusal } from './check-lock-provenance'
 import { loadKitApps } from './lib/kit-apps.ts'
-import { downloadedEntries, type ReceiptIdentity, readReceipt } from './lib/root-gate-receipt'
+import {
+  downloadedEntries,
+  type ReceiptIdentity,
+  readReceipt,
+  rerunGuidance,
+} from './lib/root-gate-receipt'
 import { toolingShardCount } from './lib/tooling-shards.ts'
 import { commandInert } from './lib/workflow-log.ts'
 import { resolveTreeIdentity } from './resolve-tree-identity.ts'
@@ -21,7 +26,6 @@ import {
   type CoverageSelection,
   coverageReceiptName,
   joinShards,
-  refuseCarriedProducers,
   selection,
   validateReceipt,
 } from './root-gate-join'
@@ -301,7 +305,6 @@ function partitionRun(workspace: string, runnerHash: string, proof: boolean) {
 
 function joinLightPush(
   dir: string,
-  entries: string[],
   coverageResult: string,
   partsResult: string,
   tasks: string[],
@@ -314,8 +317,11 @@ function joinLightPush(
     partsResult !== 'skipped'
   )
     fail('light push producers must be skipped')
-  if (entries.length !== 1 || entries[0] !== 'root-core.json')
-    fail('light push requires exactly one Core receipt')
+  const entries = downloadedEntries(dir).filter((entry) => !entry.startsWith('.'))
+  if (entries.length !== 1 || entries[0] !== 'root-core.json') {
+    const refusal = 'light push requires exactly one Core receipt'
+    fail(entries.includes('root-core.json') ? refusal : rerunGuidance(refusal, expected.runAttempt))
+  }
   validateReceipt(readReceipt(join(dir, 'root-core.json'), 'core receipt'), 'core', tasks, expected)
   console.log('root-gate: light Product push Core proof passed by current-run join')
 }
@@ -329,17 +335,16 @@ function joinReceipts(
   expected: ReceiptIdentity,
   productApps: string[],
 ) {
-  if (status !== 'success') fail('producer matrix did not succeed')
+  if (status !== 'success')
+    fail(rerunGuidance('producer matrix did not succeed', expected.runAttempt))
   const selected = coverageSelection(productApps)
-  const entries = downloadedEntries(dir).filter((entry) => !entry.startsWith('.'))
-  refuseCarriedProducers(entries, selected, coverageResult, partsResult, expected.runAttempt)
   const lightPush =
     process.env.GITHUB_ACTIONS === 'true' &&
     process.env.GITHUB_EVENT_NAME === 'push' &&
     ['refs/heads/main', 'refs/heads/staging'].includes(process.env.GITHUB_REF ?? '') &&
     resolveTreeIdentity({ root, env: gateEnv() }).mode === 'product'
   if (lightPush) {
-    joinLightPush(dir, entries, coverageResult, partsResult, tasks, expected)
+    joinLightPush(dir, coverageResult, partsResult, tasks, expected)
     return true
   }
   const { workspaces, partitions, pr } = selected
@@ -350,8 +355,9 @@ function joinReceipts(
     if (result === 'success') continue
     const empty = !workspaces.some((workspace) => partitions.has(workspace) === partitioned)
     if (!(result === 'skipped' && empty && (partitioned || pr)))
-      fail(`${label} producer did not succeed: ${result}`)
+      fail(rerunGuidance(`${label} producer did not succeed: ${result}`, expected.runAttempt))
   }
+  const entries = downloadedEntries(dir).filter((entry) => !entry.startsWith('.'))
   const shards = entries.filter((entry) => /^root-coverage-.+\.json$/.test(entry))
   if (entries.includes('root-coverage.json'))
     fail('monolithic coverage receipt cannot authorize CI coverage')

@@ -1,8 +1,8 @@
 import { join } from 'node:path'
 import {
-  missingEvidence,
   type ReceiptIdentity,
   readReceipt,
+  rerunGuidance,
   validateIdentity,
   validateResults,
 } from './lib/root-gate-receipt'
@@ -41,37 +41,6 @@ export type CoverageSelection = {
   pr: boolean
 }
 
-/**
- * A job that a partial rerun leaves out keeps its success, but its receipt keeps the earlier
- * attempt's name. At a later attempt, a producer that succeeded without a receipt in this
- * attempt's downloads is such a job, whichever other producer failed
- * (go-silex/unkillable-kit#527). The caller has checked that Core succeeded.
- */
-export function refuseCarriedProducers(
-  entries: string[],
-  { workspaces, partitions }: CoverageSelection,
-  coverageResult: string,
-  partsResult: string,
-  runAttempt: string,
-) {
-  if (runAttempt === '1') return
-  const missing = [
-    ...(entries.includes('root-core.json') ? [] : ['Core']),
-    ...workspaces.filter(
-      (workspace) =>
-        (partitions.has(workspace) ? partsResult : coverageResult) === 'success' &&
-        !entries.includes(coverageReceiptName(workspace)),
-    ),
-  ]
-  if (missing.length)
-    fail(
-      missingEvidence(
-        `receipts missing for producers that succeeded: ${missing.join(', ')}`,
-        runAttempt,
-      ),
-    )
-}
-
 export function joinShards(
   dir: string,
   entries: string[],
@@ -80,9 +49,9 @@ export function joinShards(
   expected: ReceiptIdentity,
   { workspaces, partitions }: CoverageSelection,
 ) {
-  if (!entries.includes('root-core.json') || entries.length !== shards.length + 1) {
-    fail('expected Core plus one receipt per selected coverage workspace')
-  }
+  const refusal = 'expected Core plus one receipt per selected coverage workspace'
+  if (!entries.includes('root-core.json')) fail(rerunGuidance(refusal, expected.runAttempt))
+  if (entries.length !== shards.length + 1) fail(refusal)
   validateReceipt(readReceipt(join(dir, 'root-core.json'), 'core receipt'), 'core', tasks, expected)
   const missing = new Set(workspaces)
   for (const file of shards) {
@@ -108,6 +77,7 @@ export function joinShards(
     validateReceipt(receipt, 'coverage', tasks, expected)
   }
   if (missing.size) {
-    fail(`coverage receipts missing from the selected workspace bar: ${[...missing].join(', ')}`)
+    const refusal = `coverage receipts missing from the selected workspace bar: ${[...missing].join(', ')}`
+    fail(rerunGuidance(refusal, expected.runAttempt))
   }
 }

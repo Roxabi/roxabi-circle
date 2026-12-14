@@ -4,6 +4,7 @@ import {
   type ReceiptIdentity,
   readReceipt,
   requireInventory,
+  rerunGuidance,
   validateIdentity,
   validateResults,
 } from './lib/root-gate-receipt'
@@ -186,7 +187,8 @@ export function joinTooling(
   identity: ReceiptIdentity,
   count: number,
 ) {
-  if (status !== 'success') fail('producer matrix did not succeed')
+  if (status !== 'success')
+    fail(rerunGuidance('producer matrix did not succeed', identity.runAttempt))
   const plan = toolingPlan(tasks, count)
   const expected = plan.map(
     ({ index }) => `tooling-${identity.runId}-${identity.runAttempt}-${index}`,

@@ -25,12 +25,13 @@ export function downloadedEntries(dir: string): string[] {
 /**
  * Each run attempt accepts only its own evidence (go-silex/unkillable-kit#527). Re-running only
  * the failed jobs leaves the jobs that passed with their earlier attempt's evidence, which a later
- * attempt never reuses: its refusal for missing evidence asks for a full rerun. A complete later
- * attempt has all of its evidence and joins normally.
+ * attempt never reuses, so it misses evidence or sees a producer fail. Downloads and results do not
+ * show which jobs a later attempt re-ran: its refusal for either cause adds the full-rerun
+ * guidance without claiming the attempt was partial. A complete later attempt joins normally.
  */
-export function missingEvidence(refusal: string, runAttempt: string): string {
+export function rerunGuidance(refusal: string, runAttempt: string): string {
   if (runAttempt === '1') return refusal
-  return `${refusal}. Attempt ${runAttempt} lacks the evidence of jobs it did not re-run and never reuses an earlier attempt's: partial reruns are unsupported, use "Re-run all jobs" on the same SHA (gh run rerun without --failed)`
+  return `${refusal}. Attempt ${runAttempt} accepts only its own evidence, never an earlier attempt's, so a rerun of only the failed jobs cannot pass: if it was one, use "Re-run all jobs" on the same SHA (gh run rerun without --failed)`
 }
 
 /** Refuses a download whose entries are not exactly the expected ones, in any order. */
@@ -43,9 +44,7 @@ export function requireInventory(
   const entries = downloadedEntries(dir)
   if (JSON.stringify(entries.sort()) === JSON.stringify([...expected].sort())) return
   throw new Error(
-    expected.every((name) => entries.includes(name))
-      ? refusal
-      : missingEvidence(refusal, runAttempt),
+    expected.every((name) => entries.includes(name)) ? refusal : rerunGuidance(refusal, runAttempt),
   )
 }
 
