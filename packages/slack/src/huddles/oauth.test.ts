@@ -16,6 +16,14 @@ const subject: HuddleSubject = {
   membershipId: 'member',
   consentId: 'consent',
 }
+const approval = {
+  teamId: subject.teamId,
+  canvasId: 'F123',
+  transcriptId: 'F456',
+  channelId: 'D1',
+  startedAt: 1700000000000,
+  participantIds: [subject.slackUserId],
+}
 const granted = () => ({
   ok: true,
   app_id: 'A123',
@@ -26,7 +34,7 @@ const granted = () => ({
 })
 
 async function setup(
-  responder: (url: URL, init: RequestInit) => Response,
+  responder: (url: URL, init: RequestInit) => Response | Promise<Response>,
   active = async () => true,
 ) {
   const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, [
@@ -150,11 +158,11 @@ describe('personal huddle authorization', () => {
     const result = await slack.connect(subject, 'code')
     if (result.status !== 'ok') throw new Error('connect failed')
     expect(
-      await slack.read(result.value, {
-        canvasId: 'F123',
-        transcriptId: 'F456',
-        approvedChannelIds: [],
-      }),
+      await slack.read(
+        result.value,
+        { canvasId: 'F123', transcriptId: 'F456', approvedChannelIds: [] },
+        approval,
+      ),
     ).toMatchObject({ status: 'permanent', code: 'installation_unavailable' })
     expect(checks).toBe(2)
     expect(fetch).toHaveBeenCalledTimes(2)
@@ -162,6 +170,92 @@ describe('personal huddle authorization', () => {
     expect(String(url)).toContain('/api/files.info?file=F123')
     expect(init?.method).toBe('GET')
     expect(init?.body).toBeUndefined()
+  })
+
+  it('verifies the bound personal identity and refuses revoked or uncertain credentials', async () => {
+    let answer: Record<string, unknown> = { ok: true, team_id: 'T123', user_id: 'U123' }
+    const { slack, fetch } = await setup((url) =>
+      Response.json(url.pathname.endsWith('oauth.v2.access') ? granted() : answer),
+    )
+    const result = await slack.connect(subject, 'code')
+    if (result.status !== 'ok') throw new Error('connect failed')
+    expect(await slack.verify(result.value)).toEqual({ status: 'ok', value: true })
+    expect(String(fetch.mock.calls[1]?.[0])).toBe('https://slack.com/api/auth.test')
+    expect(fetch.mock.calls[1]?.[1]).toMatchObject({
+      method: 'POST',
+      body: '',
+      headers: { authorization: `Bearer ${credential}` },
+    })
+    for (const invalid of [
+      { ok: true, team_id: 'T999', user_id: 'U123' },
+      { ok: true, team_id: 'T123', user_id: 'U999' },
+      { ok: true, team_id: 'T123' },
+      { ok: true, team_id: 'T123', user_id: 'U123', bot_id: 'B123' },
+    ]) {
+      answer = invalid
+      expect(await slack.verify(result.value)).toMatchObject({
+        status: 'permanent',
+        code: 'identity_invalid',
+      })
+    }
+    answer = { ok: false, error: 'token_revoked' }
+    expect(await slack.verify(result.value)).toMatchObject({
+      status: 'permanent',
+      code: 'auth_revoked',
+    })
+  })
+
+  it('aborts an in-flight verification and refuses a request after the deadline', async () => {
+    let start!: () => void
+    const started = new Promise<void>((resolve) => {
+      start = resolve
+    })
+    const { slack, fetch } = await setup((url, init) => {
+      if (url.pathname.endsWith('oauth.v2.access')) return Response.json(granted())
+      start()
+      return new Promise<Response>((_resolve, reject) => {
+        init.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+      })
+    })
+    const result = await slack.connect(subject, 'code')
+    if (result.status !== 'ok') throw new Error('connect failed')
+    const controller = new AbortController()
+    const verification = slack.verify(result.value, controller.signal)
+    await started
+    controller.abort()
+    expect(await verification).toMatchObject({ status: 'retryable', code: 'network_error' })
+    expect(await slack.verify(result.value, controller.signal)).toMatchObject({
+      status: 'retryable',
+      code: 'network_error',
+    })
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not start the next read after cancellation during a provider response', async () => {
+    const controller = new AbortController()
+    const { slack, fetch } = await setup((url) => {
+      if (url.pathname.endsWith('oauth.v2.access')) return Response.json(granted())
+      controller.abort()
+      return Response.json({
+        ok: true,
+        file: { id: 'F123', is_huddle_canvas: true, huddle_transcript_file_id: 'F456' },
+      })
+    })
+    const result = await slack.connect(subject, 'code')
+    if (result.status !== 'ok') throw new Error('connect failed')
+    expect(
+      await slack.read(
+        result.value,
+        {
+          canvasId: 'F123',
+          transcriptId: 'F456',
+          approvedChannelIds: [],
+          signal: controller.signal,
+        },
+        approval,
+      ),
+    ).toMatchObject({ status: 'retryable', code: 'network_error' })
+    expect(fetch).toHaveBeenCalledTimes(2)
   })
 
   it('does not disclose provider errors', async () => {

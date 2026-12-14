@@ -1,7 +1,12 @@
 import type { SlackOutcome } from '../types'
 import type { Attendance, Context, Timing } from './projection'
+import { shareRoots } from './shares'
 import type { HuddleCall, HuddleRead, HuddleSubject } from './types'
-import { absent, agree, type ObjectValue, record, seconds, userId } from './values'
+import { agree, fileId, type ObjectValue, record, seconds, userId } from './values'
+
+// Only a complete lookup with no linked room (null) can be skipped in favour of another share.
+const unresolved = { status: 'ok', value: false } as const
+type Search = SlackOutcome<Attendance | null | false>
 
 function roster(value: unknown): string[] | null {
   if (!Array.isArray(value) || value.length === 0 || value.length > 1000 || !value.every(userId))
@@ -31,45 +36,53 @@ function fileAttendance(context: Context): Attendance | null | false {
     return false
   const participants = canvasRoster ?? transcriptRoster
   if (!participants) return null
-  if (timing.canvasEnd == null && timing.transcriptEnd == null) return false
-  return {
-    participants,
-    huddleStart: seconds(timing.canvasStart) ?? seconds(timing.transcriptStart) ?? timing.start,
-  }
+  const huddleStart = seconds(timing.canvasStart) ?? seconds(timing.transcriptStart)
+  const huddleEnd = seconds(timing.canvasEnd) ?? seconds(timing.transcriptEnd)
+  if (!(huddleStart && huddleEnd)) return null
+  return { participants, huddleStart, huddleEnd }
 }
 
-function collectRoots(entries: unknown, roots: Set<string>): boolean {
-  if (entries == null) return true
-  if (!Array.isArray(entries) || entries.length > 100) return false
-  for (const entry of entries) {
-    const timestamp = record(entry)?.thread_ts
-    if (timestamp == null) continue
-    if (
-      typeof timestamp !== 'string' ||
-      !/^[0-9]+\.[0-9]+$/.test(timestamp) ||
-      !Number.isFinite(Number(timestamp))
+export function evidenceMatches(context: Context, attendance: Attendance): boolean {
+  const direct = fileAttendance(context)
+  if (direct === false) return false
+  const { timing } = context
+  if (
+    !(
+      agree(timing.canvasStart, attendance.huddleStart) &&
+      agree(timing.transcriptStart, attendance.huddleStart) &&
+      agree(timing.canvasEnd, attendance.huddleEnd) &&
+      agree(timing.transcriptEnd, attendance.huddleEnd)
+    ) ||
+    (timing.start !== null &&
+      (timing.start < attendance.huddleStart || timing.start > attendance.huddleEnd))
+  )
+    return false
+  const data = record(context.transcript.huddle_transcription)
+  if (data?.date_end != null && data.date_end !== attendance.huddleEnd) return false
+  const rosterValues = [
+    context.canvas.huddle_participant_ids,
+    context.transcript.huddle_participant_ids,
+  ]
+  return rosterValues.every((value) => {
+    if (value == null) return true
+    const participants = roster(value)
+    return (
+      !!participants &&
+      participants.length === attendance.participants.length &&
+      participants.every((id, i) => id === attendance.participants[i])
     )
-      return false
-    roots.add(timestamp)
-  }
-  return true
-}
-
-// Share timestamps locate roots but cannot prove origin or attendance.
-function shareRoots(canvas: ObjectValue, channel: string): string[] | false {
-  const shares = record(canvas.shares)
-  const roots = new Set<string>()
-  for (const visibility of ['private', 'public']) {
-    if (!collectRoots(record(shares?.[visibility])?.[channel], roots)) return false
-  }
-  if (roots.size > 3) return false
-  return [...roots]
+  })
 }
 
 function roomTimes(room: ObjectValue, timing: Timing): number | null {
   const start = seconds(room.date_start)
   const end = seconds(room.date_end)
-  if (!(start && end) || start > timing.start || end < timing.start) return null
+  if (
+    !(start && end) ||
+    start > end ||
+    (timing.start !== null && (start > timing.start || end < timing.start))
+  )
+    return null
   if (
     !(
       agree(timing.canvasStart, start) &&
@@ -122,7 +135,7 @@ function roomAttendance(
   const huddleStart = roomTimes(room, context.timing)
   if (!(huddleStart && roomRoot(message, room, root, huddleStart))) return null
   const participants = roster(room.participant_history)
-  return participants ? { participants, huddleStart } : null
+  return participants ? { participants, huddleStart, huddleEnd: room.date_end as number } : null
 }
 
 function completeHistory(history: ObjectValue): unknown[] | null {
@@ -137,28 +150,85 @@ function completeHistory(history: ObjectValue): unknown[] | null {
   return history.messages
 }
 
-function historyAttendance(
-  history: ObjectValue,
+function ordinaryShare(message: ObjectValue, context: Context) {
+  return (
+    record(context.transcript.huddle_transcription)?.channel_id === context.channel &&
+    message.type === 'message' &&
+    (message.subtype == null || message.subtype === 'file_share') &&
+    message.room == null
+  )
+}
+
+function rootMessage(messages: unknown[], root: string) {
+  let message: ObjectValue | null = null
+  for (const raw of messages) {
+    const candidate = record(raw)
+    if (candidate?.ts !== root) continue
+    if (message || candidate.hidden || !agree(candidate.thread_ts, root)) return null
+    message = candidate
+  }
+  return message
+}
+
+function exactAttendance(
+  messages: unknown[],
+  root: string,
   context: Context,
   subject: HuddleSubject,
   input: HuddleRead,
-  root: string | null,
+  provenTeam: unknown,
 ): Attendance | null | false {
-  const messages = completeHistory(history)
-  if (!messages) return false
+  const message = rootMessage(messages, root)
+  if (!(message && agree(message.channel, context.channel))) return false
+  if ((message.team ?? provenTeam) !== subject.teamId) return false
+  if (ordinaryShare(message, context)) return null
+  if (
+    message.subtype !== 'huddle_thread' ||
+    message.team !== subject.teamId ||
+    message.channel !== context.channel
+  )
+    return false
+  const room = record(message.room)
+  if (
+    room?.thread_root_ts !== root ||
+    !Array.isArray(room.attached_file_ids) ||
+    !room.attached_file_ids.every(fileId)
+  )
+    return false
+  if (!room.attached_file_ids.includes(input.canvasId)) return null
+  return roomAttendance(message, room, context, subject, root) ?? false
+}
+
+function windowAttendance(
+  messages: unknown[],
+  context: Context,
+  subject: HuddleSubject,
+  input: HuddleRead,
+): Attendance | null | false {
   let match: Attendance | null = null
   for (const raw of messages) {
     const message = record(raw)
     if (message?.subtype !== 'huddle_thread') continue
-    if (root !== null && message.ts !== root) continue
     const room = record(message.room)
     if (!(room && Array.isArray(room.attached_file_ids))) return false
     if (!room.attached_file_ids.includes(input.canvasId)) continue
-    const attendance = roomAttendance(message, room, context, subject, root)
+    const attendance = roomAttendance(message, room, context, subject, null)
     if (!attendance || match) return false
     match = attendance
   }
   return match
+}
+
+function historyQuery(context: Context, root: string | null) {
+  const anchor = root === null ? context.timing.start : Number(root)
+  if (anchor === null) return null
+  const radius = root === null ? 60 : 1
+  return {
+    channel: context.channel,
+    oldest: String(Math.max(0, anchor - radius)),
+    latest: String(anchor + radius),
+    limit: '100',
+  }
 }
 
 async function searchRoots(
@@ -167,21 +237,22 @@ async function searchRoots(
   subject: HuddleSubject,
   input: HuddleRead,
   roots: readonly (string | null)[],
-): Promise<SlackOutcome<Attendance | null>> {
+  provenTeam: unknown,
+): Promise<Search> {
   let match: Attendance | null = null
   // Inspect only huddle metadata; ordinary message text and blocks are ignored.
   for (const root of roots) {
-    const anchor = root === null ? context.timing.start : Number(root)
-    const radius = root === null ? 60 : 1
-    const history = await call('conversations.history', {
-      channel: context.channel,
-      oldest: String(Math.max(0, anchor - radius)),
-      latest: String(anchor + radius),
-      limit: '100',
-    })
+    const query = historyQuery(context, root)
+    if (!query) return unresolved
+    const history = await call('conversations.history', query)
     if (history.status !== 'ok') return history
-    const attendance = historyAttendance(history.value, context, subject, input, root)
-    if (attendance === false || (attendance && match)) return absent()
+    const messages = completeHistory(history.value)
+    if (!messages) return unresolved
+    const attendance =
+      root === null
+        ? windowAttendance(messages, context, subject, input)
+        : exactAttendance(messages, root, context, subject, input, provenTeam)
+    if (attendance === false || (attendance && match)) return unresolved
     if (attendance) match = attendance
   }
   return { status: 'ok', value: match }
@@ -192,11 +263,31 @@ export async function findAttendance(
   context: Context,
   subject: HuddleSubject,
   input: HuddleRead,
-): Promise<SlackOutcome<Attendance | null>> {
+  conversation: ObjectValue,
+): Promise<Search> {
   const direct = fileAttendance(context)
-  if (direct === false) return absent()
-  if (direct) return { status: 'ok', value: direct }
+  if (direct === false) return unresolved
+  const team =
+    conversation.context_team_id ??
+    conversation.team_id ??
+    context.transcript.team_id ??
+    context.canvas.team_id
+  if (
+    direct &&
+    team === subject.teamId &&
+    record(context.transcript.huddle_transcription)?.channel_id === context.channel
+  )
+    return evidenceMatches(context, direct) ? { status: 'ok', value: direct } : unresolved
   const roots = shareRoots(context.canvas, context.channel)
-  if (roots === false) return absent()
-  return searchRoots(call, context, subject, input, roots.length ? roots : [null])
+  if (roots === false) return unresolved
+  const result = await searchRoots(
+    call,
+    context,
+    subject,
+    input,
+    roots.length ? roots : [null],
+    team,
+  )
+  if (result.status !== 'ok' || !result.value) return result
+  return evidenceMatches(context, result.value) ? result : unresolved
 }

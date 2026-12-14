@@ -3,6 +3,8 @@ import { basename, join } from 'node:path'
 import {
   type ReceiptIdentity,
   readReceipt,
+  requireInventory,
+  rerunGuidance,
   validateIdentity,
   validateResults,
 } from './lib/root-gate-receipt'
@@ -187,14 +189,13 @@ export function joinTooling(
   identity: ReceiptIdentity,
   count: number,
 ) {
-  if (status !== 'success') fail('producer matrix did not succeed')
+  if (status !== 'success')
+    fail(rerunGuidance('producer matrix did not succeed', identity.runAttempt))
   const plan = toolingPlan(tasks, count)
-  const entries = readdirSync(dir).sort()
-  const expected = plan
-    .map(({ index }) => `tooling-${identity.runId}-${identity.runAttempt}-${index}`)
-    .sort()
-  if (JSON.stringify(entries) !== JSON.stringify(expected))
-    fail('tooling receipt inventory mismatch')
+  const expected = plan.map(
+    ({ index }) => `tooling-${identity.runId}-${identity.runAttempt}-${index}`,
+  )
+  requireInventory(dir, expected, 'tooling receipt inventory mismatch', identity.runAttempt)
   for (const { index } of plan) {
     const folder = join(dir, `tooling-${identity.runId}-${identity.runAttempt}-${index}`)
     validateToolingArtifact(folder, index, tasks, identity, count)
