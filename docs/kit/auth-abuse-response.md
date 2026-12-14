@@ -31,7 +31,7 @@ then `auth.handler` and settlement of the final response. The Kit lists apply as
 - **E-mail bucket (kit list):** `POST` to `sign-in/email`, `sign-in/magic-link`,
   `request-password-reset` and `send-verification-email`. These share one budget per
   address named in the body, lower-cased. An unreadable e-mail is a **400** before Better Auth.
-- **Recovery send (verified login addresses, not yet enabled).** Under ADR-0031, a password
+- **Recovery send (with `loginAddresses: { enabled: true }`).** Under ADR-0031, a password
   reset named through a User's verified secondary also spends, after admission, the e-mail
   budget of the primary it is sent to. Resets through any of the User's addresses can then lock
   out its primary for the window, as naming the primary would. A full primary budget sends
@@ -91,10 +91,13 @@ Across a window boundary, a client may briefly send up to **~2×** the configure
 Better Auth limits are Kit constants (`BA_THROTTLE_LIMIT`, `BA_GOOGLE_OAUTH_LIMIT` and
 `BA_THROTTLE_WINDOW_MS` in `@kit/auth/repos/ba-throttle`): tighten them through a Kit PR
 or a Cloudflare edge rule, per the [mount contract](./product-consumer-contract.md#better-auth-mount).
-The login address request, mounted only with its opt-in (not yet activatable), spends inside
-the operation, after validation and before recording and sending: the holder's proof budget
-(`LOGIN_ADDRESS_PROOF_LIMIT`), then the `ba-auth-email` bucket of the requested address, the
-one the 4 paths spend for it. Neither is repaid.
+With login addresses enabled, list, request, prove and promote spend the address and session
+budgets. After validation and before sending or recording, request also spends the holder's
+proof budget (`LOGIN_ADDRESS_PROOF_LIMIT`), then the `ba-auth-email` bucket of the requested
+address, shared with the four paths above. Neither is repaid. A promotion refused with
+`RECOVERY_IN_PROGRESS` is waiting for a reset handoff, not a budget refill. Retry after the
+send finishes. If the Worker stopped during delivery, the reservation lasts until one reset
+token lifetime after the token's expiry.
 The others are constants in `apps/example-api` (no env overrides in this epic).
 
 ### Client address (`clientIp`)

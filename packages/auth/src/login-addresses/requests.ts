@@ -1,6 +1,6 @@
 /**
  * Pending requests and proof completion over the `login_addresses` set (ADR-0031 D3 rule 3, D4).
- * Internal Kit writers: no App reaches them before the opt-in ships.
+ * Internal Kit writers, reached only through the opt-in's holder operations.
  */
 import { type AnyColumn, and, asc, eq, gt, type SQL, sql } from 'drizzle-orm'
 import { baUser } from '../better-auth-schema'

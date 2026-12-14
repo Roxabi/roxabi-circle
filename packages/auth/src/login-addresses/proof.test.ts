@@ -18,6 +18,7 @@ import {
   loginAddressRows,
   storeWithLoginAddresses,
 } from '../test/login-address-stores'
+import type { LoginAddressesOption } from './composition'
 
 const invalid = { code: 'ADDRESS_PROOF_INVALID' }
 
@@ -279,8 +280,12 @@ describe('login address proof on the Kit mount', () => {
   })
 })
 
-describe('default composition', () => {
-  it('createBetterAuth mounts no address operation', async () => {
+describe('without the opt-in', () => {
+  it.each([
+    ['no loginAddresses option', {}],
+    ['enabled false', { loginAddresses: { enabled: false } as unknown as LoginAddressesOption }],
+    ['enabled "true"', { loginAddresses: { enabled: 'true' } as unknown as LoginAddressesOption }],
+  ])('createBetterAuth mounts no address operation (%s)', async (_, option) => {
     const sqlite = storeWithLoginAddresses()
     const mount = loginAddressMount(sqlite)
     const ada = await mount.holder('ada@example.test')
@@ -290,11 +295,13 @@ describe('default composition', () => {
       baseURL: origin,
       trustedOrigins: [origin],
       useSecureCookies: false,
+      ...option,
     })
     for (const [method, path] of [
       ['GET', '/login-addresses'],
       ['POST', '/login-addresses/request'],
       ['POST', '/login-addresses/prove'],
+      ['POST', '/login-addresses/promote'],
     ] as const) {
       const response = await plain.handler(
         new Request(`${origin}/api/auth${path}`, {

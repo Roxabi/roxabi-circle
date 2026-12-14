@@ -7,7 +7,7 @@ import { createSqliteD1 } from '@kit/db/testing'
 import { createEmailPort } from '@kit/email'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AuthEmailPort } from '../auth-email'
-import { composeBetterAuth } from '../better-auth-factory'
+import { createBetterAuth } from '../better-auth-factory'
 import { hashApiKey } from '../keys'
 import { BA_THROTTLE_LIMIT, BA_THROTTLE_WINDOW_MS } from '../repos/ba-throttle'
 import { assertRateLimit } from '../repos/rate-limit'
@@ -17,7 +17,9 @@ import {
   storeWithLoginAddresses,
   storeWithoutLoginAddresses,
 } from '../test/login-address-stores'
+import type { LoginAddressesOption } from './composition'
 import { LOGIN_ADDRESS_PROOF_LIMIT } from './plugin'
+import type { AddressProofRenderer } from './proof-mail'
 
 afterEach(() => vi.restoreAllMocks())
 
@@ -206,6 +208,7 @@ describe('only the holder, in a fresh browser session', () => {
     expect(await mount.list(ada.cookie)).toMatchObject(refused)
     expect(await mount.requestAddress(ada.cookie, 'ada.other@example.test')).toMatchObject(refused)
     expect(await mount.prove(ada.cookie, token)).toMatchObject(refused)
+    expect(await mount.promote(ada.cookie, 'ada.work@example.test')).toMatchObject(refused)
 
     sqlite.prepare('DELETE FROM impersonation_sessions').run()
     const represented = await mount.signIn('ada@example.test')
@@ -216,6 +219,7 @@ describe('only the holder, in a fresh browser session', () => {
       )
       .run(representedId, actor.id, ada.id, Date.now() + 60_000)
     expect(await mount.prove(represented, token)).toMatchObject(refused)
+    expect(await mount.promote(represented, 'ada.work@example.test')).toMatchObject(refused)
     expect(mount.sent).toHaveLength(1)
     // The holder's own session still completes the proof.
     expect(await mount.prove(ada.cookie, token)).toMatchObject({ status: 200 })
@@ -230,38 +234,86 @@ describe('only the holder, in a fresh browser session', () => {
       headers: { authorization: 'Bearer synthetic-key' },
     })
     expect(bearer.status).toBe(401)
+    const bearerPromotion = await mount.call('POST', '/login-addresses/promote', {
+      cookie: ada.cookie,
+      body: { email: 'ada@example.test' },
+      headers: { authorization: 'Bearer synthetic-key' },
+    })
+    expect(bearerPromotion.status).toBe(401)
     expect((await mount.call('GET', '/login-addresses')).status).toBe(401)
     sqlite.prepare('UPDATE "user" SET disabled = 1 WHERE id = ?').run(ada.id)
     expect((await mount.requestAddress(ada.cookie, 'ada.work@example.test')).status).toBe(401)
+    expect((await mount.promote(ada.cookie, 'ada@example.test')).status).toBe(401)
     expect(mount.sent).toEqual([])
   })
 
-  it('requires a fresh session to request, not to list or prove', async () => {
+  it('requires a fresh session to request and promote, not to list or prove', async () => {
     const sqlite = storeWithLoginAddresses()
     const mount = loginAddressMount(sqlite)
     const ada = await mount.holder('ada@example.test')
     await mount.requestAddress(ada.cookie, 'ada.work@example.test')
+    const token = proofToken(mount.sent[0])
     sqlite.prepare('UPDATE session SET created_at = ?').run(Date.now() - 2 * 86_400_000)
-    expect(await mount.requestAddress(ada.cookie, 'ada.other@example.test')).toMatchObject({
-      status: 403,
-      body: { code: 'SESSION_NOT_FRESH' },
-    })
+    const stale = { status: 403, body: { code: 'SESSION_NOT_FRESH' } }
+    expect(await mount.requestAddress(ada.cookie, 'ada.other@example.test')).toMatchObject(stale)
     expect((await mount.list(ada.cookie)).status).toBe(200)
-    expect(await mount.prove(ada.cookie, proofToken(mount.sent[0]))).toMatchObject({ status: 200 })
+    expect(await mount.prove(ada.cookie, token)).toMatchObject({ status: 200 })
+    // A verified secondary now, yet a stale session cannot make it the primary.
+    expect(await mount.promote(ada.cookie, 'ada.work@example.test')).toMatchObject(stale)
+    expect(sqlite.prepare('SELECT email FROM "user"').pluck().get()).toBe('ada@example.test')
+  })
+})
+
+describe('the loginAddresses opt-in at the factory call', () => {
+  const base = () => ({
+    database: createSqliteD1(storeWithLoginAddresses()),
+    secret: 'x'.repeat(40),
+    baseURL: origin,
+    trustedOrigins: [origin],
   })
 
-  it('cannot be composed without a mail port', () => {
-    const sqlite = storeWithLoginAddresses()
+  it('cannot be constructed without a mail port', () => {
+    expect(() => createBetterAuth({ ...base(), loginAddresses: { enabled: true } })).toThrow(
+      'loginAddresses requires emailPort and emailConfig',
+    )
+  })
+
+  it('refuses a proof renderer that is not a function', () => {
+    const port: AuthEmailPort = { send: async () => ({ ok: true, transport: 'test' }) }
+    const emailConfig = {
+      productName: 'Example',
+      fallbackLocale: 'en' as const,
+      resolveRecipientLocale: () => undefined,
+    }
     expect(() =>
-      composeBetterAuth(
-        {
-          database: createSqliteD1(sqlite),
-          secret: 'x'.repeat(40),
-          baseURL: origin,
-          trustedOrigins: [origin],
-        },
-        { loginAddressProofs: {} },
-      ),
-    ).toThrow('login address proofs require emailPort and emailConfig')
+      createBetterAuth({
+        ...base(),
+        emailPort: port,
+        emailConfig,
+        loginAddresses: { enabled: true, renderProof: 'template' as never },
+      }),
+    ).toThrow('loginAddresses.renderProof must be a function when configured')
+  })
+
+  it('needs no mail port while it is off', () => {
+    const off = { enabled: false } as unknown as { enabled: true }
+    expect(() => createBetterAuth({ ...base(), loginAddresses: off })).not.toThrow()
+  })
+
+  it('pins the opt-in and its renderer at the call', async () => {
+    const sqlite = storeWithLoginAddresses()
+    const option: LoginAddressesOption = {
+      enabled: true,
+      renderProof: () => ({ subject: 'Pinned', text: 'Pinned', html: '<p>Pinned</p>' }),
+    }
+    const mount = loginAddressMount(sqlite, { loginAddresses: option })
+    // Edits after the call reach neither the operations nor the renderer.
+    const later: AddressProofRenderer = () => ({ subject: 'Later', text: 'Later', html: '' })
+    Object.assign(option, { enabled: false, renderProof: later })
+    const ada = await mount.holder('ada@example.test')
+    expect(await mount.requestAddress(ada.cookie, 'ada.work@example.test')).toMatchObject({
+      status: 200,
+    })
+    expect(mount.sent.map((mail) => mail.subject)).toEqual(['Pinned'])
   })
 })

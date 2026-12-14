@@ -1,7 +1,6 @@
 /**
- * Holder operations on the Better Auth mount (ADR-0031 D4, D6, D8): `list`, `request` and `prove`.
- * Composed only through the internal Kit composition; no public option reaches them before the
- * whole lifecycle ships (ADR-0031 D9).
+ * Holder operations on the Better Auth mount (ADR-0031 D4–D6, D8): `list`, `request`, `prove` and
+ * `promote`. Composed only by the `loginAddresses` opt-in, with the rest of the lifecycle (D9).
  *
  * Each accepts only the holder's own browser session: a request with an `Authorization` header,
  * under Impersonation or under Organization representation is refused. Errors and logs carry
@@ -23,6 +22,7 @@ import { emailBudgetKey } from '../policy/email-budget'
 import { BA_THROTTLE_LIMIT, BA_THROTTLE_WINDOW_MS } from '../repos/ba-throttle'
 import type { KitRepoDb } from '../repos/db-type'
 import { assertRateLimit } from '../repos/rate-limit'
+import { promoteLoginAddress } from './promotion'
 import {
   ADDRESS_PROOF_EXPIRES_IN_SEC,
   type AddressProofRenderer,
@@ -40,16 +40,13 @@ import { loginAddressKey } from './schema'
 /** Proof sends per holder per {@link BA_THROTTLE_WINDOW_MS}, across addresses and sessions (D8). */
 export const LOGIN_ADDRESS_PROOF_LIMIT = 5
 
-export type LoginAddressProofOptions = {
-  /** Dedicated proof renderer; the Kit template otherwise. `emailConfig.render` never gets a proof. */
-  renderProof?: AddressProofRenderer
-}
-
 type Dependencies = {
   db: KitRepoDb
   emailPort: AuthEmailPort
   emailConfig: AuthEmailConfig
   tokenHref: TokenHrefPolicy
+  /** Dedicated proof renderer; the Kit template otherwise. `emailConfig.render` never gets a proof. */
+  renderProof: AddressProofRenderer | undefined
 }
 
 type HolderContext = {
@@ -161,7 +158,7 @@ async function spendProofBudgets(db: KitRepoDb, userId: string, address: string)
   }
 }
 
-export function loginAddressProofPlugin(options: LoginAddressProofOptions, deps: Dependencies) {
+export function loginAddressProofPlugin(deps: Dependencies) {
   const { db } = deps
   return {
     id: 'kit-login-address-proofs',
@@ -194,7 +191,7 @@ export function loginAddressProofPlugin(options: LoginAddressProofOptions, deps:
               email: address,
               url,
               emailConfig: deps.emailConfig,
-              render: options.renderProof,
+              render: deps.renderProof,
               ...deps.tokenHref,
             })
           } catch {
@@ -235,6 +232,42 @@ export function loginAddressProofPlugin(options: LoginAddressProofOptions, deps:
             throw refuse('CONFLICT', 'ADDRESS_UNAVAILABLE', 'The address is not available')
           }
           throw refuse('BAD_REQUEST', 'ADDRESS_PROOF_INVALID', 'The proof is not valid')
+        },
+      ),
+      promoteLoginAddress: createAuthEndpoint(
+        '/login-addresses/promote',
+        {
+          method: 'POST',
+          use: [freshSessionMiddleware],
+          requireHeaders: true,
+          body: z.object({ email: z.string() }),
+        },
+        async (ctx) => {
+          const userId = await holder(ctx, db)
+          // The stored form (D3); an address outside the supported set is held by nobody.
+          const address = loginAddressKey(ctx.body.email)
+          if (!address) throw refuse('BAD_REQUEST', 'ADDRESS_INVALID', 'The address is not valid')
+          // The state request reads: without both modules of the set, nothing is promoted (D9, D10).
+          const own = await holderState(db, userId)
+          if (!own.primary.verified) {
+            throw refuse('FORBIDDEN', 'PRIMARY_NOT_VERIFIED', 'Verify the primary address first')
+          }
+          if (own.secondaries.some((held) => held.address === address)) {
+            // The write checks every condition again; this read only answers clearly.
+            const outcome = await promoteLoginAddress(db, { userId, address, now: Date.now() })
+            if (outcome.ok)
+              return ctx.json({ address: outcome.address, kind: 'primary', verified: true })
+            if (outcome.reason === 'recovery-in-progress') {
+              // Temporary: a reset is being handed to its primary; nothing was written (D7).
+              throw refuse('CONFLICT', 'RECOVERY_IN_PROGRESS', 'A password reset is in progress')
+            }
+          }
+          // Not, or no longer, a secondary of this verified holder. Never says who holds it (D6).
+          throw refuse(
+            'CONFLICT',
+            'ADDRESS_NOT_SECONDARY',
+            'The address is not a verified secondary',
+          )
         },
       ),
     },

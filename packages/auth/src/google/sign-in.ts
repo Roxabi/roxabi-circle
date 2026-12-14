@@ -5,6 +5,7 @@ import { eq, exists, or } from 'drizzle-orm'
 import type { BetterAuthTables } from '../better-auth-schema'
 import { isAccountActive } from '../repos/account-state'
 import type { KitRepoDb } from '../repos/db-type'
+import { userLoginAddress } from '../repos/login-addresses'
 import { GOOGLE_ISSUER, type GoogleAdmission, type GoogleAdmissionHook } from './admission'
 
 export type GoogleSignInOptions = {
@@ -178,15 +179,29 @@ function googleUserPolicy(
   store: () => KitRepoDb,
   tables: BetterAuthTables,
   admission: GoogleAdmission | undefined,
+  loginAddresses: boolean,
 ): NonNullable<BetterAuthOptions['user']> {
+  /**
+   * With the login address opt-in, a linked Account keeps reaching its User when its verified
+   * Google email is a secondary of that User (ADR-0031 D7). Linking matches the primary only, and
+   * another User's address never matches. Read only once the primary missed.
+   */
+  async function isOwnSecondary(id: string, email: string, linking: boolean) {
+    if (!loginAddresses || linking) return false
+    return (await userLoginAddress(store(), id, email))?.kind === 'secondary'
+  }
+
   async function checkExisting(
     id: string | undefined,
     email: string | undefined,
     linking: boolean,
   ) {
     const existing = id ? await findExistingGoogleUser(store(), tables, id) : undefined
-    if (!existing?.active) return { error: 'account_inactive' }
-    if (existing.email.toLowerCase() !== email?.toLowerCase()) {
+    if (!(id && existing?.active)) return { error: 'account_inactive' }
+    if (
+      existing.email.toLowerCase() !== email?.toLowerCase() &&
+      !(email && (await isOwnSecondary(id, email, linking)))
+    ) {
       return { error: 'google_email_mismatch' }
     }
     if (linking && !existing.emailVerified && existing.hasPriorAccess) {
@@ -213,11 +228,12 @@ export function googleConfiguration(
   tables: BetterAuthTables,
   publicSignup: boolean,
   admission: GoogleAdmission | undefined,
+  loginAddresses: boolean,
 ) {
   if (options === undefined) return {}
   return {
     socialProviders: { google: createGoogleSignIn(options, admission !== undefined) },
-    user: googleUserPolicy(store, tables, admission),
+    user: googleUserPolicy(store, tables, admission, loginAddresses),
     account: {
       accountLinking: {
         enabled: true,
