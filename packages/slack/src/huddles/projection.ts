@@ -1,4 +1,4 @@
-import type { HuddleDocument, HuddleRead, HuddleSubject } from './types'
+import type { HuddleDocument, HuddleProof, HuddleRead, HuddleSubject } from './types'
 import { agree, channelId, fileId, type ObjectValue, record, seconds, userId } from './values'
 
 const MAX_LINES = 10_000
@@ -6,19 +6,19 @@ const MAX_TEXT = 1_000_000
 
 type Line = HuddleDocument['lines'][number]
 export type Timing = {
-  start: number
+  start: number | null
   canvasStart: unknown
   transcriptStart: unknown
   canvasEnd: unknown
   transcriptEnd: unknown
 }
-export type Attendance = { participants: string[]; huddleStart: number }
+export type Attendance = { participants: string[]; huddleStart: number; huddleEnd: number }
 export type Context = {
   canvas: ObjectValue
   transcript: ObjectValue
   channel: string
   timing: Timing
-  lines: Line[]
+  lines: Line[] | null
 }
 
 function clean(value: string): string {
@@ -68,39 +68,40 @@ export function validTranscript(
   )
 }
 
-function validStart(value: unknown, start: number): boolean {
-  return value == null || (seconds(value) !== null && (value as number) <= start)
-}
-function validEnd(value: unknown, start: number): boolean {
-  return value == null || (seconds(value) !== null && (value as number) >= start)
+function validTime(value: unknown): boolean {
+  return value == null || seconds(value) !== null
 }
 
 function timingFrom(
   canvas: ObjectValue,
   transcript: ObjectValue,
-  data: ObjectValue,
+  data: ObjectValue | null,
 ): Timing | null {
-  const start = seconds(data.date_start)
-  if (!start) return null
+  const start = seconds(data?.date_start)
   const canvasStart = canvas.huddle_date_start
   const transcriptStart = transcript.huddle_date_start
   const canvasEnd = canvas.huddle_date_end
-  const transcriptEnd = transcript.huddle_date_end ?? data.date_end
+  const transcriptEnd = transcript.huddle_date_end
+  const actualStart = seconds(canvasStart) ?? seconds(transcriptStart)
+  const actualEnd = seconds(canvasEnd) ?? seconds(transcriptEnd)
   if (
     !(
-      validStart(canvasStart, start) &&
-      validStart(transcriptStart, start) &&
-      agree(canvasStart, transcriptStart)
-    )
-  )
-    return null
-  if (
-    !(
-      agree(transcript.huddle_date_end, data.date_end) &&
-      validEnd(canvasEnd, start) &&
-      validEnd(transcriptEnd, start) &&
+      [
+        canvasStart,
+        transcriptStart,
+        canvasEnd,
+        transcriptEnd,
+        data?.date_start,
+        data?.date_end,
+      ].every(validTime) &&
+      agree(canvasStart, transcriptStart) &&
       agree(canvasEnd, transcriptEnd)
-    )
+    ) ||
+    (actualStart !== null && actualEnd !== null && actualStart > actualEnd) ||
+    (start !== null && actualStart !== null && actualStart > start) ||
+    (start !== null && actualEnd !== null && actualEnd < start) ||
+    !agree(data?.date_end, actualEnd) ||
+    (start !== null && (seconds(data?.date_end) ?? start) < start)
   )
     return null
   return { start, canvasStart, transcriptStart, canvasEnd, transcriptEnd }
@@ -128,13 +129,20 @@ function transcriptLines(value: unknown): Line[] | null {
   return lines
 }
 
-export function contextFrom(canvas: ObjectValue, transcript: ObjectValue): Context | null {
-  const data = record(transcript.huddle_transcription)
-  if (!(data && channelId(data.channel_id))) return null
+export function contextFrom(
+  canvas: ObjectValue,
+  transcript: ObjectValue,
+  channel: string,
+  withLines = false,
+): Context | null {
+  const rawData = transcript.huddle_transcription
+  const data = record(rawData)
+  if (rawData != null && !data) return null
+  if (data?.channel_id != null && data.channel_id !== channel) return null
   const timing = timingFrom(canvas, transcript, data)
-  const lines = transcriptLines(data.lines)
-  if (!(timing && lines)) return null
-  return { canvas, transcript, channel: data.channel_id, timing, lines }
+  const lines = withLines ? transcriptLines(data?.lines) : null
+  if (!timing || (withLines && !lines)) return null
+  return { canvas, transcript, channel, timing, lines }
 }
 
 export function conversationKind(
@@ -164,17 +172,30 @@ export function conversationKind(
   return null
 }
 
-export function documentFrom(
+export function proofFrom(
   context: Context,
   attendance: Attendance | null,
   kind: HuddleDocument['conversation'],
   subject: HuddleSubject,
   input: HuddleRead,
-): HuddleDocument | null {
+): HuddleProof | null {
+  if (!attendance?.participants.includes(subject.slackUserId)) return null
+  return {
+    teamId: subject.teamId,
+    canvasId: input.canvasId,
+    transcriptId: input.transcriptId,
+    channelId: context.channel,
+    conversation: kind,
+    startedAt: attendance.huddleStart * 1000,
+    participantIds: attendance.participants,
+  }
+}
+
+export function documentFrom(context: Context, proof: HuddleProof): HuddleDocument | null {
   if (
-    !attendance?.participants.includes(subject.slackUserId) ||
+    !context.lines ||
     context.lines.some(
-      (line) => line.userId !== null && !attendance.participants.includes(line.userId),
+      (line) => line.userId !== null && !proof.participantIds.includes(line.userId),
     )
   )
     return null
@@ -182,14 +203,5 @@ export function documentFrom(
     typeof context.canvas.title === 'string' && context.canvas.title.length <= 1000
       ? clean(context.canvas.title)
       : ''
-  return {
-    canvasId: input.canvasId,
-    transcriptId: input.transcriptId,
-    channelId: context.channel,
-    conversation: kind,
-    startedAt: attendance.huddleStart * 1000,
-    title,
-    participantIds: attendance.participants,
-    lines: context.lines,
-  }
+  return { ...proof, title, lines: context.lines }
 }

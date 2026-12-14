@@ -4,6 +4,8 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 
 ## Unreleased
 
+## unkillable-kit/v0.35.0 — 2026-12-14
+
 ### Authentication
 
 - **Product action:** The `login_addresses` set gains the `login_address_requests` module
@@ -74,6 +76,17 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 - **Product action:** None unless a part warns. Then raise that App's count in
   `config/product/coverage-partitions.txt` (up to 6) or recalibrate its
   `config/product/coverage-file-weights.json` entry before the part times out.
+- Re-running only the failed jobs of a CI run is still unsupported, but no longer fails without
+  explanation. At a later attempt, a coverage merge refusal for a missing part, and a Root or
+  Tooling join refusal for a missing receipt or a failed producer, keep their cause and add that a
+  rerun of only the failed jobs cannot pass: use "Re-run all jobs" (`gh run rerun` without
+  `--failed`) on the same SHA. Evidence from earlier attempts is still never reused, and a
+  complete later attempt joins normally (go-silex/unkillable-kit#527).
+- The Root Better Auth self-test runs its release-input cases as their own Tooling task,
+  `test:root-gate-better-auth:inputs`, apart from `test:root-gate-better-auth:issuers`, so CI
+  can place them on different shards. The non-issuer probe's request matrix runs against an
+  in-process listener through the same check, and one mounted Core run remains for each
+  refusal. `better-auth:check` is unchanged (go-silex/unkillable-kit#590).
 
 ### Slack
 
@@ -86,6 +99,29 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 - **Product action:** None unless the method is passed by reference where the caller supplies a
   second argument, such as `addresses.map(slack.checkChannelAudience)`. Then wrap it as
   `(input) => slack.checkChannelAudience(input)`.
+
+### Dependencies
+
+- Update Wrangler to 4.172.1 with regenerated Worker declarations for every Kit Worker
+  (go-silex/unkillable-kit#580). The workerd 1.20261207.1 declarations add the
+  `federated_credentials` binding types (`AwsCredentialBinding`, `GcpCredentialBinding`,
+  `AnthropicCredentialBinding` and `OpenAiCredentialBinding`), type `TextEncoder.encode()` as
+  returning `Uint8Array<ArrayBuffer>`, and remove `PubSubMessage` and `JsonWebKeyWithKid`.
+  Worker uploads now include source maps by default only when the Worker enables
+  observability: the alerts Worker (`apps/example-alerts`), which disables it, no longer uploads
+  them, and the other Kit Workers are unchanged. Set `upload_source_maps = true` to keep them.
+  Wrangler configuration is unchanged.
+- **Product action:** If a Product Worker App commits its Wrangler declarations and checks them
+  with `wrangler types --check`, run `bun run types` in that App after the upgrade and commit the
+  result. Apps scaffolded by the Kit generate their declarations before each `typecheck`.
+- Separately from the Wrangler update, refresh the Kit Bun dependency group with 26 of its 27
+  updates and regenerate `bun.lock` with the pinned Bun (go-silex/unkillable-kit#734). Package
+  D1 tests now run on Miniflare 5.20261208.1 and workerd 1.20261208.1. Lefthook stays at
+  version 2.2.2, as 2.3.2 passes hook arguments to the shell unescaped. Better Auth is unchanged.
+- The Kit patch of `@hono/zod-openapi` moves to 1.6.4, whose patched module is byte-identical
+  to that of 1.6.3; Worker entry bundles still hold only the English Zod locale.
+- **Product action:** A Product App that pins `@hono/zod-openapi` to exactly 1.6.3 no longer gets
+  the Kit patch. Update it to 1.6.4 to keep the smaller Worker bundle.
 
 ## unkillable-kit/v0.34.1 — 2026-12-12
 

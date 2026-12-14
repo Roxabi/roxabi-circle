@@ -78,7 +78,7 @@
     "test:zod-entry-init": "bun --no-env-file --config=config/kit/bunfig.gates.toml --no-install run --preload ./scripts/kit/lib/hermetic-git-preload.ts scripts/kit/test-zod-entry-init.ts",
     "smoke:mcp": "bun --no-env-file --config=config/kit/bunfig.gates.toml --no-install run scripts/kit/run-kit-app-task.ts smoke:mcp",
     "validate:full": "bun --no-env-file --config=config/kit/bunfig.gates.toml run scripts/kit/root-gate.ts lock-provenance:check lint typecheck:reference typecheck typecheck:tooling banlist zod-major ts-major extract-dry-run zero-edit import-boundary tsconfig-orphans:check deploy-gate:check migrations-contract:check migration-prefixes:check check:bar-ssot wrangler-migrations:check test:zod-entry-init zod-locales:check debt:check openapi:check doc:check bun-version:check release-age-excludes:check lock-ranges:check better-auth:check stack-contract:check actions-pin:check env:check test:coverage license:check quality-gates:check build:kit smoke:mcp knip",
-    "validate:tooling": "bun --no-env-file --config=config/kit/bunfig.gates.toml run scripts/kit/root-gate.ts test:ts-major test:merge-gate test:extract-dry-run test:import-boundary test:tsconfig-orphans test:typecheck-gate test:coverage-order test:e2e-ci-runner test:deny-upstream test:lefthook-deletes test:trufflehog-pin test:promote-deploy test:pin-staging test:worktree-hooks test:vitest-cache test:hermetic-git test:self-test-runner test:migrations-contract test:migration-prefixes test:file-length test:folder-size test:dogfood-zero-edit test:create-product-preflight test:kit-schema-sync test:kit-upgrade test:release-prepare test:bar-ssot test:root-gate test:ci-preflight test:root-gate-ci-context test:product-root-gate test:ci-join-no-node test:root-gate-better-auth:enrollment test:root-gate-better-auth:cookies test:root-gate-better-auth:issuers test:root-gate-better-auth:resolution test:falsify test:wrangler-migrations test:cf-builds test:deploy-verify test:production-alerts test:debt test:doc-hygiene test:bun-version test:release-age-excludes test:lock-provenance test:lock-ranges test:stack-contract test:actions-pin test:deps-guard test:knip-config test:biome-strict test:tooling-selector test:dependabot-alert-slack",
+    "validate:tooling": "bun --no-env-file --config=config/kit/bunfig.gates.toml run scripts/kit/root-gate.ts test:ts-major test:merge-gate test:extract-dry-run test:import-boundary test:tsconfig-orphans test:typecheck-gate test:coverage-order test:e2e-ci-runner test:deny-upstream test:lefthook-deletes test:trufflehog-pin test:promote-deploy test:pin-staging test:worktree-hooks test:vitest-cache test:hermetic-git test:self-test-runner test:migrations-contract test:migration-prefixes test:file-length test:folder-size test:dogfood-zero-edit test:create-product-preflight test:kit-schema-sync test:kit-upgrade test:release-prepare test:bar-ssot test:root-gate test:ci-preflight test:root-gate-ci-context test:product-root-gate test:ci-join-no-node test:root-gate-better-auth:enrollment test:root-gate-better-auth:cookies test:root-gate-better-auth:issuers test:root-gate-better-auth:inputs test:root-gate-better-auth:resolution test:falsify test:wrangler-migrations test:cf-builds test:deploy-verify test:production-alerts test:debt test:doc-hygiene test:bun-version test:release-age-excludes test:lock-provenance test:lock-ranges test:stack-contract test:actions-pin test:deps-guard test:knip-config test:biome-strict test:tooling-selector test:dependabot-alert-slack",
     "test:tooling-selector": "bun --no-env-file --config=config/kit/bunfig.gates.toml --no-install run --preload ./scripts/kit/lib/hermetic-git-preload.ts scripts/kit/select-tooling.test.ts",
     "kit:outer-proof": "bun --no-env-file --config=config/kit/bunfig.gates.toml --no-install scripts/kit/outer-proof.ts",
     "test:self-test-runner": "bun --no-env-file --config=config/kit/bunfig.gates.toml --no-install run --preload ./scripts/kit/lib/hermetic-git-preload.ts scripts/kit/test-self-test-runner.ts",
@@ -106,6 +106,7 @@
     "test:root-gate-better-auth:enrollment": "bun --no-env-file --config=config/kit/bunfig.gates.toml --no-install run --preload ./scripts/kit/lib/hermetic-git-preload.ts scripts/kit/root-gate-better-auth.test.ts enrollment",
     "test:root-gate-better-auth:cookies": "bun --no-env-file --config=config/kit/bunfig.gates.toml --no-install run --preload ./scripts/kit/lib/hermetic-git-preload.ts scripts/kit/root-gate-better-auth.test.ts cookies",
     "test:root-gate-better-auth:issuers": "bun --no-env-file --config=config/kit/bunfig.gates.toml --no-install run --preload ./scripts/kit/lib/hermetic-git-preload.ts scripts/kit/root-gate-better-auth.test.ts issuers",
+    "test:root-gate-better-auth:inputs": "bun --no-env-file --config=config/kit/bunfig.gates.toml --no-install run --preload ./scripts/kit/lib/hermetic-git-preload.ts scripts/kit/root-gate-better-auth.test.ts inputs",
     "test:root-gate-better-auth:resolution": "bun --no-env-file --config=config/kit/bunfig.gates.toml --no-install run --preload ./scripts/kit/lib/hermetic-git-preload.ts scripts/kit/root-gate-better-auth.test.ts resolution",
     "test:falsify": "bun --no-env-file --config=config/kit/bunfig.gates.toml --no-install run --preload ./scripts/kit/lib/hermetic-git-preload.ts scripts/kit/test-falsify.ts",
     "wrangler-migrations:check": "env -u WRANGLER_MIG_ROOT bun --no-env-file --config=config/kit/bunfig.gates.toml run scripts/kit/check-wrangler-migrations-dir.ts",
@@ -129,18 +130,18 @@
   },
   "devDependencies": {
     "@actions/expressions": "0.3.62",
-    "@biomejs/biome": "2.6.9",
-    "@commitlint/cli": "^21.2.4",
-    "@commitlint/config-conventional": "^21.2.4",
+    "@biomejs/biome": "2.6.10",
+    "@commitlint/cli": "^21.3.0",
+    "@commitlint/config-conventional": "^21.3.0",
     "@types/bun": "^1.4.5",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "@vitest/coverage-v8": "5.1.2",
-    "knip": "^6.48.0",
+    "knip": "^6.55.0",
     "lefthook": "^2.2.2",
-    "oxc-parser": "0.160.0",
-    "turbo": "^2.11.13",
+    "oxc-parser": "0.162.0",
+    "turbo": "^2.11.14",
     "typescript": "^7.0.2",
-    "wrangler": "^4.169.0"
+    "wrangler": "^4.172.1"
   },
   "trustedDependencies": [],
   "overrides": {
@@ -148,7 +149,7 @@
   },
   "patchedDependencies": {
     "zod@4.6.7": "config/kit/patches/zod@4.6.7.patch",
-    "@hono/zod-openapi@1.6.3": "config/kit/patches/@hono+zod-openapi@1.6.3.patch",
+    "@hono/zod-openapi@1.6.4": "config/kit/patches/@hono+zod-openapi@1.6.4.patch",
     "better-call@1.4.6": "config/kit/patches/better-call@1.4.6.patch"
   }
 }

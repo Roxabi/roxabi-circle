@@ -19,7 +19,7 @@
     "build": "wrangler deploy --dry-run --outdir=dist"
   },
   "dependencies": {
-    "@hono/zod-openapi": "1.6.3",
+    "@hono/zod-openapi": "1.6.4",
     "@kit/api-client": "workspace:*",
     "@kit/auth": "workspace:*",
     "@kit/changelog": "workspace:*",
@@ -38,13 +38,13 @@
     "@kit/types": "workspace:*",
     "better-auth": "^1.7.28",
     "drizzle-orm": "^0.45.4",
-    "hono": "^4.13.23",
+    "hono": "^4.13.24",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^9.6.0",
     "better-sqlite3": "^13.2.0",
     "vitest": "^5.1.2",
-    "wrangler": "^4.169.0"
+    "wrangler": "^4.172.1"
   }
 }

@@ -3,6 +3,8 @@ import { basename, join } from 'node:path'
 import {
   type ReceiptIdentity,
   readReceipt,
+  requireInventory,
+  rerunGuidance,
   validateIdentity,
   validateResults,
 } from './lib/root-gate-receipt'
@@ -32,7 +34,8 @@ export const toolingSeconds: ReadonlyMap<string, number> = new Map([
   ['test:root-gate', 77],
   ['test:release-prepare', 60],
   ['test:create-product-preflight', 24],
-  ['test:root-gate-better-auth:issuers', 91],
+  ['test:root-gate-better-auth:issuers', 39],
+  ['test:root-gate-better-auth:inputs', 37],
   ['test:root-gate-better-auth:resolution', 27],
   ['test:kit-schema-sync', 4],
   ['test:root-gate-better-auth:cookies', 10],
@@ -90,6 +93,7 @@ const unmeasuredSeconds = 10
 // about twice as long each (go-silex/unkillable-kit#235).
 export const wideTasks: ReadonlySet<string> = new Set([
   'test:root-gate-better-auth:issuers',
+  'test:root-gate-better-auth:inputs',
   'test:root-gate-better-auth:resolution',
   'test:root-gate-better-auth:cookies',
   'test:root-gate-better-auth:enrollment',
@@ -185,14 +189,13 @@ export function joinTooling(
   identity: ReceiptIdentity,
   count: number,
 ) {
-  if (status !== 'success') fail('producer matrix did not succeed')
+  if (status !== 'success')
+    fail(rerunGuidance('producer matrix did not succeed', identity.runAttempt))
   const plan = toolingPlan(tasks, count)
-  const entries = readdirSync(dir).sort()
-  const expected = plan
-    .map(({ index }) => `tooling-${identity.runId}-${identity.runAttempt}-${index}`)
-    .sort()
-  if (JSON.stringify(entries) !== JSON.stringify(expected))
-    fail('tooling receipt inventory mismatch')
+  const expected = plan.map(
+    ({ index }) => `tooling-${identity.runId}-${identity.runAttempt}-${index}`,
+  )
+  requireInventory(dir, expected, 'tooling receipt inventory mismatch', identity.runAttempt)
   for (const { index } of plan) {
     const folder = join(dir, `tooling-${identity.runId}-${identity.runAttempt}-${index}`)
     validateToolingArtifact(folder, index, tasks, identity, count)
