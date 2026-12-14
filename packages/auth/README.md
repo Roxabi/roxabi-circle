@@ -840,6 +840,56 @@ Users up by the stored spelling again, so provisioning or inviting another spell
 primary fails until the current version returns. Removing the set from the manifest leaves its
 tables and triggers applied.
 
+### Sign-in and recovery through a verified address
+
+This release contains the sign-in part of ADR-0031 but enables it on no mount: `createBetterAuth`
+composes it only once the opt-in ships with proof and promotion (D9). Until then every mount signs
+in and recovers through the primary only. Once enabled, every Better Auth mount behaves as follows:
+
+| Flow             | Through the primary  | Through a verified secondary              |
+| ---------------- | -------------------- | ----------------------------------------- |
+| Password sign-in | as before            | the same User, with its password          |
+| Magic link       | link to that address | link to the secondary, the same User      |
+| Password reset   | mail to the primary  | mail to the current verified primary only |
+| Password sign-up | refused as taken     | refused as taken                          |
+
+- The stored primary is looked up first, as before. Only an address that lookup misses reads the
+  set, which resolves it to its holder: a verified secondary, or a primary stored in another
+  spelling, such as an adopted mixed-case one. A pending request resolves nothing and never hides
+  the User holding the address.
+- The account rules apply whatever the address: a disabled User cannot sign in,
+  `DISABLE_PASSWORD_AUTH` and the sign-up setting cover every address, and a magic link to a held
+  address signs its holder in without creating a User. Signing in never changes the primary.
+- An unreadable set refuses the request, with no User created, instead of treating the address
+  as unknown. A primary still signs in without reading it; its reset is not sent.
+- **Current primary.** Before the port gets a reset, the Kit reserves the User in one conditional
+  write that succeeds only while the recipient is still its primary, and keeps the reservation
+  until the port returns. After a primary change committed during the request, nothing is sent,
+  to either address; a new request goes to the new primary. The reservation also needs the reset
+  token stored for that User to be unexpired, and a handoff after that stored expiry sends nothing.
+- **Order with a primary change.** A primary change is ordered against delivery only if it
+  commits under the internal Kit guard, which refuses it while a reservation lives. No Kit
+  operation changes a primary yet: the promotion of go-silex/unkillable-kit#726 must apply the
+  guard. A primary an App writes directly is not ordered against delivery. A Worker interrupted
+  at the port leaves its reservation until it expires, one reset token lifetime after its token's
+  stored expiry; a mail still in flight then carries an expired link.
+- **Recovery mail.** A reset sent to the User's verified primary reaches the App's `EmailPort`
+  with `purpose: 'recovery'`. A reset to an unverified primary, magic links and every other send
+  carry no `purpose`. The Kit sets it, never the request. Transports, the recipient allowlist,
+  the From pin and the staging rules of `createEmailPort` never read it: a refused primary fails
+  the send, which never falls back to the address the request named. An App may apply a
+  distinct recipient policy to `recovery` above its configured port; a port that ignores
+  `purpose` treats the mail as ordinary. Sign-up, magic links and invitations never consult it.
+- **Budget.** A reset spends the e-mail budget of the address named, as before. Named through
+  another address of the User, the recovery send also spends the primary's budget, so resets
+  through every address share one budget toward the primary. A full budget sends nothing and
+  the response stays the generic reset answer.
+
+**Prepare adoption.** There is nothing to enable yet. An App that wants a separate recovery
+policy can make its `EmailPort` read `purpose` now: no Kit send carries it before the opt-in.
+When the opt-in ships, follow ADR-0031 D9: apply the set, deploy to every Worker sharing the auth
+D1, then turn the opt-in on for every Better Auth mount together.
+
 ## Development
 
 - Where to add: `src/org-roles.ts` for access roles; `src/react/` for forms; `src/repos/` for persistence.

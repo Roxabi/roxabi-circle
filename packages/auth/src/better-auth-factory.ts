@@ -39,6 +39,7 @@ import {
 } from './google/sign-in'
 import { logBetterAuthEvent } from './logging/better-auth-logger'
 import { loginAddressProofPlugin } from './login-addresses/plugin'
+import { createLoginAddressResolution } from './login-addresses/resolution'
 import { type OidcProviderConfig, providerComposition } from './oidc/oidc-config'
 import { registerLogoutD1 } from './oidc/oidc-logout-planning'
 import { createKitOrganizationPlugin } from './org-plugin'
@@ -107,6 +108,7 @@ export function composeBetterAuth(
   composition: KitComposition,
 ): KitBetterAuth {
   const opts = readCallOptions(input)
+  const loginAddressResolution = composition.loginAddressResolution === true
   // Read at the call, like every factory option: later edits to the object change nothing.
   const loginAddressProofs = composition.loginAddressProofs && {
     renderProof: composition.loginAddressProofs.renderProof,
@@ -126,6 +128,9 @@ export function composeBetterAuth(
   const publicSignup = opts.allowPublicSignup ?? false
   const { emailPort, emailConfig } = opts
   assertEmailConfig(emailPort, emailConfig)
+  if (loginAddressResolution && !(emailPort && emailConfig)) {
+    throw new Error('login address resolution requires emailPort and emailConfig')
+  }
   if (loginAddressProofs && !(emailPort && emailConfig)) {
     throw new Error('login address proofs require emailPort and emailConfig')
   }
@@ -152,7 +157,8 @@ export function composeBetterAuth(
   )
   const auth = onFirstUse((): KitBetterAuth => {
     const db = store()
-    const generation = createSessionGeneration(db, schema, google)
+    const addresses = loginAddressResolution ? createLoginAddressResolution(db) : undefined
+    const generation = createSessionGeneration(db, schema, google, addresses?.addressHolder)
     const provider = providerComposition(
       opts.oidcProvider,
       (id) => isAccountActive(db, id, schema.user),
@@ -209,6 +215,7 @@ export function composeBetterAuth(
                 emailConfig,
                 tokenHref,
                 resetPasswordTokenExpiresIn,
+                addresses?.resetHandoff,
               ),
             }
           : {}),
@@ -218,6 +225,7 @@ export function composeBetterAuth(
         createKitOrganizationPlugin(),
         ...provider.plugins,
         ...googleRedirectOnlyPlugins(google),
+        ...(addresses ? [addresses.plugin] : []),
         ...(loginAddressProofs && emailPort && emailConfig
           ? [loginAddressProofPlugin(loginAddressProofs, { db, emailPort, emailConfig, tokenHref })]
           : []),

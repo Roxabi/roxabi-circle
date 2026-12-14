@@ -31,6 +31,11 @@ then `auth.handler` and settlement of the final response. The Kit lists apply as
 - **E-mail bucket (kit list):** `POST` to `sign-in/email`, `sign-in/magic-link`,
   `request-password-reset` and `send-verification-email`. These share one budget per
   address named in the body, lower-cased. An unreadable e-mail is a **400** before Better Auth.
+- **Recovery send (verified login addresses, not yet enabled).** Under ADR-0031, a password
+  reset named through a User's verified secondary also spends, after admission, the e-mail
+  budget of the primary it is sent to. Resets through any of the User's addresses can then lock
+  out its primary for the window, as naming the primary would. A full primary budget sends
+  nothing; the reset answer stays generic.
 - **Session bucket:** non-exempt requests that carry a session, including Google start and
   callback, except session-ending `POST`s (kit list: `sign-out`, `revoke-session`,
   `revoke-sessions`, `revoke-other-sessions`). Each session has its own budget.
@@ -52,7 +57,12 @@ the Kit warns `ba_address_refund_failed`.
 
 New plugin endpoints follow the same rules. An endpoint that names an account by e-mail (e.g. email OTP) gets an e-mail bucket only once a kit PR lists it.
 
-Trusted internal operations instead use `throttleBetterAuthActorRequest` before handling their synthetic request. The caller authenticates a stable actor server-side and separately authorizes the operation; model output and caller-controlled headers are not actor authority. This is not a raw HTTP auth mount. It spends an isolated actor source bucket, not an IP or session bucket, while using the same exemptions and e-mail policy. A shared recipient budget can deny both native and internal requests, regardless of actor. Missing or blank actor identity is rejected.
+Trusted internal operations instead use `throttleBetterAuthActorRequest` before handling their
+synthetic request. The caller authenticates a stable actor server-side and separately authorizes
+the operation; model output and caller-controlled headers are not actor authority. This is not a
+raw HTTP auth mount. It spends an isolated actor source bucket, not an IP or session bucket, while
+using the same exemptions and e-mail policy. A shared recipient budget can deny both native and
+internal requests, regardless of actor. Missing or blank actor identity is rejected.
 
 In `apps/example-api/src/auth-throttle.test.ts`, the endpoint inventory detects e-mail and session-ending paths missing from the lists. Its HTTP cases and `packages/auth/src/repos/ba-throttle.test.ts` check the charges. A Product with other plugins runs the inventory against its own instance.
 
@@ -89,7 +99,13 @@ The others are constants in `apps/example-api` (no env overrides in this epic).
 
 ### Client address (`clientIp`)
 
-`clientIp` (`@kit/auth/repos/rate-limit`) validates `cf-connecting-ip` and returns a bucket key, else `null`. IPv4 keeps its dotted-decimal address; IPv4-mapped IPv6 uses the same IPv4 key. Other IPv6 literals are normalized to their /64, so addresses and equivalent spellings in one /64 share a bucket. This applies to both Better Auth and invitation acceptance. The header is an identity **only behind the Cloudflare edge**, which overwrites it. Elsewhere it is caller-chosen or absent. Local `wrangler dev` keeps a header the caller sends and sets the socket peer's address otherwise. Other runtimes may send none, or anything. `X-Forwarded-For` is never read.
+`clientIp` (`@kit/auth/repos/rate-limit`) validates `cf-connecting-ip` and returns a bucket key,
+else `null`. IPv4 keeps its dotted-decimal address; IPv4-mapped IPv6 uses the same IPv4 key. Other
+IPv6 literals are normalized to their /64, so addresses and equivalent spellings in one /64 share
+a bucket. This applies to both Better Auth and invitation acceptance. The header is an identity
+**only behind the Cloudflare edge**, which overwrites it. Elsewhere it is caller-chosen or absent.
+Local `wrangler dev` keeps a header the caller sends and sets the socket peer's address otherwise.
+Other runtimes may send none, or anything. `X-Forwarded-For` is never read.
 
 For operator lookup, an IPv6 key uses four lowercase hexadecimal hextets without leading zeroes, including explicit zero hextets, followed by `::/64`: for example, `2001:db8:0:0::/64`.
 
@@ -185,11 +201,21 @@ Run the SQL of this playbook from the product API app as `bunx wrangler d1 execu
    other starts spend `ba-auth:`. The session budget also applies. For `ba-auth-email:`,
    match the lowercase hex SHA-256 of the lowercase e-mail.
 3. **Inspect audit** — `GET /api/admin/audit-events` with a **super_admin session cookie** (not an API key) for create-user, role, invite, first_login anomalies.
-4. **Contain** — turn off `ALLOW_PUBLIC_SIGNUP` and disable the affected account. Disable and password reset revoke sessions (`revokeSessionsOnPasswordReset: true` for reset). Both, plus signed-in password changes, retire earlier hosted MCP grants; re-enable does not restore them. To retire grants and end web sessions, see [Retire hosted grants](../../packages/mcp/README.md#retire-hosted-grants). Revoke API keys separately. Send the set-password link (`POST /api/admin/users/<user-id>/resend-welcome`) last.
+4. **Contain** — turn off `ALLOW_PUBLIC_SIGNUP` and disable the affected account. Disable and
+   password reset revoke sessions (`revokeSessionsOnPasswordReset: true` for reset). Both, plus
+   signed-in password changes, retire earlier hosted MCP grants; re-enable does not restore them.
+   To retire grants and end web sessions, see
+   [Retire hosted grants](../../packages/mcp/README.md#retire-hosted-grants). Revoke API keys
+   separately. Send the set-password link (`POST /api/admin/users/<user-id>/resend-welcome`) last.
 
    While the account's e-mail bucket is full, its self-service reset (`request-password-reset`) spends that bucket and gets 429 until the window ends.
 5. **Tighten** — lower code constants and redeploy; optional CF WAF / Rate Limiting for edge volume.
-6. **Product forks** — mount Better Auth per the [Better Auth mount contract](./product-consumer-contract.md#better-auth-mount). Never add a product-side throttle path list: the e-mail and session-ending lists change through a kit PR. Never send caller input directly to `auth.api.*` or `auth.fetch`: those calls do not charge buckets themselves. Trusted internal operations must use the actor admission contract and enforce their own authentication and authorization.
+6. **Product forks** — mount Better Auth per the
+   [Better Auth mount contract](./product-consumer-contract.md#better-auth-mount). Never add a
+   product-side throttle path list: the e-mail and session-ending lists change through a kit PR.
+   Never send caller input directly to `auth.api.*` or `auth.fetch`: those calls do not charge
+   buckets themselves. Trusted internal operations must use the actor admission contract and
+   enforce their own authentication and authorization.
 
 ## Related
 

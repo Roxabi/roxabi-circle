@@ -4,6 +4,13 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 
 ## Unreleased
 
+### Authentication
+
+- The Kit's Better Auth composition contains sign-in and recovery through verified login
+  addresses (ADR-0031), enabled on no mount until the opt-in ships with proof and promotion. A
+  password reset to a verified primary will carry the `EmailPort.send` `purpose` `recovery`,
+  which transports ignore. Existing ports need no change.
+
 ## unkillable-kit/v0.35.0 — 2026-12-14
 
 ### Authentication
