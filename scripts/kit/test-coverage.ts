@@ -38,7 +38,13 @@ const COVERAGE_MEDIUM = [
   'packages/production-alerts',
   'apps/example-alerts',
 ]
-const COVERAGE_LOWER = ['packages/ui', 'apps/starter-web', 'apps/example-web', 'apps/mcp-example']
+const COVERAGE_LOWER = [
+  'packages/ui',
+  'apps/starter-web',
+  'apps/starter-web-shell',
+  'apps/example-web',
+  'apps/mcp-example',
+]
 const COVERAGE_PARTITIONS: readonly string[] = []
 const kitOrder = [...COVERAGE_HIGH, ...COVERAGE_MEDIUM, ...COVERAGE_LOWER]
 

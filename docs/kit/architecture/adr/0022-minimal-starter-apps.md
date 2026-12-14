@@ -3,7 +3,7 @@ title: 'ADR-0022 — Minimal starter Apps'
 status: accepted
 normative: true
 date: 2026-11-14
-amended: 2026-11-30
+amended: 2026-12-13
 axial: false
 supersedes_notes: >
   2026-11-21: decision 6 drops the unenforced 60-file / 4,000-line cap; `extract-dry-run`
@@ -11,6 +11,8 @@ supersedes_notes: >
   Decision 4 names `create-product.ts`, which already copies the starters.
   2026-11-30: ADR-0027 tranche 1 — decision 6 scopes starter proofs to trees
   that carry the starters.
+  2026-12-13: decision 1 adds `apps/starter-web-shell`, an opt-in web starter
+  with an application shell (go-silex/unkillable-kit#707).
 related:
   - AGENTS.md
   - GLOSSARY.md
@@ -27,12 +29,12 @@ Independent Product deployments need a small, type-checked starting point organi
 
 ## Decisions
 
-1. The Kit owns `apps/starter-api`, a Hono Worker, and `apps/starter-web`, a Vite and TanStack Router App. They provide authentication, Organization tenancy and audit, without opt-in capabilities.
+1. The Kit owns `apps/starter-api`, a Hono Worker, and `apps/starter-web`, a Vite and TanStack Router App. They provide authentication, Organization tenancy and audit, without opt-in capabilities. `apps/starter-web-shell` is an opt-in alternative to `apps/starter-web` that composes `@kit/ui` into an application shell for the same API; it adds no API capability and no Product domain.
 2. API business modules live under `src/modules/<module>/` and own their routes, service, repository access and tests; cross-cutting wiring lives under `src/platform/`. Exactly one neutral sample module uses only the `core` and `audit` schema sets. It introduces no Product domain.
 3. `example-*` remains the composition proof for opt-in capabilities, not the minimal starting point.
 4. These Apps are the copy source of `scripts/kit/create-product.ts`. They do not depend on `example-*`; the script's rename map covers their package names, Worker names and titles.
 5. Shared authentication requirements, Organization context resolution and auth route mounting belong to their owning `@kit/*` package. Both API Apps consume that policy; the existing example HTTP behavior remains unchanged.
-6. Both starters participate, with their own coverage floors, in the Kit's root gate and in that of every Product that carries them; a Product may omit either (ADR-0027). `extract-dry-run` refuses a starter API manifest whose schema sets are not exactly `core` and `audit`. Adding an opt-in capability to a starter requires an amended decision; the starter must not become a second example.
+6. The starters participate, with their own coverage floors, in the Kit's root gate and in that of every Product that carries them; a Product may omit any of them (ADR-0027). `extract-dry-run` refuses a starter API manifest whose schema sets are not exactly `core` and `audit`. Adding an opt-in capability to a starter requires an amended decision; the starter must not become a second example.
 
 ## Consequences
 

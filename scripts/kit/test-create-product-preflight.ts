@@ -185,6 +185,16 @@ await lifecycleFixtures(
     git(noStarter, 'commit', '-qm', 'fixture: missing starter')
     pin(noStarter)
     refuse('missing-starter', 'API starter missing', noStarter)
+    for (const kind of ['web', 'web-shell']) {
+      const tree = clone(`missing-${kind}-starter`)
+      git(tree, 'rm', '-qr', `apps/starter-${kind}`)
+      git(tree, 'commit', '-qm', `fixture: missing ${kind} starter`)
+      pin(tree)
+      const message = `${kind.replace('-', ' ')} starter missing`
+      refuse(`missing-${kind}-starter`, message, tree, [...args, `--${kind}`])
+    }
+    const bothWeb = [...args, '--web', '--web-shell']
+    refuse('both-web-starters', 'choose one of --web and --web-shell', noStarter, bothWeb)
     const merge = clone('merge')
     writeFileSync(join(merge, '.git/MERGE_HEAD'), `${git(merge, 'rev-parse', 'HEAD')}\n`)
     refuse('merge-head', 'finish the merge first', merge)
@@ -379,6 +389,8 @@ fi
     const optional = clone('protected-optional')
     writeZone(optional, 'protected_prefixes', 'apps/sample-web/', 'fixture: protect optional App')
     refuse('protected-optional', 'overlaps protected path', optional, [...args, '--web'])
+    const shell = [...args, '--web-shell']
+    refuse('protected-shell-optional', 'overlaps protected path', optional, shell)
     accept('unselected-protected', optional, 'sample')
     function futureZoneCases() {
       // A future zone must protect every output class before remote rewrites.

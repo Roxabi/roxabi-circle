@@ -62,6 +62,7 @@ function seedAppScopes(dir: string) {
     'mcp-example',
     'starter-api',
     'starter-web',
+    'starter-web-shell',
   ])
     write(dir, `apps/${app}/package.json`, JSON.stringify({ name: `@fixture/${app}` }))
   mkdirSync(join(dir, 'apps/example-api/src/routes'), { recursive: true })

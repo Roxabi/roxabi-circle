@@ -161,6 +161,33 @@
         "vitest": "^5.1.2",
       },
     },
+    "apps/starter-web-shell": {
+      "name": "@kit/starter-web-shell",
+      "version": "0.0.1",
+      "dependencies": {
+        "@kit/api-client": "workspace:*",
+        "@kit/i18n": "workspace:*",
+        "@kit/ui": "workspace:*",
+        "@tanstack/react-query": "^5.108.4",
+        "@tanstack/react-router": "^1.170.46",
+        "lucide-react": "^1.82.0",
+        "react": "^19.3.1",
+        "react-dom": "^19.3.1",
+      },
+      "devDependencies": {
+        "@tailwindcss/vite": "^4.3.5",
+        "@testing-library/jest-dom": "^8.0.0",
+        "@testing-library/react": "^16.3.3",
+        "@testing-library/user-event": "^14.6.13",
+        "@types/node": "^26.6.11",
+        "@types/react": "^19.3.3",
+        "@types/react-dom": "^19.3.0",
+        "@vitejs/plugin-react": "^6.3.0",
+        "happy-dom": "^21.0.4",
+        "vite": "^8.4.0",
+        "vitest": "^5.1.2",
+      },
+    },
     "packages/api-client": {
       "name": "@kit/api-client",
       "version": "0.0.1",
@@ -907,6 +934,8 @@
     "@kit/starter-api": ["@kit/starter-api@workspace:apps/starter-api"],
 
     "@kit/starter-web": ["@kit/starter-web@workspace:apps/starter-web"],
+
+    "@kit/starter-web-shell": ["@kit/starter-web-shell@workspace:apps/starter-web-shell"],
 
     "@kit/storage": ["@kit/storage@workspace:packages/storage"],
 

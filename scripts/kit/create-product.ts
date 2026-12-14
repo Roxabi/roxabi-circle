@@ -50,7 +50,7 @@ function configureStack(name: string, web: boolean) {
   writeFileSync(file, text)
 }
 
-function configureStarters(name: string, web: boolean) {
+function configureStarters(name: string, webStarter: WebStarter | undefined) {
   function patch(file: string, replacements: [string, string][]) {
     let text = readUtf8(file)
     for (const [from, to] of replacements) {
@@ -79,18 +79,28 @@ function configureStarters(name: string, web: boolean) {
     ['starter-api', `${name}-api`],
     ['<product>', name],
   ])
-  if (web) {
-    const dir = `apps/${name}-web`
-    patch(`${dir}/package.json`, [['starter-web', `${name}-web`]])
-    patch(`${dir}/vitest.config.ts`, [['starter-web', `${name}-web`]])
-    patch(`${dir}/README.md`, [
-      ['starter-api', `${name}-api`],
-      ['starter-web', `${name}-web`],
-      ['Starter Web', `${name} Web`],
-    ])
-    for (const file of ['index.html', 'src/app.tsx'])
-      patch(`${dir}/${file}`, [['Starter Web', `${name} Web`]])
+  if (!webStarter) return
+  const shell = webStarter === 'web-shell'
+  const id: [string, string] = [`starter-${webStarter}`, `${name}-web`]
+  const title: [string, string] = shell
+    ? ['Starter Web Shell', name]
+    : ['Starter Web', `${name} Web`]
+  const files: Record<string, [string, string][]> = {
+    'package.json': [id],
+    'vitest.config.ts': [id],
+    'README.md': [id, ['starter-api', `${name}-api`], title],
+    ...(shell
+      ? { 'src/identity/identity.ts': [id, title], 'public/theme-boot.js': [id] }
+      : { 'index.html': [title], 'src/app.tsx': [title] }),
   }
+  for (const [file, replacements] of Object.entries(files))
+    patch(`apps/${name}-web/${file}`, replacements)
+}
+
+type WebStarter = 'web' | 'web-shell'
+function chooseWebStarter(current: WebStarter | undefined, option: string): WebStarter {
+  if (current) die('choose one of --web and --web-shell')
+  return option === '--web' ? 'web' : 'web-shell'
 }
 
 type LaunchArgs = {
@@ -98,7 +108,7 @@ type LaunchArgs = {
   productOrigin: string
   accept: boolean
   commit: boolean
-  web: boolean
+  webStarter?: WebStarter
   mcp: boolean
   skipGh: boolean
 }
@@ -108,7 +118,7 @@ function parseArgs(args: string[]): LaunchArgs | undefined {
   let productOrigin = ''
   let accept = false
   let commit = false
-  let web = false
+  let webStarter: WebStarter | undefined
   let mcp = false
   let skipGh = false
   for (let i = 0; i < args.length; i++) {
@@ -128,7 +138,8 @@ function parseArgs(args: string[]): LaunchArgs | undefined {
         commit = true
         break
       case '--web':
-        web = true
+      case '--web-shell':
+        webStarter = chooseWebStarter(webStarter, arg)
         break
       case '--mcp':
         mcp = true
@@ -139,7 +150,7 @@ function parseArgs(args: string[]): LaunchArgs | undefined {
       case '-h':
       case '--help':
         console.log(
-          `usage: bun ${gateFlags.join(' ')} scripts/kit/create-product.ts <name> --origin <owner>/<repo> --accept-parent-origin --commit [--web] [--mcp] [--skip-gh-default]`,
+          `usage: bun ${gateFlags.join(' ')} scripts/kit/create-product.ts <name> --origin <owner>/<repo> --accept-parent-origin --commit [--web | --web-shell] [--mcp] [--skip-gh-default]`,
         )
         return
       default:
@@ -148,7 +159,7 @@ function parseArgs(args: string[]): LaunchArgs | undefined {
         name = arg
     }
   }
-  return { name, productOrigin, accept, commit, web, mcp, skipGh }
+  return { name, productOrigin, accept, commit, webStarter, mcp, skipGh }
 }
 
 function requireInvocation({ name, productOrigin, accept, commit, skipGh }: LaunchArgs) {
@@ -172,7 +183,8 @@ async function main(args: string[]) {
   const options = parseArgs(args)
   if (!options) return
   requireInvocation(options)
-  const { name, productOrigin, web, mcp, skipGh } = options
+  const { name, productOrigin, webStarter, mcp, skipGh } = options
+  const web = webStarter !== undefined
 
   const commands = productCommands()
   const git = (...args: string[]) => commands.text('git', args)
@@ -266,8 +278,9 @@ async function main(args: string[]) {
       if (lstatSync(path, { throwIfNoEntry: false })) die(`destination already exists: ${path}`)
     if (!statSync('apps/starter-api/package.json', { throwIfNoEntry: false })?.isFile())
       die('API starter missing')
-    if (web && !statSync('apps/starter-web/package.json', { throwIfNoEntry: false })?.isFile())
-      die('web starter missing')
+    const webPackage = `apps/starter-${webStarter}/package.json`
+    if (webStarter && !statSync(webPackage, { throwIfNoEntry: false })?.isFile())
+      die(`${webStarter.replace('-', ' ')} starter missing`)
     if (!statSync('scripts/kit/create-product-templates.ts', { throwIfNoEntry: false })?.isFile())
       die('product templates helper missing')
   }
@@ -358,7 +371,7 @@ async function main(args: string[]) {
       mkdirSync(target, { recursive: true })
       // Products set their own route budgets; the Starter inventory is specific to the Kit App.
       await commands.archive(
-        ['archive', parentSha, `apps/starter-${kind}`],
+        ['archive', parentSha, `apps/starter-${kind === 'web' ? webStarter : kind}`],
         [
           '-x',
           '-C',
@@ -369,7 +382,7 @@ async function main(args: string[]) {
         ],
       )
     }
-    configureStarters(name, web)
+    configureStarters(name, webStarter)
     await commands.checked('bun', [
       ...gateFlags,
       'scripts/kit/kit-schema-sync.ts',
@@ -382,6 +395,10 @@ async function main(args: string[]) {
     await commands.checked('bun', ['install'])
     for (const app of appPaths) await gitInherit('add', '--', `${app}/package.json`)
     await commands.checked('bun', [...gateFlags, 'scripts/kit/configure-product-dependabot.ts'])
+    // The commit hook checks formatting without rewriting files: format generated files first.
+    const format = ['x', '--no-install', 'biome', 'check', '--write', '--files-ignore-unknown=true']
+    const generated = [...appPaths, 'config/product/deploy-gate.json', 'docs/product/AGENTS.md']
+    await commands.checked('bun', [...format, '--no-errors-on-unmatched', '--', ...generated])
     await commands.checked('bun', ['run', 'zero-edit'])
     await gitInherit(
       'add',

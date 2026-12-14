@@ -57,12 +57,12 @@
   "docs/kit/playbooks/create-product-day0.md": {
     "overLimitLines": 5,
     "maxLineBytes": 664,
-    "fileBytes": 5052
+    "fileBytes": 5034
   },
   "docs/kit/playbooks/start-product.md": {
     "overLimitLines": 11,
     "maxLineBytes": 1318,
-    "fileBytes": 23711
+    "fileBytes": 23700
   },
   "docs/kit/processes/dev-process.md": {
     "overLimitLines": 9,
@@ -77,7 +77,7 @@
   "docs/kit/standards/stack.md": {
     "overLimitLines": 53,
     "maxLineBytes": 838,
-    "fileBytes": 60414
+    "fileBytes": 60384
   },
   "docs/kit/testing/coverage.md": {
     "overLimitLines": 7,

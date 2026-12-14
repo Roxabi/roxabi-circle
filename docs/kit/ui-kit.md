@@ -31,7 +31,9 @@ so they need no exception and preserve `bun run zero-edit`.
 #### Freshly generated web App
 
 The web App made by `create-product --web` starts without `@kit/ui` or Tailwind. In the
-Product repository, set up the Product App before applying the CSS below:
+Product repository, set up the Product App before applying the CSS below. The App made by
+`create-product --web-shell` already has this setup: its `src/index.css` imports
+`@kit/ui/base.css`, then `src/identity/tokens.css`, which holds the Product tokens.
 
 1. Add dependencies in `apps/<product>-web/package.json`. Use the current Example App's
    `@tailwindcss/vite` range; at this Kit revision:
