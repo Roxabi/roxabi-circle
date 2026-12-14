@@ -15,7 +15,7 @@ import { type BetterAuthHandlerEnv, createBetterAuthHandler } from '../policy/be
 import type { KitRepoDb } from '../repos/db-type'
 
 export const origin = 'https://auth.example.test'
-export const password = 'p'.repeat(16)
+const password = 'p'.repeat(16)
 export const confirmPage = '/settings/addresses/confirm'
 /** Synthetic Google sign-in for `example.test` addresses; no request leaves the test. */
 export const google: GoogleSignInOptions = {
