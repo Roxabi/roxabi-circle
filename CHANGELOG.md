@@ -12,6 +12,18 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
   only against the current head. An optional precondition and a planned form let the App guard
   the append or record it in the same D1 batch. Products that do not adopt the set are
   unaffected.
+- **Product action:** Products that adopted the `instructions` set get its second module,
+  `instruction_trials` (`0039_instruction_trials.sql`), at their next schema sync. Apply it
+  before deploying code that calls `runInstructionTrial`, `readInstructionTrial` or
+  `listInstructionTrials`. Products that do not adopt the set are unaffected.
+- `@kit/instructions` runs bounded trials of a revision (ADR-0032 D5): at most 5 per
+  Organization and UTC day across all Automations, reserved atomically before any inference,
+  through the definition's Profile only with log collection off and token ceilings. Only a valid,
+  bounded output records success evidence for that Organization, Automation and revision; no
+  content is stored or logged. An optional precondition guards the reservation, and
+  `TRIAL_UNCONFIRMED` names the trial to read after an interruption.
+- `@kit/infer` exports `configuredProfile`, the server profile rule `complete` applies, without
+  a call.
 
 ### Authentication
 

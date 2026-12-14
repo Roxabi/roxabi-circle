@@ -3,7 +3,7 @@
   "version": "0.0.1",
   "private": true,
   "license": "MIT",
-  "description": "Automation instructions per Organization: immutable revision history with compare-and-set appends, D1 schema and scoped operations.",
+  "description": "Automation instructions per Organization: immutable revision history with compare-and-set appends, bounded trials with stored success evidence, D1 schema and scoped operations.",
   "type": "module",
   "exports": {
     ".": {

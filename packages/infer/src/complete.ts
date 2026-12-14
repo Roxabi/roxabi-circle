@@ -9,7 +9,13 @@ import {
   isRouteSegment,
 } from './codes'
 
-function configuredProfile(config: InferConfig, name: string): InferProfile {
+/**
+ * The profile `name` under the rule `complete` applies before any gateway call: a legal gateway
+ * id and a profile list of distinct single route segments, each with a boolean `collectLog`,
+ * that holds `name`. Throws `CONFIG_INVALID` or `PROFILE_UNKNOWN`; calls nothing.
+ */
+export function configuredProfile(config: InferConfig, name: string): InferProfile {
+  if (!isRouteSegment(config.gatewayId)) throw new InferError('CONFIG_INVALID')
   if (!isRouteSegment(name)) throw new InferError('PROFILE_UNKNOWN')
   const seen = new Set<string>()
   let found: InferProfile | undefined
@@ -33,7 +39,6 @@ export async function complete(
   config: InferConfig,
   request: InferRequest,
 ): Promise<InferResult> {
-  if (!isRouteSegment(config.gatewayId)) throw new InferError('CONFIG_INVALID')
   if (typeof request.prompt !== 'string') throw new InferError('CONFIG_INVALID')
   if (
     request.maxTokens !== undefined &&
