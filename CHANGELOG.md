@@ -4,6 +4,13 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 
 ## Unreleased
 
+### Authentication
+
+- The Kit's Better Auth composition contains sign-in and recovery through verified login
+  addresses (ADR-0031), enabled on no mount until the opt-in ships with proof and promotion. A
+  password reset to a verified primary will carry the `EmailPort.send` `purpose` `recovery`,
+  which transports ignore. Existing ports need no change.
+
 ## unkillable-kit/v0.35.0 — 2026-12-14
 
 ### Authentication
@@ -21,10 +28,6 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
   Before adopting it, run its read-only adoption check and resolve any collision or unsupported
   address, then apply the migration before deploying; Products that do not adopt it are
   unaffected.
-- The Kit's Better Auth composition contains sign-in and recovery through verified login
-  addresses (ADR-0031), enabled on no mount until the opt-in ships with proof and promotion.
-  `EmailPort.send` input accepts an optional `purpose`; a password reset to a verified primary
-  will carry `recovery`, which transports ignore. Existing ports need no change.
 - The Example App adopts the set. Admin provisioning and invitations now find an existing User
   whatever the case or surrounding whitespace of its stored address, instead of failing or
   creating a second User. Invitations do not disclose reservations outside the Organization.
