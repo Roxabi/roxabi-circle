@@ -98,10 +98,12 @@ function interpretAppendInstructionRevisionResults(
 Every operation reads and writes one scope. The App takes `organizationId` from its authorized
 server context and `actorId` from its authenticated principal, never from a request body. A
 revision of another Organization or Automation reads as `revision-not-found`; a storage failure
-throws and is never a refusal or an absence. A malformed scope, id, actor, cursor or result slice
-throws `INPUT_INVALID`; an append for a key absent from the definitions throws `AUTOMATION_UNKNOWN`.
-Content is non-empty, valid UTF-8 text of at most 16,384 bytes, stored as given; anything else is
-`content-invalid`. No result, refusal or error carries content except `readInstructionRevision`.
+throws and is never a refusal or an absence. A malformed scope, id, actor or cursor, or a result
+slice whose length or rows do not fit the plan, throws `INPUT_INVALID`; an append for a key absent
+from the definitions throws `AUTOMATION_UNKNOWN`. Content is non-empty, valid UTF-8 text of at
+most 16,384 bytes, stored as given; anything else is `content-invalid`. No result, refusal or
+error carries content except `readInstructionRevision` and the bound `statements` of a plan,
+which hold it as a bind value: execute a plan, never log or serialize it.
 
 An append commits only against the current head (`null` for an empty history). Of two writers
 against one head, one commits and the other gets `head-conflict` with nothing written. A
@@ -145,7 +147,9 @@ its own and interprets it the same way.
    with `appendedWhen`: `changes() = 1` is true there only when the insert added the revision.
    No statement, assertion excepted, may sit between them.
 4. Pass `interpretAppendInstructionRevisionResults` exactly the results of `plan.statements`,
-   sliced by their offset in the returned array.
+   sliced by their offset in the returned array. The interpreter checks the slice's length and
+   rows, not its offset: a shifted slice can misreport the outcome.
+5. Treat the plan like the content it binds: keep it out of logs, errors and responses.
 
 ```ts
 const plan = planAppendInstructionRevision(env.DB, input)

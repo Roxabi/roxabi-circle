@@ -32,7 +32,10 @@ export type AppendInstructionRevisionPlan = {
   readonly ok: true
   /** Minted at planning; the revision's id once the batch commits with an append. */
   readonly revisionId: string
-  /** Bound, not executed: the precondition when given, then the conditional append, last. */
+  /**
+   * Bound, not executed: the precondition when given, then the conditional append, last. The
+   * append binds the content: execute the statements, never log or serialize them.
+   */
   readonly statements: readonly KitD1Statement[]
   /** Put `WHERE <appendedWhen>` on the App write placed immediately after `statements`. */
   readonly appendedWhen: typeof APPENDED_WHEN
@@ -116,7 +119,10 @@ export function planAppendInstructionRevision(
   })
 }
 
-/** Reads the results of exactly the planned statements, in order; any other slice throws. */
+/**
+ * Reads the results of exactly the planned statements, in order. A slice whose length or rows do
+ * not fit the plan throws; the caller owns the offset.
+ */
 export function interpretAppendInstructionRevisionResults(
   plan: AppendInstructionRevisionPlan,
   results: readonly unknown[],

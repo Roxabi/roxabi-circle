@@ -28,6 +28,9 @@ describe.each(stores)('composed app batches on %s store', (_, open) => {
     const stale = planAppendInstructionRevision(store.d1, input(null))
     if (!(plan.ok && stale.ok)) throw new Error('expected plans')
     expect(plan.appendedWhen).toBe('changes() = 1')
+    // Only the bound statements hold the content (README, ADR-0032 D3).
+    const { statements: _, ...fields } = plan
+    expect(JSON.stringify(fields)).not.toContain('marker-')
     const event = (id: string, revisionId: string) =>
       store.d1
         .prepare(
@@ -43,6 +46,7 @@ describe.each(stores)('composed app batches on %s store', (_, open) => {
       results.slice(0, plan.statements.length),
     )
     expect(interpreted).toMatchObject({ ok: true, revision: { id: plan.revisionId, sequence: 1 } })
+    expect(JSON.stringify(interpreted)).not.toContain('marker-')
     expect(store.sqlite.prepare('SELECT * FROM app_instruction_events').all()).toEqual([
       { id: 'event-1', revision_id: plan.revisionId },
     ])

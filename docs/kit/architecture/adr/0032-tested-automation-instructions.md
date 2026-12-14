@@ -141,8 +141,9 @@ table order; a concurrent change may make that classification observe a later st
 committed write.
 
 No result, refusal, error, log line or stored row carries instructions, trial input, prompt,
-output or preview, except the revision and default rows that hold instructions and the preview in
-a successful trial's own result (D5).
+output or preview, except the revision and default rows that hold instructions, the bound
+statements of a planned append (D4), which hold its content as a bind value for the App to execute
+and never to log, and the preview in a successful trial's own result (D5).
 
 **Partial failure.** Every Kit write is one D1 batch, so it commits whole or not at all: an
 append, a reservation, a trial finish, an activation and an admission never leave part of their
