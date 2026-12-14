@@ -11,6 +11,7 @@ export type SlackMethod =
   | 'oauth.v2.access'
   | 'openid.connect.token'
   | 'auth.revoke'
+  | 'auth.test'
   | 'users.lookupByEmail'
   | 'users.info'
   | 'conversations.list'
@@ -54,7 +55,9 @@ export async function callSlack(
   method: SlackMethod,
   credential: SlackCredential,
   body: SlackBody,
+  signal?: AbortSignal,
 ): Promise<SlackResponse> {
+  if (signal?.aborted) return { kind: 'failure', failure: retryable('network_error') }
   const json = 'json' in body
   const get = method === 'files.list' || method === 'files.info'
   const query = get && 'form' in body ? `?${new URLSearchParams(body.form)}` : ''
@@ -76,7 +79,9 @@ export async function callSlack(
         ? {}
         : { body: json ? JSON.stringify(body.json) : new URLSearchParams(body.form).toString() }),
       redirect: 'error',
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal: signal
+        ? AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)])
+        : AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     })
   } catch {
     return { kind: 'failure', failure: retryable('network_error') }

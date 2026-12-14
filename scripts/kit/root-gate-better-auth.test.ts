@@ -1,6 +1,7 @@
 import { Database } from 'bun:sqlite'
 import assert from 'node:assert/strict'
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
 import {
   copyFileSync,
   cpSync,
@@ -13,6 +14,8 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { availableParallelism, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -21,6 +24,7 @@ import { fileURLToPath } from 'node:url'
 import { parseLock } from './deps-guard/lock'
 import { checkedMountedCookies } from './root-gate-better-auth-cookies'
 import { rejectAdmitShape, sqliteState } from './root-gate-better-auth-fixtures'
+import { proveNonIssuer } from './root-gate-better-auth-non-issuer'
 import { protectedState, proveAdmission } from './root-gate-better-auth-state'
 import { gateEnv, gateFlags, recipeTasks, rootGateLaunch } from './root-gate-recipe'
 
@@ -47,10 +51,13 @@ const resolution = row(`better-auth@${locked.version}`)
 const otherVersion = '0.0.1'
 const scripts = { typecheck: 'true', 'test:coverage': 'true' }
 // Each group runs as its own tooling task, so CI can place the groups on separate shards.
+// `issuers` classifies Worker targets as issuers or non-issuers; `inputs` inventories the
+// release inputs of a single enrolled issuer.
 const scenarios = {
   enrollment: enrollmentScenarios,
   cookies: cookieScenarios,
   issuers: issuerScenarios,
+  inputs: inputScenarios,
   resolution: resolutionScenarios,
 }
 const launch = `bun ${gateFlags.join(' ')} --no-install run --preload ./scripts/kit/lib/hermetic-git-preload.ts scripts/kit/root-gate-better-auth.test.ts`
@@ -892,14 +899,75 @@ DISABLE_PASSWORD_AUTH = "true"
   })
 }
 
-async function issuerScenarios({
-  root,
-  put,
-  json,
-  core,
-  enroll,
-  alternateIssuerPackage,
-}: Workspace) {
+/**
+ * The non-issuer probe's request matrix, against an in-process loopback listener instead of a
+ * mounted Worker. `issuers` keeps one mounted Core run for each refusal.
+ */
+async function nonIssuerProbeScenarios() {
+  const probes = [
+    ['POST', '/api/auth/sign-in/email'],
+    ['GET', '/api/auth/get-session'],
+    ['GET', '/api/auth/ok'],
+  ] as const
+  const credentials = { email: 'non-issuer@example.invalid', password: crypto.randomUUID() }
+  async function prove(
+    respond: (request: IncomingMessage, response: ServerResponse) => void,
+    vars?: Record<string, unknown>,
+  ) {
+    const seen: string[] = []
+    const server = createServer((request, response) => {
+      const { host, 'mf-route-override': worker, 'mf-original-url': original } = request.headers
+      seen.push(`${request.method} ${host} ${request.url} ${worker} ${original}`)
+      request.resume()
+      request.once('end', () => respond(request, response))
+    })
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    const { port } = server.address() as AddressInfo
+    const runtime = {
+      ready: Promise.resolve(new URL(`http://127.0.0.1:${port}`)),
+      getWorker: async () => undefined,
+    }
+    try {
+      // The mounted non-issuer cases prove the session check through D1.
+      await proveNonIssuer(runtime, 'mcp-fixture', { vars }, credentials, undefined)
+      return seen
+    } finally {
+      server.closeAllConnections()
+      server.close()
+    }
+  }
+  // Each probe addresses the named Worker on each declared origin, with that origin's Host.
+  const publicOrigin = 'https://mcp-fixture.example.invalid'
+  assert.deepEqual(
+    await prove((_, response) => response.writeHead(404).end(), { MCP_PUBLIC_URL: publicOrigin }),
+    ['https://root-fixture.example.invalid', publicOrigin].flatMap((origin) =>
+      probes.map(
+        ([method, path]) =>
+          `${method} ${new URL(origin).host} ${path} mcp-fixture ${new URL(path, origin).href}`,
+      ),
+    ),
+  )
+  for (const [method, path] of probes) {
+    await assert.rejects(
+      prove((request, response) => response.writeHead(request.url === path ? 200 : 404).end()),
+      new RegExp(`${method} ${path}: expected HTTP 404`),
+      `refuses a non-404 response on the non-issuer ${path} probe`,
+    )
+    await assert.rejects(
+      prove((request, response) =>
+        response
+          .writeHead(404, request.url === path ? { 'Set-Cookie': 'leak=1; Path=/' } : {})
+          .end(),
+      ),
+      new RegExp(`${method} ${path}: issued Set-Cookie`),
+      `refuses a cookie on the non-issuer ${path} probe`,
+    )
+  }
+}
+
+async function issuerScenarios({ root, put, json, core, enroll }: Workspace) {
+  await nonIssuerProbeScenarios()
   enroll()
   symlinkSync(join(repo, 'packages/auth/node_modules/hono'), join(root, app, 'node_modules/hono'))
 
@@ -1011,35 +1079,34 @@ export default { fetch(req, env) {
   })
   rmSync(join(root, app, 'src/__fixtures__/mcp-extra-issuer.ts'))
 
-  for (const path of ['/api/auth/sign-in/email', '/api/auth/get-session', '/api/auth/ok']) {
-    put(
-      `${app}/src/mcp-worker.ts`,
-      `export default { fetch(req) {
-  return new Response(null, { status: new URL(req.url).pathname === ${JSON.stringify(path)} ? 200 : 404 })
+  // The mounted Worker on one probe path; nonIssuerProbeScenarios covers every path.
+  const probePath = '/api/auth/get-session'
+  put(
+    `${app}/src/mcp-worker.ts`,
+    `export default { fetch(req) {
+  return new Response(null, { status: new URL(req.url).pathname === ${JSON.stringify(probePath)} ? 200 : 404 })
 } }
 `,
-    )
-    await core({
-      refuses: /non-issuer \(.*wrangler\.mcp\.toml\) failed:[\s\S]*expected HTTP 404/,
-      name: `refuses a non-404 response on the non-issuer ${path} probe`,
-    })
-  }
-
-  for (const path of ['/api/auth/sign-in/email', '/api/auth/get-session', '/api/auth/ok']) {
-    put(
-      `${app}/src/mcp-worker.ts`,
-      `export default { fetch(req) {
-  return new URL(req.url).pathname === ${JSON.stringify(path)}
+  )
+  await core({
+    refuses:
+      /non-issuer \(.*wrangler\.mcp\.toml\) failed:[\s\S]*GET \/api\/auth\/get-session: expected HTTP 404/,
+    name: `refuses a non-404 response on the non-issuer ${probePath} probe`,
+  })
+  put(
+    `${app}/src/mcp-worker.ts`,
+    `export default { fetch(req) {
+  return new URL(req.url).pathname === ${JSON.stringify(probePath)}
     ? new Response(null, { status: 404, headers: { 'Set-Cookie': 'leak=1; Path=/' } })
     : new Response(null, { status: 404 })
 } }
 `,
-    )
-    await core({
-      refuses: /non-issuer \(.*wrangler\.mcp\.toml\) failed:[\s\S]*issued Set-Cookie/,
-      name: `refuses a cookie on the non-issuer ${path} probe`,
-    })
-  }
+  )
+  await core({
+    refuses:
+      /non-issuer \(.*wrangler\.mcp\.toml\) failed:[\s\S]*GET \/api\/auth\/get-session: issued Set-Cookie/,
+    name: `refuses a cookie on the non-issuer ${probePath} probe`,
+  })
   put(
     `${app}/src/mcp-worker.ts`,
     `export default { async fetch(req, env) {
@@ -1069,19 +1136,11 @@ export default { fetch(req, env) {
       discovery: true,
     })
   }
+}
 
-  // Remove the second target before the existing single-issuer release-input cases.
-  rmSync(join(root, app, 'wrangler.mcp.toml'))
-  rmSync(join(root, app, 'src/mcp-worker.ts'))
-  rmSync(join(root, app, 'src/mcp-release.ts'))
-  put(
-    `${app}/src/auth-consumer.ts`,
-    `import { createBetterAuth as issueAuth } from './better-auth'
-export function fetch(req, env) { return issueAuth(env, env.BETTER_AUTH_URL).handler(req) }
-`,
-  )
-  rmSync(join(root, app, 'src/shared.ts'))
-  json(`${app}/package.json`, projectedManifest)
+async function inputScenarios({ root, put, core, enroll, alternateIssuerPackage }: Workspace) {
+  // The single enrolled issuer: `issuers` covers additional targets.
+  enroll()
 
   // The attestation exempts only the proven Kit call, not more issuer code in that file.
   const enrolledSource = readFileSync(join(root, app, wrapper), 'utf8')

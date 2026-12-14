@@ -35,7 +35,19 @@ select Node for their native suites and fixtures. JavaScript actions use the run
 
 Run `bun run test:ci-join-no-node` to replay the final job's shell steps on an isolated `PATH`
 without Node. It covers Kit and Product receipts with Tooling selected and skipped, and verifies
-that a missing Product receipt fails the join.
+that a missing Product receipt fails the join and that a later attempt missing Core or Tooling
+receipts asks for a full rerun.
+
+Each run attempt accepts only its own evidence: the coverage parts' RAW evidence and the Core,
+coverage and Tooling receipts carry the attempt in their artifact names, and the coverage merge
+and the `ci` joins read only the current attempt's. Re-running only the failed jobs ("Re-run
+failed jobs", `gh run rerun --failed`) is therefore unsupported. The jobs it leaves out keep
+their success, but their evidence keeps the earlier attempt's name and is never reused. The merge
+and the joins see only downloads and producer results, not which jobs an attempt re-ran. At a
+later attempt, a merge refusal for a missing part and a `ci` join refusal for a missing receipt or
+a failed producer therefore keep their cause and add: if this attempt re-ran only the failed jobs,
+use "Re-run all jobs" (`gh run rerun` without `--failed`) on the same SHA. A complete later
+attempt joins normally (go-silex/unkillable-kit#527).
 
 The Root gate writes a JSON line per attempted task, alongside its running logs and
 task output: `event` is `root-gate:task`, `task` names the task, `durationMs` is monotonic elapsed

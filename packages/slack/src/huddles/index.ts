@@ -1,12 +1,15 @@
-import { listHuddles, readHuddle } from './files'
+import { permanent } from '../failures'
+import { inspectHuddle, listHuddles, readHuddle } from './files'
 import { personalOAuth } from './oauth'
 import type { SlackHuddles, SlackHuddlesOptions } from './types'
 
 export type {
+  HuddleApproval,
   HuddleCandidate,
   HuddleDocument,
   HuddleGrant,
   HuddlePage,
+  HuddleProof,
   HuddleRead,
   HuddleSubject,
   HuddleWindow,
@@ -68,7 +71,27 @@ export function createSlackHuddles(options: SlackHuddlesOptions): SlackHuddles {
     connect: oauth.connect,
     revoke: oauth.revoke,
     list: (grant, window) =>
-      oauth.call(grant, (call, subject) => listHuddles(call, subject, window)),
-    read: (grant, read) => oauth.call(grant, (call, subject) => readHuddle(call, subject, read)),
+      oauth.call(grant, (call, subject) => listHuddles(call, subject, window), window.signal),
+    verify: (grant, signal) =>
+      oauth.call<true>(
+        grant,
+        async (call, subject) => {
+          const result = await call('auth.test', {})
+          if (result.status !== 'ok') return result
+          const { team_id, user_id, bot_id } = result.value
+          if (team_id !== subject.teamId || user_id !== subject.slackUserId || bot_id != null)
+            return permanent('identity_invalid')
+          return { status: 'ok', value: true }
+        },
+        signal,
+      ),
+    inspect: (grant, input) =>
+      oauth.call(grant, (call, subject) => inspectHuddle(call, subject, input), input.signal),
+    read: (grant, input, approval) =>
+      oauth.call(
+        grant,
+        (call, subject) => readHuddle(call, subject, input, approval),
+        input.signal,
+      ),
   }
 }
