@@ -48,8 +48,8 @@ async function d1Rows(d1: KitD1Database, sql: string, chunk: string[]) {
 /*
  * Use the D1 handle registered in the module-private WeakMap for DISTINCT.
  * DBAdapter.findMany has no DISTINCT/GROUP BY and scales with token churn.
- * Upstream prepareBackchannelLogoutPlan (@better-auth/oauth-provider@1.7.28
- * authorize-*.mjs ~2947) needs affectedClientIds from all access∪refresh
+ * Upstream prepareBackchannelLogoutPlan (@better-auth/oauth-provider@1.7.30
+ * authorize-*.mjs ~2952) needs affectedClientIds from all access∪refresh
  * (revoked or not). Representative access rows are marked revoked so their
  * synthetic IDs never enter a revocation write, even for deferred hooks.
  * Real access rows cascade on session deletion (migration 0027); refresh IDs
