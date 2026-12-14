@@ -17,7 +17,6 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { linkModules } from './lib/fixture-modules'
@@ -2444,15 +2443,19 @@ function partTimeoutMargin() {
 
 // go-silex/unkillable-kit#527: after "Re-run failed jobs", the merge holds only the re-run parts.
 function partialRerunRaw() {
-  const root = join(kitScripts, '../..')
   const workspace = 'apps/example-api'
-  const vitestVersion = JSON.parse(
-    readFileSync(
-      createRequire(join(root, workspace, 'package.json')).resolve('vitest/package.json'),
-      'utf8',
-    ),
-  ).version
+  const vitestVersion = '0.0.0-fixture'
   const base = mkdtempSync(join(tmpdir(), 'kit-partial-rerun-'))
+  // The merge reads only the workspace's Vitest version from the tree, which a Product tree that
+  // omits the Kit Apps does not install.
+  const root = join(base, 'tree')
+  mkdirSync(join(root, workspace), { recursive: true })
+  writeFileSync(join(root, workspace, 'package.json'), '{}')
+  mkdirSync(join(root, 'node_modules/vitest'), { recursive: true })
+  writeFileSync(
+    join(root, 'node_modules/vitest/package.json'),
+    JSON.stringify({ name: 'vitest', version: vitestVersion }),
+  )
   const identity = (runAttempt: string) => ({
     repository: 'kit/raw-fixture',
     checkoutSha: 'c'.repeat(40),
