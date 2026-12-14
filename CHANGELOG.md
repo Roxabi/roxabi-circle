@@ -83,6 +83,16 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
   second argument, such as `addresses.map(slack.checkChannelAudience)`. Then wrap it as
   `(input) => slack.checkChannelAudience(input)`.
 
+### Dependencies
+
+- Refresh the Kit Bun dependency group with its 27 updates and regenerate `bun.lock` with the
+  pinned Bun (go-silex/unkillable-kit#734). Package D1 tests now run on Miniflare 5.20261208.1
+  and workerd 1.20261208.1. Wrangler and Better Auth are unchanged.
+- The Kit patch of `@hono/zod-openapi` moves to 1.6.4, whose patched module is byte-identical
+  to that of 1.6.3; Worker entry bundles still hold only the English Zod locale.
+- **Product action:** A Product App that pins `@hono/zod-openapi` to exactly 1.6.3 no longer gets
+  the Kit patch. Update it to 1.6.4 to keep the smaller Worker bundle.
+
 ## unkillable-kit/v0.34.1 — 2026-12-12
 
 ### Telemetry
