@@ -70,6 +70,11 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 - **Product action:** None unless a part warns. Then raise that App's count in
   `config/product/coverage-partitions.txt` (up to 6) or recalibrate its
   `config/product/coverage-file-weights.json` entry before the part times out.
+- The Root Better Auth self-test runs its release-input cases as their own Tooling task,
+  `test:root-gate-better-auth:inputs`, apart from `test:root-gate-better-auth:issuers`, so CI
+  can place them on different shards. The non-issuer probe's request matrix runs against an
+  in-process listener through the same check, and one mounted Core run remains for each
+  refusal. `better-auth:check` is unchanged (go-silex/unkillable-kit#590).
 
 ### Slack
 
