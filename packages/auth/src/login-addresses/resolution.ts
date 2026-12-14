@@ -63,32 +63,28 @@ export function createLoginAddressResolution(db: KitRepoDb) {
   /**
    * Runs at the handoff to the port. Requested through another address, the reset first spends the
    * recipient's e-mail budget, so requests through every address share one budget toward the
-   * primary. It then reserves the User, which succeeds only while `to` is still its primary: after
-   * a primary change committed since Better Auth looked the User up, nothing is sent, never
-   * redirected. The reservation lasts until the port returns (`recovery.ts`). A verified primary
-   * makes the send `recovery`; an unverified one stays ordinary. A full budget, a failed
-   * reservation or a handoff after the token expired throws: Better Auth logs the failed send and
-   * answers as for any reset request.
+   * primary. It then reserves the User, which succeeds only while `to` is still its primary and the
+   * reset token Better Auth stored is unexpired: after a primary change committed since Better Auth
+   * looked the User up, nothing is sent, never redirected. The reservation lasts until the port
+   * returns (`recovery.ts`). A verified primary makes the send `recovery`; an unverified one stays
+   * ordinary. A full budget, a failed reservation or a handoff after the token's stored expiry
+   * throws: Better Auth logs the failed send and answers as for any reset request.
    */
-  const resetHandoff: ResetHandoff = async ({
-    userId,
-    to,
-    tokenExpiresBy,
-    tokenLifetime,
-    deliver,
-  }) => {
+  const resetHandoff: ResetHandoff = async ({ userId, to, token, tokenLifetime, deliver }) => {
     const recipient = normalizeEmail(to)
     const requested: unknown = tryGetCurrentAuthEndpointContext()?.body?.email
     if (typeof requested !== 'string' || normalizeEmail(requested) !== recipient) {
       const key = await emailBudgetKey(recipient)
       await assertRateLimit(db, key, BA_THROTTLE_LIMIT, BA_THROTTLE_WINDOW_MS)
     }
-    const reservation = await reserveRecovery(db, userId, to, tokenExpiresBy + tokenLifetime)
-    if (!reservation) throw new Error('reset recipient is no longer the primary')
+    const reservation = await reserveRecovery(db, { userId, to, token, tokenLifetime })
+    if (!reservation)
+      throw new Error('reset recipient is no longer the primary or its token expired')
     try {
-      // Nothing is awaited between this check and the port: a mail handed over starts while the
-      // reservation still has a token lifetime to run.
-      if (Date.now() >= tokenExpiresBy) throw new Error('reset token expired before the handoff')
+      // Nothing is awaited between this check and the port: a mail handed over starts before its
+      // token's stored expiry, while the reservation still has a token lifetime to run.
+      if (Date.now() >= reservation.tokenExpiresAt)
+        throw new Error('reset token expired before the handoff')
       await deliver(reservation.purpose)
     } finally {
       // A reservation left behind expires on its own; until then it holds the primary.

@@ -258,6 +258,11 @@ function isReservation(query: string) {
   return query.startsWith('insert into "verification"') && query.includes('"login_address"')
 }
 
+/** Better Auth's write of a reset token, after it set the token's expiry. */
+function isTokenWrite(query: string) {
+  return query.startsWith('insert into "verification"') && !query.includes('"login_address"')
+}
+
 /** A port that keeps each send until the test lets it return, as a slow or stalled transport would. */
 function heldPort() {
   const held: (() => void)[] = []
@@ -462,22 +467,50 @@ describe('verified login addresses on the Kit mount', () => {
     expect(promote(sqlite, ada, secondary)).toBe(true)
   })
 
-  it('sends nothing when the handoff comes after the reset token expired', async () => {
+  it("sends nothing when the handoff comes after the reset token's stored expiry", async () => {
+    const { sqlite, ada } = await twoAddressStore()
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(Date.UTC(2026, 0, 1))
+    try {
+      let stalls = 2
+      const kit = mount(sqlite, {
+        // The token write and the reservation each take half a token lifetime: the sender starts
+        // before the token expires, the handoff comes after.
+        onPrepare: (query) => {
+          if (stalls < 1 || !(isTokenWrite(query) || isReservation(query))) return
+          stalls -= 1
+          vi.setSystemTime(Date.now() + tokenLifetime / 2)
+        },
+      })
+
+      expect(await kit.reset(primary)).toEqual({ status: 200, mail: [] })
+      expect(reservations(sqlite)).toBe(0)
+      expect(promote(sqlite, ada, secondary)).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reserves nothing when the reset token expired while Better Auth stored it', async () => {
     const { sqlite, ada } = await twoAddressStore()
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(Date.UTC(2026, 0, 1))
     try {
       let stalls = 1
+      let held = false
       const kit = mount(sqlite, {
-        // The Worker stalls at its reservation for a whole token lifetime.
         onPrepare: (query) => {
-          if (stalls < 1 || !isReservation(query)) return
+          // From the token write on, a guarded primary change could commit before each statement.
+          if (stalls < 1 && !recoveryIdle(sqlite, ada)) held = true
+          // Better Auth set the token's expiry, then its write took a whole token lifetime.
+          if (stalls < 1 || !isTokenWrite(query)) return
           stalls -= 1
           vi.setSystemTime(Date.now() + tokenLifetime)
         },
       })
 
       expect(await kit.reset(primary)).toEqual({ status: 200, mail: [] })
+      expect(held).toBe(false)
       expect(reservations(sqlite)).toBe(0)
       expect(promote(sqlite, ada, secondary)).toBe(true)
     } finally {

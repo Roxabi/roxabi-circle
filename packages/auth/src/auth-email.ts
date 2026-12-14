@@ -78,8 +78,8 @@ type Deliver = (purpose: RecoveryPurpose | undefined) => Promise<void>
 export type ResetHandoff = (reset: {
   userId: string
   to: string
-  /** Epoch milliseconds by which the reset token has expired. */
-  tokenExpiresBy: number
+  /** The reset token Better Auth stored before calling the sender; its row holds its expiry. */
+  token: string
   /** Reset token lifetime in milliseconds. */
   tokenLifetime: number
   deliver: Deliver
@@ -162,9 +162,7 @@ export function createResetPasswordSender(
     url: string
     token: string
   }) => {
-    // Better Auth stored the token before calling: it has expired by then.
     const tokenLifetime = expiresInSec * 1000
-    const tokenExpiresBy = Date.now() + tokenLifetime
     const callback = new URL(url)
     const redirectTo = callback.searchParams.get('callbackURL')
     // Returning silently preserves Better Auth's generic response without a redirect.
@@ -182,8 +180,7 @@ export function createResetPasswordSender(
       'reset-password',
       RESET_PASSWORD_TOKEN_EXPIRES_IN_SEC,
       resetHandoff &&
-        ((to, deliver) =>
-          resetHandoff({ userId: user.id, to, tokenExpiresBy, tokenLifetime, deliver })),
+        ((to, deliver) => resetHandoff({ userId: user.id, to, token, tokenLifetime, deliver })),
     )
   }
 }
