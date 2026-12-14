@@ -65,14 +65,14 @@
     "fileBytes": 19596
   },
   "docs/kit/product-consumer-contract.md": {
-    "overLimitLines": 112,
+    "overLimitLines": 113,
     "maxLineBytes": 1393,
-    "fileBytes": 173051
+    "fileBytes": 174441
   },
   "docs/kit/standards/stack.md": {
-    "overLimitLines": 53,
+    "overLimitLines": 54,
     "maxLineBytes": 838,
-    "fileBytes": 60384
+    "fileBytes": 60909
   },
   "docs/kit/testing/coverage.md": {
     "overLimitLines": 7,

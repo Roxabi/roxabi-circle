@@ -26,10 +26,10 @@ summary: 'Tested automation instructions: immutable history, capped trials, pinn
 
 ## Status
 
-Accepted 2026-12-14. Binding on every change that implements automation instructions. Nothing is
-implemented yet: go-silex/unkillable-kit#751, go-silex/unkillable-kit#752 and
-go-silex/unkillable-kit#753 implement it in that order ([implementation state](#implementation-state)).
-Accepting this record creates no Package, schema, route or runtime.
+Accepted 2026-12-14. Binding on every change that implements automation instructions.
+go-silex/unkillable-kit#751 implements D1–D4 and the history module; go-silex/unkillable-kit#752
+and go-silex/unkillable-kit#753 implement the rest in that order
+([implementation state](#implementation-state)). No route or runtime is created.
 
 ## Context
 
@@ -72,7 +72,9 @@ two call sites or an ADR. This record is that ADR; it claims no second deployed 
 | `@kit/db`     | No tables are declared there ([ADR-0012](./0012-kernel-persistence-request-context.md) D2)        |
 | Product-local | Each Product would rebuild quota, evidence and compare-and-set, and could declare its own success |
 
-The Package depends on `@kit/db` and `@kit/infer`. No existing Package or App depends on it.
+The Package depends on `@kit/db`, `@kit/infer` and the ADR-0010 page helpers of `@kit/core` and
+`@kit/types`. No Package depends on it and no App composes it at runtime; the Example API
+exercises it in tests only.
 
 | Entry point                | Holds                                                                            |
 | -------------------------- | -------------------------------------------------------------------------------- |
@@ -152,11 +154,13 @@ the finish committed, even if the caller saw an error (D5).
 
 ### D4 — Immutable history
 
-| Operation                   | Input                                                                               | Result                                                         |
-| --------------------------- | ----------------------------------------------------------------------------------- | -------------------------------------------------------------- |
-| `listInstructionRevisions`  | scope, page request                                                                 | `ListPage` of revision metadata, newest first, and the head id |
-| `readInstructionRevision`   | scope, revision id                                                                  | The revision with its content, or `revision-not-found`         |
-| `appendInstructionRevision` | scope, expected head id or `null`, content or a default copy, actor id, definitions | The new revision, `head-conflict` or `content-invalid`         |
+| Operation                                   | Input                                                                               | Result                                                                                              |
+| ------------------------------------------- | ----------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `listInstructionRevisions`                  | scope, page request                                                                 | `ListPage` of revision metadata, newest first, and the head id                                      |
+| `readInstructionRevision`                   | scope, revision id                                                                  | The revision with its content, or `revision-not-found`                                              |
+| `appendInstructionRevision`                 | scope, expected head id or `null`, content or a default copy, actor id, definitions | The new revision, `head-conflict` or `content-invalid`                                              |
+| `planAppendInstructionRevision`             | the same input                                                                      | Bound statements, the revision id and its commit-time condition, not executed, or `content-invalid` |
+| `interpretAppendInstructionRevisionResults` | the results of those statements                                                     | The new revision or `head-conflict`                                                                 |
 
 A revision holds a Kit-minted opaque id, unique in the store; its sequence in the scope (1, then
 one more per append); its parent, the head it was appended against (`null` for the first); its
@@ -175,6 +179,23 @@ App supplies from the authenticated principal; and its creation time. Listing fo
    A new revision is untested, even when its content equals a tested one.
 5. A default copy records the content and version of the definition's current Product default.
    The App passes no content for it. The copy is an ordinary revision, untested until tried.
+6. **Precondition.** Every append input accepts an optional assertion that server code prepares
+   with `prepareD1BatchAssertion` on the same binding. The batch runs it first, before the
+   conditional append. When it aborts, the batch rolls back, no revision is created and the
+   operation throws the database error: the Kit neither reads its text nor turns it into a
+   refusal, and the App re-checks its own policy to answer. The assertion carries the Product's
+   policy, such as an authorization that may change between the App's check and the commit; the
+   Kit decides none.
+7. **Planned form.** The planner follows the
+   [`planAdmitNotifications`](../../../../packages/notifications/README.md#composing-admission-with-app-writes)
+   pattern: same binding, statements contiguous and in order, results sliced to the plan. It
+   returns the statements, the precondition first when given and the conditional append always
+   last, the Kit-minted revision id, and the condition `changes() = 1`. An App write placed
+   immediately after the statements and guarded by that condition commits exactly when the
+   append inserted its revision: never on `head-conflict` or a stale head, and on refusal there is
+   no statement. A failing App write aborts the batch and rolls the append back. The standalone
+   operation executes the same plan as a batch of its own, so both forms share one mutation and
+   the same refusals. The App owns that write and its policy; trials take no App write.
 
 ### D5 — Trials
 
@@ -343,6 +364,7 @@ key: the pin is not part of the Runner View, mints no Capability Grant and chang
 | Concern                 | Product                                                                                                   | Kit                                                             |
 | ----------------------- | --------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
 | Authorization           | Decides which Module, Role–module grant, session or key may list, edit, try or activate, before each call | Scopes every operation; authorizes nothing                      |
+| Commit-time checks      | Prepares the append precondition and any write recorded with an append (D4)                               | Runs them in the append's batch; interprets neither             |
 | Definitions             | Declares keys, Profile, ceiling and default versions in server code                                       | Validates them; reads none from a request                       |
 | Prompt construction     | `buildPrompt`, including business data and output schema                                                  | Passes only the scoped revision's content                       |
 | Business validation     | `validate`, and the preview it returns                                                                    | Records success only when it accepts a Kit-run attempt's output |
@@ -360,7 +382,8 @@ never authority: they cannot widen a grant, a permit or a tool registry.
 The schema is the opt-in set `instructions` in the catalog
 ([ADR-0008](./0008-kit-schema-identity-product-compose.md) D4), not part of `core` or the default
 `core,audit` selection. Each implementing change adds its own additive module ids to the set:
-history, then trials, then selection with pins and default rows. No published module changes.
+history (`instruction_history`), then trials, then selection with pins and default rows. No
+published module changes.
 
 A Product adopts it in this order:
 
@@ -425,10 +448,12 @@ Behavioral tests do not prove a deployment.
 
 ## Implementation state
 
-Nothing is implemented. go-silex/unkillable-kit#751 creates the Package with D2–D4 and the history
-module. go-silex/unkillable-kit#752 adds D5 and the trials module. go-silex/unkillable-kit#753 adds
-D6, D7 and their modules and documents the full adoption in the Package README. Each change keeps
-the names, reasons and codes of this record.
+go-silex/unkillable-kit#751 created the Package with D2–D4, the planned append and its
+precondition, and the `instruction_history` module, proven by D10 steps 1, 3, 9 (the copy) and 13
+(the revision read) on fresh and upgraded stores; the [Package README](../../../../packages/instructions/README.md)
+records the exported spelling. go-silex/unkillable-kit#752 adds D5 and the trials module.
+go-silex/unkillable-kit#753 adds D6, D7 and their modules and documents the full adoption in the
+Package README. Each change keeps the names, reasons and codes of this record.
 
 ## Known limits
 

@@ -211,6 +211,12 @@
       "file": "0037_login_address_requests.sql",
       "set": "login_addresses",
       "kitSha256": "9ae31643b6ce2802bd9a92463e5462ec84a6bb55d7a3e7e4a41424b96768a600"
+    },
+    {
+      "id": "instruction_history",
+      "file": "0038_instruction_history.sql",
+      "set": "instructions",
+      "kitSha256": "01dafd6ec152268692e2b856fbc8fc3080ee2825f7d6ccea074b1f0935a8f869"
     }
   ]
 }
