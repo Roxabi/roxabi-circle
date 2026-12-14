@@ -113,8 +113,9 @@ same bound applies to Product default content.
 ### D3 — Results and errors
 
 An operation returns `{ ok: true, … }`, or `{ ok: false, reason }` for a refusal that normal use
-can produce. Storage failures, missing bindings and programming errors throw. The Kit never turns
-a database or transport failure into a refusal, an absence or a success
+can produce. Storage failures, missing bindings and programming errors throw; inside a trial, once
+its id exists, a storage failure throws `TRIAL_UNCONFIRMED` (D5). The Kit never turns a database
+or transport failure into a refusal, an absence or a success
 ([`@kit/db`](../../../../packages/db/README.md#guarded-d1-batches)).
 
 | Reason                     | Operation               | When                                                                   |
@@ -128,12 +129,14 @@ a database or transport failure into a refusal, an absence or a success
 | `already-active`           | activation              | The target is already the Active revision                              |
 | `default-version-conflict` | admission               | The scope holds other content under the current default version        |
 | `pin-not-found`            | resolution              | No pin under that admission key in this scope                          |
+| `trial-not-found`          | trial read              | No trial with that id in this scope, including one in another scope    |
 
 Thrown Kit errors are `InstructionsError`, whose message is the code only and which carries no
 cause: `DEFINITION_INVALID`, `AUTOMATION_UNKNOWN`, `INPUT_INVALID` (a malformed scope, id, key or
-admission key from server code) or `PROMPT_FAILED` (D5). When an activation fails several
-conditions, it reports the first in table order; a concurrent change may make that classification
-observe a later state, never a committed write.
+admission key from server code), `PROMPT_FAILED` or `TRIAL_UNCONFIRMED`, which alone carries a
+field, the `trialId` (D5). When an activation fails several conditions, it reports the first in
+table order; a concurrent change may make that classification observe a later state, never a
+committed write.
 
 No result, refusal, error, log line or stored row carries instructions, trial input, prompt,
 output or preview, except the revision and default rows that hold instructions and the preview in
@@ -143,7 +146,9 @@ a successful trial's own result (D5).
 append, a reservation, a trial finish, an activation and an admission never leave part of their
 rows, and a refused batch writes nothing. A response or transport failure is not proof of
 rollback; the [known limits](#known-limits) say how a caller recovers. Only a trial spans two
-batches: a failure after its reservation leaves it started and charged (D5).
+batches, and its stored state is the only outcome: no trial when the reservation rolled back,
+`unfinished` and charged when the finish rolled back or never ran, and the recorded outcome when
+the finish committed, even if the caller saw an error (D5).
 
 ### D4 — Immutable history
 
@@ -196,11 +201,11 @@ binding, the inference binding and the ADR-0029 server config. It proceeds in th
 2. **Prompt.** `buildPrompt({ instructions, input })` returns the prompt string. `instructions`
    is that revision's stored content and nothing else. A throw makes the operation throw
    `PROMPT_FAILED`.
-3. **Reserve.** One batch increments the Organization's count for the UTC day only while it is
-   below 5, and records the trial as started with its scope, revision id, actor, day, Profile and
-   ceiling. At the limit it returns `trial-quota-exhausted` and writes nothing. Of concurrent
-   requests for the last slot, exactly one reserves. This is the trial's only reservation; it
-   covers every attempt.
+3. **Reserve.** The Kit mints the trial id, then one batch increments the Organization's count for
+   the UTC day only while it is below 5, and records the trial under that id as started with its
+   scope, revision id, actor, day, Profile and ceiling. At the limit it returns
+   `trial-quota-exhausted` and writes nothing. Of concurrent requests for the last slot, exactly
+   one reserves. This is the trial's only reservation; it covers every attempt.
 4. **Attempt.** Each attempt is one `complete` call through the definition's Profile, with a
    server config reduced to that Profile with `collectLog: false`, and with `maxTokens` the smaller
    of `outputTokens` and the remaining total. The route keeps its provider order, fallback,
@@ -231,19 +236,26 @@ error captures it inside the function.
 `failure` is one of `inference-failed` (an `InferError` other than `BUDGET_REFUSED`),
 `budget-refused`, `output-invalid`, `validator-error` or `ceiling-exceeded`.
 
-**Interruption.** An invocation that ends before the finish write, or whose finish write is
-rolled back, leaves the trial started: `unfinished`, never evidence, still charged, and nothing
-resumes or completes it. When the finish write commits but its acknowledgement is lost, the
-operation throws and returns no preview, yet the committed outcome stands; a committed success is
-evidence. Only the stored trial, read through `listInstructionTrials`, tells the caller which
-happened. A trial is not a durable execution and has no durable owner
-([ADR-0018](./0018-durable-execution-ownership.md) D1). No exported operation finishes a trial.
+**Interruption.** From the reservation batch on, a storage failure makes the operation throw
+`TRIAL_UNCONFIRMED` with the trial's id and nothing else, and no preview. The stored trial is then
+the only outcome, and `readInstructionTrial(scope, trialId)` returns it:
+
+| Stored state            | When                                                           | Charge | Evidence            |
+| ----------------------- | -------------------------------------------------------------- | ------ | ------------------- |
+| `trial-not-found`       | The reservation rolled back; nothing was charged               | No     | No                  |
+| `unfinished`            | The finish rolled back or never ran, including an interruption | Yes    | No                  |
+| `succeeded` or `failed` | The finish committed, even with its acknowledgement lost       | Yes    | Only on `succeeded` |
+
+An `unfinished` trial is never evidence and nothing resumes or completes it. A trial is not a
+durable execution and has no durable owner ([ADR-0018](./0018-durable-execution-ownership.md) D1).
+No exported operation finishes a trial. An App reads the trial before trying again.
 
 **Evidence.** A trial row holds its id, scope, revision id, actor id, UTC day, reservation and
 finish times, outcome (`succeeded`, `failed`, or none: `unfinished`), failure, attempts made,
 reported total tokens, Profile and ceiling. It never holds instructions, input, prompt, output,
-preview, gateway id, provider headers or error text. `listInstructionTrials` returns these rows
-for a scope, optionally for one revision, in the ADR-0010 envelope.
+preview, gateway id, provider headers or error text. `readInstructionTrial` returns one row of the
+scope by id, or `trial-not-found`. `listInstructionTrials` returns these rows for a scope,
+optionally for one revision, in the ADR-0010 envelope.
 
 Success evidence is a trial row whose outcome is `succeeded`. It binds exactly one Organization,
 Automation and revision. Only step 6 writes it, after a Kit-run bounded inference over that
@@ -375,26 +387,26 @@ Fixture: Automations `example.summary` and `example.title`, each with default `v
 order on one store; each of steps 10 to 18 starts from a copy of the store after step 9, on a new
 UTC day.
 
-| Step | Action                                                                                        | Expected                                                                                                 |
-| ---- | --------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| 1    | Sync `instructions` on a fresh and an upgraded store                                          | Both apply; existing consumers' tests unchanged                                                          |
-| 2    | Admit `job-1` in `org-a`, then again                                                          | Default `v1` pinned, then the same pin, not created                                                      |
-| 3    | Append r1 against `null`; a second writer against `null`; r2 against r1                       | r1; `head-conflict`; r2 with parent r1                                                                   |
-| 4    | Activate r1 at version 0                                                                      | `revision-not-tested`                                                                                    |
-| 5    | Trial r1: first output invalid, second valid                                                  | Succeeded on attempt 2 with preview; 2 calls; no marker in trial rows, errors or logs                    |
-| 6    | Activate r1 at version 0; admit `job-2`                                                       | Version 1; `job-2` pins r1                                                                               |
-| 7    | Ship default `v2`, resolve `job-1`; admit under definitions reusing `v1` for other content    | `v1` content; `default-version-conflict`                                                                 |
-| 8    | Try and activate r2 at version 1; activate r1 at 2; retry a request made at 1                 | Versions 2 and 3; `selection-conflict`                                                                   |
-| 9    | Append a default copy as r3, try it, activate it                                              | r3 has origin `v2`; selection moves to r3                                                                |
-| 10   | Use the day's 5 trials across both Automations in `org-a`, then one more                      | `trial-quota-exhausted`, call count unchanged; `org-b` unaffected; allowed after 00:00 UTC               |
-| 11   | Race two requests for the last slot                                                           | Exactly one reserves                                                                                     |
-| 12   | Report usage above 256; return 429                                                            | `ceiling-exceeded` without evidence; `budget-refused` after one call                                     |
-| 13   | Read r1, resolve `job-1` from `org-b`                                                         | `revision-not-found`; `pin-not-found`                                                                    |
-| 14   | Fail the App's statement in a planned admission batch                                         | Neither pin nor App row                                                                                  |
-| 15   | Roll back the finish write after inference; separately, lose its acknowledgement after commit | Storage error both times; first `unfinished`, charged, not activatable; then stored success, activatable |
-| 16   | Planned admission whose guarded App write admits nothing                                      | Batch aborts; neither pin nor App row; a later admission pins the then-current selection                 |
-| 17   | Race an admission against an activation                                                       | The pin names the old or the new revision, matching commit order                                         |
-| 18   | `buildPrompt` throws; `validate` throws, each with a marker in its message                    | `PROMPT_FAILED` with no charge; failed `validator-error`, charged; no marker in any result or error      |
+| Step | Action                                                                                                                                               | Expected                                                                                                                                                       |
+| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1    | Sync `instructions` on a fresh and an upgraded store                                                                                                 | Both apply; existing consumers' tests unchanged                                                                                                                |
+| 2    | Admit `job-1` in `org-a`, then again                                                                                                                 | Default `v1` pinned, then the same pin, not created                                                                                                            |
+| 3    | Append r1 against `null`; a second writer against `null`; r2 against r1                                                                              | r1; `head-conflict`; r2 with parent r1                                                                                                                         |
+| 4    | Activate r1 at version 0                                                                                                                             | `revision-not-tested`                                                                                                                                          |
+| 5    | Trial r1: first output invalid, second valid                                                                                                         | Succeeded on attempt 2 with preview; 2 calls; no marker in trial rows, errors or logs                                                                          |
+| 6    | Activate r1 at version 0; admit `job-2`                                                                                                              | Version 1; `job-2` pins r1                                                                                                                                     |
+| 7    | Ship default `v2`, resolve `job-1`; admit under definitions reusing `v1` for other content                                                           | `v1` content; `default-version-conflict`                                                                                                                       |
+| 8    | Try and activate r2 at version 1; activate r1 at 2; retry a request made at 1                                                                        | Versions 2 and 3; `selection-conflict`                                                                                                                         |
+| 9    | Append a default copy as r3, try it, activate it                                                                                                     | r3 has origin `v2`; selection moves to r3                                                                                                                      |
+| 10   | Use the day's 5 trials across both Automations in `org-a`, then one more                                                                             | `trial-quota-exhausted`, call count unchanged; `org-b` unaffected; allowed after 00:00 UTC                                                                     |
+| 11   | Race two requests for the last slot                                                                                                                  | Exactly one reserves                                                                                                                                           |
+| 12   | Report usage above 256; return 429                                                                                                                   | `ceiling-exceeded` without evidence; `budget-refused` after one call                                                                                           |
+| 13   | Read r1, resolve `job-1` from `org-b`                                                                                                                | `revision-not-found`; `pin-not-found`                                                                                                                          |
+| 14   | Fail the App's statement in a planned admission batch                                                                                                | Neither pin nor App row                                                                                                                                        |
+| 15   | On two fresh untested revisions, try both at once: roll back one finish, lose the other's acknowledgement after commit; then roll back a reservation | Three `TRIAL_UNCONFIRMED` with distinct ids; reads give `unfinished` (charged, not activatable), `succeeded` (activatable) and `trial-not-found` (not charged) |
+| 16   | Planned admission whose guarded App write admits nothing                                                                                             | Batch aborts; neither pin nor App row; a later admission pins the then-current selection                                                                       |
+| 17   | Race an admission against an activation                                                                                                              | The pin names the old or the new revision, matching commit order                                                                                               |
+| 18   | `buildPrompt` throws; `validate` throws, each with a marker in its message                                                                           | `PROMPT_FAILED` with no charge; failed `validator-error`, charged; no marker in any result or error                                                            |
 
 Behavioral tests do not prove a deployment.
 
@@ -431,8 +443,9 @@ the names, reasons and codes of this record.
 - **Log collection.** `collectLog: false` asks the gateway not to collect the request's log; it
   does not prove deletion (ADR-0029 D2).
 - **Lost acknowledgement.** A reservation whose acknowledgement is lost may consume a slot without
-  a call. A retried append or activation then reports a conflict; the App reads the head or the
-  selection to learn whether its write committed. A retried admission returns the existing pin.
+  a call; `readInstructionTrial` tells whether it did. A retried append or activation then reports
+  a conflict; the App reads the head or the selection to learn whether its write committed. A
+  retried admission returns the existing pin.
 - **Frozen copy.** An Organization that returns to the default through a copy keeps that content;
   later Product default versions reach only Organizations that have never activated a revision.
 - **One D1 per quota.** The daily count is per database; Apps on separate databases count apart.
