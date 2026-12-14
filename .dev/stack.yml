@@ -42,6 +42,7 @@ shared:
   mcp: packages/mcp
   flows: packages/flows
   infer: packages/infer
+  instructions: packages/instructions
   tasks: packages/tasks
   comments: packages/comments
   notifications: packages/notifications

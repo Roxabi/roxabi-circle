@@ -58,6 +58,7 @@
         "zod": "^4.6.7",
       },
       "devDependencies": {
+        "@kit/instructions": "workspace:*",
         "@types/better-sqlite3": "^9.6.0",
         "better-sqlite3": "^13.2.0",
         "vitest": "^5.1.2",
@@ -383,6 +384,23 @@
         "zod": "^4.6.7",
       },
       "devDependencies": {
+        "vitest": "^5.1.2",
+      },
+    },
+    "packages/instructions": {
+      "name": "@kit/instructions",
+      "version": "0.0.1",
+      "dependencies": {
+        "@kit/core": "workspace:*",
+        "@kit/db": "workspace:*",
+        "@kit/infer": "workspace:*",
+        "@kit/types": "workspace:*",
+        "drizzle-orm": "^0.45.4",
+        "zod": "^4.6.7",
+      },
+      "devDependencies": {
+        "@types/better-sqlite3": "^9.6.0",
+        "better-sqlite3": "^13.2.0",
         "vitest": "^5.1.2",
       },
     },
@@ -918,6 +936,8 @@
     "@kit/i18n": ["@kit/i18n@workspace:packages/i18n"],
 
     "@kit/infer": ["@kit/infer@workspace:packages/infer"],
+
+    "@kit/instructions": ["@kit/instructions@workspace:packages/instructions"],
 
     "@kit/mcp": ["@kit/mcp@workspace:packages/mcp"],
 

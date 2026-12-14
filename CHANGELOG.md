@@ -4,6 +4,15 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 
 ## Unreleased
 
+### Automation instructions
+
+- Added `@kit/instructions` with the opt-in `instructions` schema set and its first module,
+  `instruction_history` (ADR-0032). Server code declares Automations, then lists, reads and
+  appends immutable instruction revisions per Organization and Automation; an append commits
+  only against the current head. An optional precondition and a planned form let the App guard
+  the append or record it in the same D1 batch. Products that do not adopt the set are
+  unaffected.
+
 ### Authentication
 
 - **Product action:** To adopt verified login addresses, run the read-only compatibility
