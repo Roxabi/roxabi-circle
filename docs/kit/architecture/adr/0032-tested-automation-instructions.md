@@ -242,11 +242,13 @@ proceeds in this order:
    `validate({ input, output })` returns `{ valid: true, preview }` or `{ valid: false }`. A throw
    from `validate` ends the trial as `validator-error`.
 5. **Next.** A valid output ends the trial as a success. After an invalid output, or an
-   `InferError` `TIMEOUT`, `GATEWAY_EXHAUSTED` or `MALFORMED_ANSWER`, the next attempt starts only
-   when one remains and reported usage is still below `totalTokens`; otherwise the trial fails
-   with that attempt's failure. `BUDGET_REFUSED` ends the trial at once as `budget-refused`, and
-   any other `InferError` as `inference-failed`. Every attempt uses the same Profile; the Kit
-   never switches Profile, raises a ceiling or reserves again.
+   `InferError` `TIMEOUT` or `GATEWAY_EXHAUSTED`, the next attempt starts only when one remains
+   and reported usage is still below `totalTokens`; otherwise the trial fails with that attempt's
+   failure. `BUDGET_REFUSED` ends the trial at once as `budget-refused`, and any other
+   `InferError` as `inference-failed`. `MALFORMED_ANSWER` is among them: the gateway answered,
+   and any usage it reported does not reach the Kit, so no later attempt may record success over
+   it. Every attempt uses the same Profile; the Kit never switches Profile, raises a ceiling or
+   reserves again.
 6. **Finish.** One write records the outcome, conditional on the trial still being started. A
    success writes the evidence.
 
@@ -476,7 +478,11 @@ of this record.
   activation under its own policy before calling the Kit.
 - **Product trust.** The Kit cannot check that `buildPrompt` uses the instructions, that
   `validate` is meaningful or effect-free, or that the definitions match what production uses.
-- **Unseen usage.** A failed call reports no usage. Prompt tokens are known only after a call, so
+- **Clock of the day.** The reservation instant and its UTC day come from the Worker clock just
+  before the reservation batch. A batch that commits just after 00:00 UTC counts for the day it
+  was prepared in; no stored day ever holds more than 5 trials.
+- **Unseen usage.** A failed call reports no usage, and a malformed answer ends the trial
+  without its usage in `tokens`. Prompt tokens are known only after a call, so
   an oversized prompt ends a trial as `ceiling-exceeded` after one call. The App bounds its input;
   the route's budget bounds spend.
 - **Log collection.** `collectLog: false` asks the gateway not to collect the request's log; it

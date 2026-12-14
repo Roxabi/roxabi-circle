@@ -228,6 +228,20 @@ describe('complete', () => {
       )
   })
 
+  it('refuses a missing gateway id or a malformed profile entry before any call', async () => {
+    const port = binding(jsonResponse(200, answer('no', 1)))
+    for (const badConfig of [
+      { profiles: config.profiles },
+      { gatewayId: 'gateway-1', profiles: [...config.profiles, { collectLog: true }] },
+      { gatewayId: 'gateway-1', profiles: [...config.profiles, null] },
+      { gatewayId: 'gateway-1', profiles: 'low' },
+    ])
+      await expect(
+        complete(port, badConfig as never, { profile: 'low', prompt: 'hi' }),
+      ).rejects.toMatchObject({ code: 'CONFIG_INVALID', message: 'CONFIG_INVALID' })
+    expect(port.calls).toHaveLength(0)
+  })
+
   it('refuses a bad gateway id without echoing it', async () => {
     const port = binding(jsonResponse(200, answer('no', 1)))
     await expect(

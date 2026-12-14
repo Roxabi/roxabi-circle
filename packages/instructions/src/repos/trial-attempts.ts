@@ -21,11 +21,14 @@ export type TrialFinish<P> = { readonly attempts: number; readonly tokens: numbe
   | { readonly outcome: 'failed'; readonly failure: InstructionTrialFailure }
 )
 
-/** Failures after which the next attempt may start (ADR-0032 D5 step 5). */
+/**
+ * Failures after which the next attempt may start (ADR-0032 D5 step 5). `MALFORMED_ANSWER` is
+ * not one: the gateway answered, and the usage it may have reported never reaches the Kit, so no
+ * later attempt may record success over it.
+ */
 const RETRIED: Partial<Record<InferFailureCode, true>> = {
   TIMEOUT: true,
   GATEWAY_EXHAUSTED: true,
-  MALFORMED_ANSWER: true,
 }
 
 /** One call: its result, a failure after which the next attempt may start, or one that ends. */

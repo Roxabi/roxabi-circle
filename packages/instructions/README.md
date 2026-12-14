@@ -244,8 +244,9 @@ one D1, shared by every Automation, App and entry point. In order:
 3. Each attempt calls `complete` with only that Profile, `collectLog: false`, and `maxTokens` the
    smaller of `outputTokens` and the remaining `totalTokens`. Reported usage above `totalTokens`
    ends the trial as `ceiling-exceeded` and discards the output. `validate` accepts or refuses the
-   output. An invalid output, a timeout, an exhausted gateway or a malformed answer retries while
-   an attempt and tokens remain; a 429 ends the trial as `budget-refused`.
+   output. An invalid output, a timeout or an exhausted gateway retries while an attempt and
+   tokens remain; a 429 ends the trial as `budget-refused`, and a malformed answer, whose usage
+   never reaches the Kit, as `inference-failed`.
 4. One write records the outcome. Only a valid output after a bounded call writes `succeeded`,
    which is the success evidence for that Organization, Automation and revision.
 

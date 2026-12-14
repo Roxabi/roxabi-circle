@@ -15,12 +15,20 @@ import {
  * that holds `name`. Throws `CONFIG_INVALID` or `PROFILE_UNKNOWN`; calls nothing.
  */
 export function configuredProfile(config: InferConfig, name: string): InferProfile {
-  if (!isRouteSegment(config.gatewayId)) throw new InferError('CONFIG_INVALID')
+  if (!(isRouteSegment(config.gatewayId) && Array.isArray(config.profiles))) {
+    throw new InferError('CONFIG_INVALID')
+  }
   if (!isRouteSegment(name)) throw new InferError('PROFILE_UNKNOWN')
   const seen = new Set<string>()
   let found: InferProfile | undefined
   for (const item of config.profiles) {
-    if (!isRouteSegment(item.name) || typeof item.collectLog !== 'boolean' || seen.has(item.name)) {
+    if (
+      typeof item !== 'object' ||
+      item === null ||
+      !isRouteSegment(item.name) ||
+      typeof item.collectLog !== 'boolean' ||
+      seen.has(item.name)
+    ) {
       throw new InferError('CONFIG_INVALID')
     }
     seen.add(item.name)

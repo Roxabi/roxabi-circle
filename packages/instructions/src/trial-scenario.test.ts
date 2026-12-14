@@ -226,6 +226,7 @@ describe.each(stores)('D10 trial steps on a %s store', (_, open) => {
       ids.map((trialId) => readInstructionTrial(store.d1, { scope: orgA, trialId })),
     )
     const trials = reads.map((read) => (read.ok ? read.trial : null))
+    expect(trials.map((trial) => trial?.revisionId)).toEqual([r4, r5])
     expect(trials.map((trial) => trial?.outcome).sort()).toEqual(['succeeded', 'unfinished'])
     for (const trial of trials) {
       const evidence = await listInstructionTrials(store.d1, {

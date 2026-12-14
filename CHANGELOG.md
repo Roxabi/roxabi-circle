@@ -23,7 +23,8 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
   content is stored or logged. An optional precondition guards the reservation, and
   `TRIAL_UNCONFIRMED` names the trial to read after an interruption.
 - `@kit/infer` exports `configuredProfile`, the server profile rule `complete` applies, without
-  a call.
+  a call. `complete` now refuses a missing gateway id or a malformed profile entry with
+  `CONFIG_INVALID` before any call.
 
 ### Authentication
 

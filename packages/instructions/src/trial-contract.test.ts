@@ -8,6 +8,7 @@ import {
   faultyD1,
   inferConfig,
   invalid,
+  isReservation,
   noMarker,
   type Reply,
   scriptedInference,
@@ -81,10 +82,10 @@ describe.each(stores)('trial contract on a %s store', (_, open) => {
     ],
     ['a timeout, then a valid output', [{ error: timeout }, valid()], { outcome: 'succeeded' }, 2],
     [
-      'a malformed answer, then valid',
+      'a malformed answer, before any other',
       [{ response: malformed }, valid()],
-      { outcome: 'succeeded' },
-      2,
+      { failure: 'inference-failed' },
+      1,
     ],
     [
       'an invalid output, then a 429',
@@ -104,6 +105,42 @@ describe.each(stores)('trial contract on a %s store', (_, open) => {
     expect(await storedTrial(store, result.trialId)).toMatchObject({ attempts: calls })
     // Only a success's own preview carries content.
     noMarker(result.outcome === 'failed' ? result : result.trialId, trialRows(store))
+  })
+
+  it('never records success after an answer whose reported usage the Kit cannot read', async () => {
+    const store = open()
+    const revisionId = await revisionOf(store)
+    const unusable = () =>
+      new Response(
+        JSON.stringify({ choices: [{ message: { content: null } }], usage: { total_tokens: 257 } }),
+        { status: 200 },
+      )
+    const ai = scriptedInference([{ response: unusable }, valid()])
+    const validate = vi.fn(() => ({ valid: true, preview: { summary: 'marker-preview' } }) as const)
+    const result = await tryRevision(store, { scope: orgA, revisionId, ai, validate })
+    expect(result).toMatchObject({ ok: true, outcome: 'failed', failure: 'inference-failed' })
+    expect(ai.calls).toHaveLength(1)
+    expect(validate).not.toHaveBeenCalled()
+    if (!result.ok) throw new Error('expected trial')
+    expect(await storedTrial(store, result.trialId)).toMatchObject({
+      outcome: 'failed',
+      attempts: 1,
+    })
+  })
+
+  it('keeps a reservation whose acknowledgement is lost as charged and unfinished', async () => {
+    const store = open()
+    const revisionId = await revisionOf(store)
+    const db = faultyD1(store, (sql) => (isReservation(sql) ? 'lose-ack' : undefined))
+    const ai = scriptedInference([valid()])
+    const trialId = await unconfirmed(tryRevision(store, { db, scope: orgA, revisionId, ai }))
+    expect(ai.calls).toHaveLength(0)
+    expect(await storedTrial(store, trialId)).toMatchObject({
+      outcome: 'unfinished',
+      attempts: null,
+    })
+    await spend(store, revisionId, 4)
+    await exhausted(store, revisionId)
   })
 
   it('treats a validator answer of another shape as a validator error', async () => {
@@ -177,6 +214,10 @@ describe.each(stores)('trial contract on a %s store', (_, open) => {
       },
       { gatewayId: 'bad gateway', profiles: inferConfig.profiles },
       { gatewayId: 'gateway-synthetic', profiles: [{ name: 'trial', collectLog: 'no' }] },
+      { profiles: [{ name: 'trial', collectLog: true }] },
+      { gatewayId: 'gateway-synthetic', profiles: [...inferConfig.profiles, { collectLog: true }] },
+      { gatewayId: 'gateway-synthetic', profiles: [...inferConfig.profiles, null] },
+      { gatewayId: 'gateway-synthetic', profiles: 'trial' },
     ]
     for (const config of configs)
       await expect(
