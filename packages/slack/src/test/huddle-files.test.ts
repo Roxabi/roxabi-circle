@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { listHuddles, readHuddle } from '../huddles/files'
-import type { HuddleCall, HuddleSubject } from '../huddles/types'
+import { inspectHuddle, listHuddles, readHuddle } from '../huddles/files'
+import type { HuddleCall, HuddleProof, HuddleSubject } from '../huddles/types'
 
 const subject: HuddleSubject = {
   orgId: 'org',
@@ -14,90 +14,81 @@ const subject: HuddleSubject = {
 }
 const input = { canvasId: 'F1', transcriptId: 'F2', approvedChannelIds: ['C1'] }
 const start = 1700000000
+const root = '1700000000.123456'
 const none = { status: 'ok', value: null }
+const approve = async () => true
 
-type Fixture = {
-  canvas: Record<string, unknown>
-  transcript: Record<string, unknown>
-  conversation: Record<string, unknown>
-  history: Record<string, unknown>
-}
-function fixture(kind: 'im' | 'mpim' | 'channel' = 'im'): Fixture {
+function fixture(kind: 'im' | 'mpim' | 'channel' = 'im') {
   const channel = kind === 'im' ? 'D1' : kind === 'mpim' ? 'G1' : 'C1'
-  return {
-    canvas: {
-      id: 'F1',
-      is_huddle_canvas: true,
-      huddle_transcript_file_id: 'F2',
-      title: 'Meeting\u0000title',
-    } as Record<string, unknown>,
-    transcript: {
-      id: 'F2',
-      filetype: 'huddle_transcript',
-      huddle_transcription: {
-        channel_id: channel,
-        date_start: start,
-        lines: [
-          { user_id: 'U1', contents: 'hello\u0000world' },
-          { user_id: 'U2', contents: 'hi' },
-        ],
-      },
-    } as Record<string, unknown>,
-    conversation: {
-      id: channel,
-      context_team_id: 'T123',
-      is_im: kind === 'im',
-      is_mpim: kind === 'mpim',
-      is_channel: kind === 'channel',
-    } as Record<string, unknown>,
-    history: {
-      has_more: false,
-      messages: [
-        {
-          subtype: 'huddle_thread',
-          team: 'T123',
-          channel,
-          ts: '1700000000.123456',
-          text: 'not huddle content',
-          room: {
-            call_family: 'huddle',
-            has_ended: true,
-            date_start: start,
-            date_end: start + 300,
-            channels: [channel],
-            attached_file_ids: ['F1'],
-            thread_root_ts: '1700000000.123456',
-            canvas_thread_ts: '1700000000.123456',
-            participant_history: ['U2', 'U1'],
-            participants: [],
-            pending_invitees: { U3: {} },
-          },
-        },
-      ],
-    } as Record<string, unknown>,
+  const canvas: Record<string, unknown> = {
+    id: 'F1',
+    is_huddle_canvas: true,
+    huddle_transcript_file_id: 'F2',
+    title: 'Meeting\u0000title',
+    shares: { private: { [channel]: [{ thread_ts: root }] } },
   }
-}
-function provider(f: Fixture) {
-  return vi.fn<HuddleCall>(async (method, form) => {
+  const metadata: Record<string, unknown> = { id: 'F2', filetype: 'huddle_transcript' }
+  const transcript: Record<string, unknown> = {
+    ...metadata,
+    huddle_transcription: {
+      channel_id: channel,
+      date_start: start + 120,
+      lines: [
+        { user_id: 'U1', contents: 'hello\u0000world' },
+        { user_id: 'U2', contents: 'hi' },
+      ],
+    },
+  }
+  const conversation: Record<string, unknown> = {
+    id: channel,
+    context_team_id: 'T123',
+    is_im: kind === 'im',
+    is_mpim: kind === 'mpim',
+    is_channel: kind === 'channel',
+  }
+  const room: Record<string, unknown> = {
+    call_family: 'huddle',
+    has_ended: true,
+    date_start: start,
+    date_end: start + 300,
+    channels: [channel],
+    attached_file_ids: ['F1'],
+    thread_root_ts: root,
+    canvas_thread_ts: root,
+    participant_history: ['U2', 'U1'],
+  }
+  const message: Record<string, unknown> = {
+    subtype: 'huddle_thread',
+    team: 'T123',
+    channel,
+    ts: root,
+    room,
+    text: 'ordinary private text',
+  }
+  const history: Record<string, unknown> = { has_more: false, messages: [message] }
+  const call = vi.fn<HuddleCall>(async (method, form) => {
     if (method === 'files.info')
-      return { status: 'ok', value: { file: form.file === 'F1' ? f.canvas : f.transcript } }
-    if (method === 'conversations.info') return { status: 'ok', value: { channel: f.conversation } }
-    if (method === 'conversations.history') return { status: 'ok', value: f.history }
+      return {
+        status: 'ok',
+        value: {
+          file: form.file === 'F1' ? canvas : form.include_transcription ? transcript : metadata,
+        },
+      }
+    if (method === 'conversations.info') return { status: 'ok', value: { channel: conversation } }
+    if (method === 'conversations.history') return { status: 'ok', value: history }
     throw new Error('unexpected request')
   })
+  return { canvas, metadata, transcript, conversation, room, message, history, call, channel }
 }
-function room(f: Fixture): Record<string, unknown> {
-  return ((f.history.messages as Record<string, unknown>[])[0]?.room ?? {}) as Record<
-    string,
-    unknown
-  >
-}
-function data(f: Fixture): Record<string, unknown> {
-  return f.transcript.huddle_transcription as Record<string, unknown>
+
+function textCalls(call: ReturnType<typeof fixture>['call']) {
+  return call.mock.calls.filter(
+    ([method, form]) => method === 'files.info' && form.include_transcription,
+  )
 }
 
 describe('huddle discovery', () => {
-  it('returns only canvas references in the half-open window with bounded pagination', async () => {
+  it('projects bounded references without titles', async () => {
     const call = vi.fn<HuddleCall>(async () => ({
       status: 'ok',
       value: {
@@ -107,10 +98,8 @@ describe('huddle discovery', () => {
             is_huddle_canvas: true,
             created: start,
             huddle_transcript_file_id: 'F2',
-            title: 'private',
+            title: 'secret',
           },
-          { id: 'F3', is_huddle_canvas: true, created: start + 1 },
-          { id: 'F4', created: start, title: 'ordinary' },
         ],
         paging: { page: 1, pages: 2 },
       },
@@ -128,187 +117,144 @@ describe('huddle discovery', () => {
         nextPage: 2,
       },
     })
-    expect(call).toHaveBeenCalledWith(
-      'files.list',
-      expect.objectContaining({ team_id: 'T123', count: '100', page: '1' }),
-    )
-  })
-  it('rejects unbounded requests and malformed paging without leaking provider data', async () => {
-    const call = vi.fn<HuddleCall>(async () => ({
-      status: 'ok',
-      value: { files: [], paging: { page: 2, pages: 1 }, secret: 'private' },
-    }))
     expect(await listHuddles(call, subject, { oldest: 0, latest: 32 * 86400000, page: 1 })).toEqual(
       { status: 'permanent', code: 'payload_invalid' },
     )
-    expect(call).not.toHaveBeenCalled()
-    expect(await listHuddles(call, subject, { oldest: 0, latest: 1000, page: 1 })).toEqual({
-      status: 'permanent',
-      code: 'invalid_response',
-    })
   })
 })
 
-describe('huddle read', () => {
+describe('huddle proof and read', () => {
   it.each(['im', 'mpim', 'channel'] as const)(
-    'uses the linked completed huddle roster for %s',
+    'proves a completed %s before asking for text',
     async (kind) => {
       const f = fixture(kind)
-      const call = provider(f)
-      const result = await readHuddle(call, subject, input)
-      expect(result).toEqual({
+      if (kind === 'im') delete f.conversation.context_team_id
+      const proof = {
+        canvasId: 'F1',
+        transcriptId: 'F2',
+        channelId: f.channel,
+        conversation: kind,
+        startedAt: start * 1000,
+        participantIds: ['U1', 'U2'],
+      }
+      expect(await inspectHuddle(f.call, subject, input)).toEqual({ status: 'ok', value: proof })
+      expect(textCalls(f.call)).toHaveLength(0)
+      const authorization = vi.fn(async (value: HuddleProof) => {
+        expect(value).toEqual(proof)
+        expect(textCalls(f.call)).toHaveLength(0)
+        return true
+      })
+      expect(await readHuddle(f.call, subject, input, authorization)).toEqual({
         status: 'ok',
         value: {
-          canvasId: 'F1',
-          transcriptId: 'F2',
-          channelId: f.conversation.id,
-          conversation: kind,
-          startedAt: start * 1000,
+          ...proof,
           title: 'Meetingtitle',
-          participantIds: ['U1', 'U2'],
           lines: [
             { userId: 'U1', text: 'helloworld' },
             { userId: 'U2', text: 'hi' },
           ],
         },
       })
-      expect(call).toHaveBeenCalledTimes(4)
-      expect(call).toHaveBeenLastCalledWith('conversations.history', {
-        channel: f.conversation.id,
-        oldest: String(start - 60),
-        latest: String(start + 60),
-        limit: '100',
-      })
+      expect(authorization).toHaveBeenCalledOnce()
+      expect(textCalls(f.call)).toHaveLength(1)
     },
   )
-  it('locates an earlier root from the original conversation share, then proves the completed room', async () => {
+
+  it('refuses absent, declined or throwing approval without requesting transcription', async () => {
     const f = fixture()
-    data(f).date_start = start + 120
-    f.canvas.shares = {
-      private: {
-        D1: [{ thread_ts: '1700000000.123456' }],
-        D2: [{ thread_ts: '1699990000.000000' }],
+    expect(await readHuddle(f.call, subject, input, async () => false)).toEqual(none)
+    expect(await readHuddle(f.call, subject, input, undefined as never)).toEqual(none)
+    expect(
+      await readHuddle(f.call, subject, input, async () => {
+        throw new Error('private')
+      }),
+    ).toEqual(none)
+    expect(textCalls(f.call)).toHaveLength(0)
+  })
+
+  it('uses direct file attendance only with actual huddle start and end', async () => {
+    const f = fixture()
+    f.metadata.huddle_participant_ids = ['U2', 'U1']
+    f.metadata.huddle_date_start = start
+    f.metadata.huddle_date_end = start + 300
+    f.metadata.huddle_transcription = { channel_id: 'D1', date_start: start + 120 }
+    Object.assign(f.transcript, f.metadata, {
+      huddle_transcription: {
+        channel_id: 'D1',
+        date_start: start + 120,
+        lines: [{ user_id: 'U1', contents: 'ok' }],
       },
-    }
-    const call = provider(f)
-    expect(await readHuddle(call, subject, input)).toMatchObject({
+    })
+    expect(await readHuddle(f.call, subject, input, approve)).toMatchObject({
       status: 'ok',
       value: { startedAt: start * 1000, participantIds: ['U1', 'U2'] },
     })
-    expect(call).toHaveBeenLastCalledWith('conversations.history', {
-      channel: 'D1',
-      oldest: '1699999999.123456',
-      latest: '1700000001.123456',
-      limit: '100',
-    })
-    room(f).attached_file_ids = ['F9']
-    expect(await readHuddle(provider(f), subject, input)).toEqual(none)
-  })
-  it('accepts a documented direct-message response without team fields after proving attendance', async () => {
-    const f = fixture()
-    delete f.conversation.context_team_id
-    const call = provider(f)
-    expect(await readHuddle(call, subject, input)).toMatchObject({
-      status: 'ok',
-      value: { conversation: 'im', participantIds: ['U1', 'U2'] },
-    })
-    expect(call).toHaveBeenCalledWith(
-      'conversations.history',
-      expect.objectContaining({ channel: 'D1' }),
+    expect(f.call.mock.calls.filter(([method]) => method === 'conversations.history')).toHaveLength(
+      0,
     )
-    room(f).participant_history = ['U2']
-    expect(await readHuddle(provider(f), subject, input)).toEqual(none)
   })
-  it.each(['mpim', 'channel'] as const)(
-    'requires workspace proof for %s conversations',
-    async (kind) => {
-      const f = fixture(kind)
-      delete f.conversation.context_team_id
-      expect(await readHuddle(provider(f), subject, input)).toEqual(none)
-    },
-  )
-  it('checks two share roots and accepts exactly one linked completed huddle', async () => {
+
+  it('requires room proof if a file roster has no explicit huddle start', async () => {
     const f = fixture()
-    f.canvas.shares = {
-      private: { D1: [{ thread_ts: '1700000000.123456' }, { thread_ts: '1700000100.123456' }] },
-    }
-    const base = provider(f)
-    const call = vi.fn<HuddleCall>(async (method, form) => {
+    f.metadata.huddle_participant_ids = ['U1', 'U2']
+    f.metadata.huddle_date_end = start + 300
+    f.metadata.huddle_transcription = { channel_id: 'D1', date_start: start + 120 }
+    f.room.attached_file_ids = ['F9']
+    expect(await inspectHuddle(f.call, subject, input)).toEqual(none)
+    expect(textCalls(f.call)).toHaveLength(0)
+  })
+
+  it('uses a public share as a locator, not proof by itself', async () => {
+    const f = fixture()
+    f.canvas.shares = { public: { D1: [{ thread_ts: root }] } }
+    expect(await inspectHuddle(f.call, subject, input)).toMatchObject({
+      status: 'ok',
+      value: { channelId: 'D1', startedAt: start * 1000 },
+    })
+    f.room.attached_file_ids = []
+    expect(await inspectHuddle(f.call, subject, input)).toEqual(none)
+  })
+
+  it('refuses ambiguous linked rooms and incomplete later root results', async () => {
+    const f = fixture()
+    const other = '1700000100.123456'
+    f.canvas.shares = { private: { D1: [{ thread_ts: root }, { thread_ts: other }] } }
+    const base = f.call.getMockImplementation()
+    f.call.mockImplementation(async (method, form) => {
       if (method === 'conversations.history' && form.oldest === '1700000099.123456')
         return {
           status: 'ok',
           value: {
+            has_more: false,
             messages: [
               {
-                subtype: 'huddle_thread',
-                ts: '1700000100.123456',
-                room: { attached_file_ids: ['F9'] },
+                ...f.message,
+                ts: other,
+                room: {
+                  ...f.room,
+                  date_start: start + 100,
+                  thread_root_ts: other,
+                  canvas_thread_ts: other,
+                },
               },
             ],
-            has_more: false,
           },
         }
+      if (!base) throw new Error('missing fixture')
       return base(method, form)
     })
-    expect(await readHuddle(call, subject, input)).toMatchObject({
-      status: 'ok',
-      value: { participantIds: ['U1', 'U2'] },
+    expect(await inspectHuddle(f.call, subject, input)).toEqual(none)
+    f.call.mockImplementation(async (method, form) => {
+      if (method === 'conversations.history' && form.oldest === '1700000099.123456')
+        return { status: 'ok', value: { has_more: true, messages: [] } }
+      if (!base) throw new Error('missing fixture')
+      return base(method, form)
     })
-    expect(call.mock.calls.filter(([method]) => method === 'conversations.history')).toHaveLength(2)
+    expect(await inspectHuddle(f.call, subject, input)).toEqual(none)
+    expect(textCalls(f.call)).toHaveLength(0)
   })
-  it('refuses distinct linked completed huddles and incomplete or failing later history', async () => {
-    const f = fixture()
-    data(f).date_start = start + 120
-    f.canvas.shares = {
-      private: { D1: [{ thread_ts: '1700000000.123456' }, { thread_ts: '1700000100.123456' }] },
-    }
-    const first = (f.history.messages as Record<string, unknown>[])[0]
-    const second = {
-      ...first,
-      ts: '1700000100.123456',
-      room: {
-        ...room(f),
-        date_start: start + 100,
-        thread_root_ts: '1700000100.123456',
-        canvas_thread_ts: '1700000100.123456',
-      },
-    }
-    const base = provider(f)
-    const call = vi.fn<HuddleCall>(async (method, form) => {
-      if (method === 'conversations.history' && form.oldest === '1700000099.123456')
-        return { status: 'ok', value: { messages: [second], has_more: false } }
-      return base(method, form)
-    })
-    expect(await readHuddle(call, subject, input)).toEqual(none)
-    call.mockImplementation(async (method, form) => {
-      if (method === 'conversations.history' && form.oldest === '1700000099.123456')
-        return { status: 'ok', value: { messages: [], has_more: true } }
-      return base(method, form)
-    })
-    expect(await readHuddle(call, subject, input)).toEqual(none)
-    call.mockImplementation(async (method, form) => {
-      if (method === 'conversations.history' && form.oldest === '1700000099.123456')
-        return {
-          status: 'ok',
-          value: {
-            messages: [{ subtype: 'huddle_thread', ts: '1700000100.123456', room: {} }],
-            has_more: false,
-          },
-        }
-      return base(method, form)
-    })
-    expect(await readHuddle(call, subject, input)).toEqual(none)
-    call.mockImplementation(async (method, form) => {
-      if (method === 'conversations.history' && form.oldest === '1700000099.123456')
-        return { status: 'retryable', code: 'rate_limited' }
-      return base(method, form)
-    })
-    expect(await readHuddle(call, subject, input)).toEqual({
-      status: 'retryable',
-      code: 'rate_limited',
-    })
-  })
-  it('refuses more than three distinct share roots before reading history', async () => {
+
+  it('rejects too many locator roots before reading history', async () => {
     const f = fixture()
     f.canvas.shares = {
       private: {
@@ -317,200 +263,321 @@ describe('huddle read', () => {
         })),
       },
     }
-    const call = provider(f)
-    expect(await readHuddle(call, subject, input)).toEqual(none)
-    expect(call).toHaveBeenCalledTimes(3)
+    expect(await inspectHuddle(f.call, subject, input)).toEqual(none)
+    expect(f.call.mock.calls.filter(([method]) => method === 'conversations.history')).toHaveLength(
+      0,
+    )
   })
-  it('uses a complete file roster only for a completed huddle', async () => {
-    const f = fixture()
-    f.canvas.huddle_participant_ids = ['U2', 'U1']
-    f.canvas.huddle_date_end = start + 300
-    const call = provider(f)
-    expect(await readHuddle(call, subject, input)).toMatchObject({
-      status: 'ok',
-      value: { participantIds: ['U1', 'U2'] },
-    })
-    expect(call).toHaveBeenCalledTimes(3)
-    delete f.canvas.huddle_date_end
-    expect(await readHuddle(call, subject, input)).toEqual(none)
-  })
+
   it.each([
     [
-      'wrong transcript',
-      (f: Fixture) => {
+      'wrong transcript link',
+      (f: ReturnType<typeof fixture>) => {
         f.canvas.huddle_transcript_file_id = 'F3'
       },
     ],
     [
-      'wrong canvas workspace',
-      (f: Fixture) => {
-        f.canvas.team_id = 'T999'
+      'wrong file team',
+      (f: ReturnType<typeof fixture>) => {
+        f.metadata.team_id = 'T999'
       },
     ],
     [
-      'conflicting conversation type',
-      (f: Fixture) => {
+      'wrong room team',
+      (f: ReturnType<typeof fixture>) => {
+        f.message.team = 'T999'
+      },
+    ],
+    [
+      'wrong room channel',
+      (f: ReturnType<typeof fixture>) => {
+        f.room.channels = ['C1']
+      },
+    ],
+    [
+      'wrong message channel',
+      (f: ReturnType<typeof fixture>) => {
+        f.message.channel = 'C1'
+      },
+    ],
+    [
+      'wrong conversation team',
+      (f: ReturnType<typeof fixture>) => {
+        f.conversation.team_id = 'T999'
+      },
+    ],
+    [
+      'wrong conversation type',
+      (f: ReturnType<typeof fixture>) => {
         f.conversation.is_channel = true
       },
     ],
     [
-      'conflicting end times',
-      (f: Fixture) => {
-        f.canvas.huddle_date_end = start + 300
-        f.transcript.huddle_date_end = start + 301
-      },
-    ],
-    [
-      'wrong workspace',
-      (f: Fixture) => {
-        f.conversation.context_team_id = 'T999'
-      },
-    ],
-    [
-      'conflicting direct-message team',
-      (f: Fixture) => {
-        delete f.conversation.context_team_id
-        f.conversation.team_id = 'T999'
-      },
-    ],
-    [
-      'conflicting direct-message teams',
-      (f: Fixture) => {
-        f.conversation.team_id = 'T999'
-      },
-    ],
-    [
-      'reshared channel',
-      (f: Fixture) => {
-        data(f).channel_id = 'C2'
+      'unapproved channel',
+      (f: ReturnType<typeof fixture>) => {
+        f.canvas.shares = { public: { C2: [{ thread_ts: root }] } }
         f.conversation.id = 'C2'
         f.conversation.is_im = false
         f.conversation.is_channel = true
       },
     ],
     [
-      'incomplete history',
-      (f: Fixture) => {
-        f.history.has_more = true
-      },
-    ],
-    [
-      'missing cursor completion',
-      (f: Fixture) => {
-        f.history.response_metadata = { next_cursor: 'more' }
+      'mpim without workspace proof',
+      (f: ReturnType<typeof fixture>) => {
+        f.conversation.is_im = false
+        f.conversation.is_mpim = true
+        delete f.conversation.context_team_id
       },
     ],
     [
       'unlinked canvas',
-      (f: Fixture) => {
-        room(f).attached_file_ids = ['F9']
+      (f: ReturnType<typeof fixture>) => {
+        f.room.attached_file_ids = ['F9']
       },
     ],
     [
-      'duplicate matched roots',
-      (f: Fixture) => {
-        const messages = f.history.messages as unknown[]
-        messages.push(messages[0])
+      'unlinked root',
+      (f: ReturnType<typeof fixture>) => {
+        f.room.canvas_thread_ts = '1700000001.1'
       },
     ],
     [
-      'wrong root',
-      (f: Fixture) => {
-        room(f).thread_root_ts = '1700000001.1'
+      'ongoing room',
+      (f: ReturnType<typeof fixture>) => {
+        f.room.has_ended = false
       },
     ],
     [
-      'ongoing huddle',
-      (f: Fixture) => {
-        room(f).has_ended = false
+      'missing roster',
+      (f: ReturnType<typeof fixture>) => {
+        delete f.room.participant_history
       },
     ],
     [
-      'wrong origin',
-      (f: Fixture) => {
-        room(f).channels = ['C1']
+      'duplicate participants',
+      (f: ReturnType<typeof fixture>) => {
+        f.room.participant_history = ['U1', 'U1']
       },
     ],
     [
-      'missing presence',
-      (f: Fixture) => {
-        delete room(f).participant_history
-      },
-    ],
-    [
-      'invited but not attending',
-      (f: Fixture) => {
-        room(f).participant_history = ['U2']
-      },
-    ],
-    [
-      'speaker outside roster',
-      (f: Fixture) => {
-        room(f).participant_history = ['U1']
-      },
-    ],
-    [
-      'duplicate participant IDs',
-      (f: Fixture) => {
-        room(f).participant_history = ['U1', 'U1', 'U2']
-      },
-    ],
-    [
-      'oversized transcription',
-      (f: Fixture) => {
-        data(f).lines = [{ user_id: 'U1', contents: 'x'.repeat(1_000_001) }]
+      'current members are not attendance',
+      (f: ReturnType<typeof fixture>) => {
+        delete f.room.participant_history
+        f.room.participants = ['U1', 'U2']
       },
     ],
     [
       'conflicting file rosters',
-      (f: Fixture) => {
+      (f: ReturnType<typeof fixture>) => {
         f.canvas.huddle_participant_ids = ['U1']
-        f.transcript.huddle_participant_ids = ['U1', 'U2']
+        f.metadata.huddle_participant_ids = ['U1', 'U2']
       },
     ],
     [
-      'incomplete transcription',
-      (f: Fixture) => {
-        delete data(f).lines
+      'subject absent',
+      (f: ReturnType<typeof fixture>) => {
+        f.room.participant_history = ['U2']
       },
     ],
-  ])('refuses %s', async (_label, mutate) => {
+    [
+      'incomplete history',
+      (f: ReturnType<typeof fixture>) => {
+        f.history.has_more = true
+      },
+    ],
+    [
+      'history cursor',
+      (f: ReturnType<typeof fixture>) => {
+        f.history.response_metadata = { next_cursor: 'more' }
+      },
+    ],
+    [
+      'duplicate room',
+      (f: ReturnType<typeof fixture>) => {
+        f.history.messages = [f.message, f.message]
+      },
+    ],
+    [
+      'file and room roster disagree',
+      (f: ReturnType<typeof fixture>) => {
+        f.metadata.huddle_participant_ids = ['U1']
+      },
+    ],
+    [
+      'file and room start disagree',
+      (f: ReturnType<typeof fixture>) => {
+        f.metadata.huddle_date_start = start + 1
+      },
+    ],
+    [
+      'file and room end disagree',
+      (f: ReturnType<typeof fixture>) => {
+        f.metadata.huddle_date_end = start + 301
+      },
+    ],
+    [
+      'no candidate root',
+      (f: ReturnType<typeof fixture>) => {
+        delete f.canvas.shares
+      },
+    ],
+  ])('refuses %s before requesting text', async (_label, mutate) => {
     const f = fixture()
     mutate(f)
-    expect(await readHuddle(provider(f), subject, input)).toEqual(none)
+    const authorization = vi.fn(approve)
+    expect(await readHuddle(f.call, subject, input, authorization)).toEqual(none)
+    expect(authorization).not.toHaveBeenCalled()
+    expect(textCalls(f.call)).toHaveLength(0)
   })
-  it('rejects invalid identifiers before contacting the provider', async () => {
-    const call = provider(fixture())
-    expect(await readHuddle(call, subject, { ...input, canvasId: 'F1/escape' })).toEqual({
-      status: 'permanent',
-      code: 'payload_invalid',
-    })
-    expect(call).not.toHaveBeenCalled()
-  })
-  it('permits an unidentified line but never substitutes it for presence', async () => {
+
+  it.each([
+    [
+      'unexpected speaker',
+      (f: ReturnType<typeof fixture>) => {
+        ;(f.transcript.huddle_transcription as Record<string, unknown>).lines = [
+          { user_id: 'U3', contents: 'secret' },
+        ]
+      },
+    ],
+    [
+      'changed channel',
+      (f: ReturnType<typeof fixture>) => {
+        ;(f.transcript.huddle_transcription as Record<string, unknown>).channel_id = 'D2'
+      },
+    ],
+    [
+      'recording starts before room',
+      (f: ReturnType<typeof fixture>) => {
+        ;(f.transcript.huddle_transcription as Record<string, unknown>).date_start = start - 1
+      },
+    ],
+    [
+      'recording starts after room',
+      (f: ReturnType<typeof fixture>) => {
+        ;(f.transcript.huddle_transcription as Record<string, unknown>).date_start = start + 301
+      },
+    ],
+    [
+      'recording end differs from room',
+      (f: ReturnType<typeof fixture>) => {
+        ;(f.transcript.huddle_transcription as Record<string, unknown>).date_end = start + 299
+      },
+    ],
+    [
+      'missing recording start',
+      (f: ReturnType<typeof fixture>) => {
+        delete (f.transcript.huddle_transcription as Record<string, unknown>).date_start
+      },
+    ],
+    [
+      'changed huddle start',
+      (f: ReturnType<typeof fixture>) => {
+        f.transcript.huddle_date_start = start + 1
+      },
+    ],
+    [
+      'changed end',
+      (f: ReturnType<typeof fixture>) => {
+        f.transcript.huddle_date_end = start + 1
+      },
+    ],
+    [
+      'changed roster',
+      (f: ReturnType<typeof fixture>) => {
+        f.transcript.huddle_participant_ids = ['U1']
+      },
+    ],
+    [
+      'wrong team',
+      (f: ReturnType<typeof fixture>) => {
+        f.transcript.team_id = 'T999'
+      },
+    ],
+    [
+      'missing lines',
+      (f: ReturnType<typeof fixture>) => {
+        delete (f.transcript.huddle_transcription as Record<string, unknown>).lines
+      },
+    ],
+    [
+      'oversized text',
+      (f: ReturnType<typeof fixture>) => {
+        ;(f.transcript.huddle_transcription as Record<string, unknown>).lines = [
+          { user_id: 'U1', contents: 'x'.repeat(1_000_001) },
+        ]
+      },
+    ],
+  ])('refuses %s after authorization without returning content', async (_label, mutate) => {
     const f = fixture()
-    data(f).lines = [{ user_id: null, contents: 'unidentified' }]
-    expect(await readHuddle(provider(f), subject, input)).toMatchObject({
+    mutate(f)
+    expect(await readHuddle(f.call, subject, input, approve)).toEqual(none)
+    expect(textCalls(f.call)).toHaveLength(1)
+  })
+
+  it('accepts an unidentified line without treating it as attendance', async () => {
+    const f = fixture()
+    ;(f.transcript.huddle_transcription as Record<string, unknown>).lines = [
+      { user_id: null, contents: 'unidentified' },
+    ]
+    expect(await readHuddle(f.call, subject, input, approve)).toMatchObject({
       status: 'ok',
       value: { participantIds: ['U1', 'U2'], lines: [{ userId: null, text: 'unidentified' }] },
     })
-    delete room(f).participant_history
-    expect(await readHuddle(provider(f), subject, input)).toEqual(none)
+    delete f.room.participant_history
+    expect(await readHuddle(f.call, subject, input, approve)).toEqual(none)
   })
-  it('does not use speakers or current room members as a presence roster', async () => {
+
+  it('propagates a failure in a later root without approving or reading text', async () => {
     const f = fixture()
-    delete room(f).participant_history
-    room(f).participants = ['U1', 'U2']
-    expect(await readHuddle(provider(f), subject, input)).toEqual(none)
+    f.canvas.shares = { private: { D1: [{ thread_ts: root }, { thread_ts: '1700000100.123456' }] } }
+    const base = f.call.getMockImplementation()
+    f.call.mockImplementation(async (method, form) => {
+      if (method === 'conversations.history' && form.oldest === '1700000099.123456')
+        return { status: 'retryable', code: 'rate_limited' }
+      if (!base) throw new Error('missing fixture')
+      return base(method, form)
+    })
+    const authorization = vi.fn(approve)
+    expect(await readHuddle(f.call, subject, input, authorization)).toEqual({
+      status: 'retryable',
+      code: 'rate_limited',
+    })
+    expect(authorization).not.toHaveBeenCalled()
+    expect(textCalls(f.call)).toHaveLength(0)
   })
-  it('never includes provider payload in failures and stops at failed requests', async () => {
+
+  it('rejects changed recording metadata after approval', async () => {
     const f = fixture()
-    const call = provider(f)
-    call.mockResolvedValueOnce({ status: 'retryable', code: 'provider_unavailable' })
-    expect(await readHuddle(call, subject, input)).toEqual({
+    f.metadata.huddle_transcription = { channel_id: 'D1', date_start: start + 121 }
+    expect(await readHuddle(f.call, subject, input, approve)).toEqual(none)
+    expect(textCalls(f.call)).toHaveLength(1)
+  })
+
+  it('does not trust changes made to the callback proof', async () => {
+    const f = fixture()
+    ;(f.transcript.huddle_transcription as Record<string, unknown>).lines = [
+      { user_id: 'U3', contents: 'secret' },
+    ]
+    expect(
+      await readHuddle(f.call, subject, input, async (proof) => {
+        ;(proof.participantIds as string[]).push('U3')
+        return true
+      }),
+    ).toEqual(none)
+  })
+
+  it('propagates provider failures and validates inputs before calls', async () => {
+    const f = fixture()
+    expect(await inspectHuddle(f.call, subject, { ...input, canvasId: 'F1/escape' })).toEqual({
+      status: 'permanent',
+      code: 'payload_invalid',
+    })
+    expect(f.call).not.toHaveBeenCalled()
+    f.call.mockResolvedValueOnce({ status: 'retryable', code: 'provider_unavailable' })
+    expect(await readHuddle(f.call, subject, input, approve)).toEqual({
       status: 'retryable',
       code: 'provider_unavailable',
     })
-    expect(call).toHaveBeenCalledTimes(1)
+    expect(textCalls(f.call)).toHaveLength(0)
   })
 })

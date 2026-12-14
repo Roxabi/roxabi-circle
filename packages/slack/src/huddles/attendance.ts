@@ -1,7 +1,7 @@
 import type { SlackOutcome } from '../types'
 import type { Attendance, Context, Timing } from './projection'
 import type { HuddleCall, HuddleRead, HuddleSubject } from './types'
-import { absent, agree, type ObjectValue, record, seconds, userId } from './values'
+import { absent, agree, channelId, type ObjectValue, record, seconds, userId } from './values'
 
 function roster(value: unknown): string[] | null {
   if (!Array.isArray(value) || value.length === 0 || value.length > 1000 || !value.every(userId))
@@ -31,11 +31,66 @@ function fileAttendance(context: Context): Attendance | null | false {
     return false
   const participants = canvasRoster ?? transcriptRoster
   if (!participants) return null
-  if (timing.canvasEnd == null && timing.transcriptEnd == null) return false
-  return {
-    participants,
-    huddleStart: seconds(timing.canvasStart) ?? seconds(timing.transcriptStart) ?? timing.start,
+  const huddleStart = seconds(timing.canvasStart) ?? seconds(timing.transcriptStart)
+  const huddleEnd = seconds(timing.canvasEnd) ?? seconds(timing.transcriptEnd)
+  if (!(huddleStart && huddleEnd)) return null
+  return { participants, huddleStart, huddleEnd }
+}
+
+export function evidenceMatches(context: Context, attendance: Attendance): boolean {
+  const direct = fileAttendance(context)
+  if (direct === false) return false
+  const { timing } = context
+  if (
+    !(
+      agree(timing.canvasStart, attendance.huddleStart) &&
+      agree(timing.transcriptStart, attendance.huddleStart) &&
+      agree(timing.canvasEnd, attendance.huddleEnd) &&
+      agree(timing.transcriptEnd, attendance.huddleEnd)
+    ) ||
+    (timing.start !== null &&
+      (timing.start < attendance.huddleStart || timing.start > attendance.huddleEnd))
+  )
+    return false
+  const data = record(context.transcript.huddle_transcription)
+  if (data?.date_end != null && data.date_end !== attendance.huddleEnd) return false
+  const rosterValues = [
+    context.canvas.huddle_participant_ids,
+    context.transcript.huddle_participant_ids,
+  ]
+  return rosterValues.every((value) => {
+    if (value == null) return true
+    const participants = roster(value)
+    return (
+      !!participants &&
+      participants.length === attendance.participants.length &&
+      participants.every((id, i) => id === attendance.participants[i])
+    )
+  })
+}
+
+export function candidateChannels(canvas: ObjectValue, transcript: ObjectValue): string[] | null {
+  const rawData = transcript.huddle_transcription
+  const data = record(rawData)
+  if (rawData != null && !data) return null
+  if (data?.channel_id != null) return channelId(data.channel_id) ? [data.channel_id] : null
+  const shares = record(canvas.shares)
+  return shares ? sharedChannels(shares) : null
+}
+
+function sharedChannels(shares: ObjectValue): string[] | null {
+  const channels = new Set<string>()
+  for (const visibility of ['private', 'public']) {
+    const value = shares[visibility]
+    if (value == null) continue
+    const group = record(value)
+    if (!group) return null
+    for (const channel of Object.keys(group)) {
+      if (!channelId(channel)) return null
+      channels.add(channel)
+    }
   }
+  return channels.size <= 3 ? [...channels] : null
 }
 
 function collectRoots(entries: unknown, roots: Set<string>): boolean {
@@ -69,7 +124,12 @@ function shareRoots(canvas: ObjectValue, channel: string): string[] | false {
 function roomTimes(room: ObjectValue, timing: Timing): number | null {
   const start = seconds(room.date_start)
   const end = seconds(room.date_end)
-  if (!(start && end) || start > timing.start || end < timing.start) return null
+  if (
+    !(start && end) ||
+    start > end ||
+    (timing.start !== null && (start > timing.start || end < timing.start))
+  )
+    return null
   if (
     !(
       agree(timing.canvasStart, start) &&
@@ -122,7 +182,7 @@ function roomAttendance(
   const huddleStart = roomTimes(room, context.timing)
   if (!(huddleStart && roomRoot(message, room, root, huddleStart))) return null
   const participants = roster(room.participant_history)
-  return participants ? { participants, huddleStart } : null
+  return participants ? { participants, huddleStart, huddleEnd: room.date_end as number } : null
 }
 
 function completeHistory(history: ObjectValue): unknown[] | null {
@@ -172,6 +232,7 @@ async function searchRoots(
   // Inspect only huddle metadata; ordinary message text and blocks are ignored.
   for (const root of roots) {
     const anchor = root === null ? context.timing.start : Number(root)
+    if (anchor === null) return absent()
     const radius = root === null ? 60 : 1
     const history = await call('conversations.history', {
       channel: context.channel,
@@ -195,8 +256,11 @@ export async function findAttendance(
 ): Promise<SlackOutcome<Attendance | null>> {
   const direct = fileAttendance(context)
   if (direct === false) return absent()
-  if (direct) return { status: 'ok', value: direct }
+  if (direct && record(context.transcript.huddle_transcription)?.channel_id === context.channel)
+    return evidenceMatches(context, direct) ? { status: 'ok', value: direct } : absent()
   const roots = shareRoots(context.canvas, context.channel)
   if (roots === false) return absent()
-  return searchRoots(call, context, subject, input, roots.length ? roots : [null])
+  const result = await searchRoots(call, context, subject, input, roots.length ? roots : [null])
+  if (result.status !== 'ok' || !result.value) return result
+  return evidenceMatches(context, result.value) ? result : absent()
 }
