@@ -150,15 +150,12 @@ function completeHistory(history: ObjectValue): unknown[] | null {
   return history.messages
 }
 
-function ordinaryShare(message: ObjectValue, context: Context, subject: HuddleSubject) {
+function ordinaryShare(message: ObjectValue, context: Context) {
   return (
     record(context.transcript.huddle_transcription)?.channel_id === context.channel &&
     message.type === 'message' &&
     (message.subtype == null || message.subtype === 'file_share') &&
-    message.room == null &&
-    !message.hidden &&
-    agree(message.team, subject.teamId) &&
-    agree(message.channel, context.channel)
+    message.room == null
   )
 }
 
@@ -167,7 +164,7 @@ function rootMessage(messages: unknown[], root: string) {
   for (const raw of messages) {
     const candidate = record(raw)
     if (candidate?.ts !== root) continue
-    if (message) return null
+    if (message || candidate.hidden || !agree(candidate.thread_ts, root)) return null
     message = candidate
   }
   return message
@@ -179,10 +176,12 @@ function exactAttendance(
   context: Context,
   subject: HuddleSubject,
   input: HuddleRead,
+  provenTeam: unknown,
 ): Attendance | null | false {
   const message = rootMessage(messages, root)
-  if (!message) return false
-  if (ordinaryShare(message, context, subject)) return null
+  if (!(message && agree(message.channel, context.channel))) return false
+  if ((message.team ?? provenTeam) !== subject.teamId) return false
+  if (ordinaryShare(message, context)) return null
   if (
     message.subtype !== 'huddle_thread' ||
     message.team !== subject.teamId ||
@@ -200,16 +199,12 @@ function exactAttendance(
   return roomAttendance(message, room, context, subject, root) ?? false
 }
 
-function historyAttendance(
-  history: ObjectValue,
+function windowAttendance(
+  messages: unknown[],
   context: Context,
   subject: HuddleSubject,
   input: HuddleRead,
-  root: string | null,
 ): Attendance | null | false {
-  const messages = completeHistory(history)
-  if (!messages) return false
-  if (root !== null) return exactAttendance(messages, root, context, subject, input)
   let match: Attendance | null = null
   for (const raw of messages) {
     const message = record(raw)
@@ -217,11 +212,23 @@ function historyAttendance(
     const room = record(message.room)
     if (!(room && Array.isArray(room.attached_file_ids))) return false
     if (!room.attached_file_ids.includes(input.canvasId)) continue
-    const attendance = roomAttendance(message, room, context, subject, root)
+    const attendance = roomAttendance(message, room, context, subject, null)
     if (!attendance || match) return false
     match = attendance
   }
   return match
+}
+
+function historyQuery(context: Context, root: string | null) {
+  const anchor = root === null ? context.timing.start : Number(root)
+  if (anchor === null) return null
+  const radius = root === null ? 60 : 1
+  return {
+    channel: context.channel,
+    oldest: String(Math.max(0, anchor - radius)),
+    latest: String(anchor + radius),
+    limit: '100',
+  }
 }
 
 async function searchRoots(
@@ -230,21 +237,21 @@ async function searchRoots(
   subject: HuddleSubject,
   input: HuddleRead,
   roots: readonly (string | null)[],
+  provenTeam: unknown,
 ): Promise<Search> {
   let match: Attendance | null = null
   // Inspect only huddle metadata; ordinary message text and blocks are ignored.
   for (const root of roots) {
-    const anchor = root === null ? context.timing.start : Number(root)
-    if (anchor === null) return unresolved
-    const radius = root === null ? 60 : 1
-    const history = await call('conversations.history', {
-      channel: context.channel,
-      oldest: String(Math.max(0, anchor - radius)),
-      latest: String(anchor + radius),
-      limit: '100',
-    })
+    const query = historyQuery(context, root)
+    if (!query) return unresolved
+    const history = await call('conversations.history', query)
     if (history.status !== 'ok') return history
-    const attendance = historyAttendance(history.value, context, subject, input, root)
+    const messages = completeHistory(history.value)
+    if (!messages) return unresolved
+    const attendance =
+      root === null
+        ? windowAttendance(messages, context, subject, input)
+        : exactAttendance(messages, root, context, subject, input, provenTeam)
     if (attendance === false || (attendance && match)) return unresolved
     if (attendance) match = attendance
   }
@@ -273,7 +280,14 @@ export async function findAttendance(
     return evidenceMatches(context, direct) ? { status: 'ok', value: direct } : unresolved
   const roots = shareRoots(context.canvas, context.channel)
   if (roots === false) return unresolved
-  const result = await searchRoots(call, context, subject, input, roots.length ? roots : [null])
+  const result = await searchRoots(
+    call,
+    context,
+    subject,
+    input,
+    roots.length ? roots : [null],
+    team,
+  )
   if (result.status !== 'ok' || !result.value) return result
   return evidenceMatches(context, result.value) ? result : unresolved
 }

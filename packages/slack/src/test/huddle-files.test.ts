@@ -275,10 +275,22 @@ describe('huddle proof and read', () => {
       delete share.hidden
       share.team = 'T999'
       expect(await readHuddle(f.call, subject, input, approval)).toEqual(none)
+      delete share.team
+      share.thread_ts = root
+      expect(await readHuddle(f.call, subject, input, approval)).toEqual(none)
+      share.thread_ts = ts
+      delete f.conversation.context_team_id
+      expect(await readHuddle(f.call, subject, input, approval)).toEqual(none)
       expect(textCalls(f.call)).toHaveLength(0)
       share.team = subject.teamId
       expect(await readHuddle(f.call, subject, input, approval)).toMatchObject({ value: approval })
-      expect(textCalls(f.call)).toHaveLength(1)
+      delete share.team
+      f.conversation.context_team_id = subject.teamId
+      expect(await readHuddle(f.call, subject, input, approval)).toMatchObject({ value: approval })
+      delete f.conversation.context_team_id
+      f.canvas.team_id = subject.teamId
+      expect(await readHuddle(f.call, subject, input, approval)).toMatchObject({ value: approval })
+      expect(textCalls(f.call)).toHaveLength(3)
     },
   )
 
