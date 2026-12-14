@@ -215,7 +215,7 @@ export function composeBetterAuth(
                 emailConfig,
                 tokenHref,
                 resetPasswordTokenExpiresIn,
-                addresses?.resetPurpose,
+                addresses?.resetHandoff,
               ),
             }
           : {}),

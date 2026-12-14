@@ -862,9 +862,17 @@ in and recovers through the primary only. Once enabled, every Better Auth mount 
   address signs its holder in without creating a User. Signing in never changes the primary.
 - An unreadable set refuses the request, with no User created, instead of treating the address
   as unknown. A primary still signs in without reading it; its reset is not sent.
-- **Current primary.** The last read before a reset reaches the port checks that its recipient is
-  still the User's primary. After a primary change during the request, nothing is sent, to
-  either address; a new request goes to the new primary.
+- **Current primary.** Before the port gets a reset, the Kit reserves the User in one conditional
+  write that succeeds only while the recipient is still its primary, and keeps the reservation
+  until the port returns. After a primary change committed during the request, nothing is sent,
+  to either address; a new request goes to the new primary. A handoff that comes after the reset
+  token expired sends nothing.
+- **Order with a primary change.** A primary change is ordered against delivery only if it
+  commits under the internal Kit guard, which refuses it while a reservation lives. No Kit
+  operation changes a primary yet: the promotion of go-silex/unkillable-kit#726 must apply the
+  guard. A primary an App writes directly is not ordered against delivery. A Worker interrupted
+  at the port leaves its reservation until it expires, one reset token lifetime after its token;
+  a mail still in flight then carries an expired link.
 - **Recovery mail.** A reset sent to the User's verified primary reaches the App's `EmailPort`
   with `purpose: 'recovery'`. A reset to an unverified primary, magic links and every other send
   carry no `purpose`. The Kit sets it, never the request. Transports, the recipient allowlist,

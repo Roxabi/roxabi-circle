@@ -7,6 +7,7 @@ import { Hono } from 'hono'
 import * as z from 'zod'
 import type { AuthEmailPort } from '../auth-email'
 import { composeBetterAuth } from '../better-auth-factory'
+import type { KitComposition } from '../construction/kit-composition'
 import { type BetterAuthHandlerEnv, createBetterAuthHandler } from '../policy/better-auth-handler'
 import type { KitRepoDb } from '../repos/db-type'
 
@@ -21,7 +22,10 @@ type Call = { cookie?: string; body?: object; headers?: Record<string, string>; 
 
 export function loginAddressMount(
   sqlite: Database.Database,
-  { port }: { port?: AuthEmailPort } = {},
+  {
+    port,
+    composition = { loginAddressProofs: {} },
+  }: { port?: AuthEmailPort; composition?: KitComposition } = {},
 ) {
   const d1 = createSqliteD1(sqlite)
   const db: KitRepoDb = drizzle(d1 as Parameters<typeof drizzle>[0])
@@ -47,7 +51,7 @@ export function loginAddressMount(
         resolveRecipientLocale: () => undefined,
       },
     },
-    { loginAddressProofs: {} },
+    composition,
   )
   const app = new Hono<BetterAuthHandlerEnv>()
   app.use('*', async (c, next) => {

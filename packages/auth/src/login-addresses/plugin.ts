@@ -19,7 +19,7 @@ import {
 import { generateRandomString } from 'better-auth/crypto'
 import * as z from 'zod'
 import type { AuthEmailConfig, AuthEmailPort } from '../auth-email'
-import { hashApiKey } from '../keys'
+import { emailBudgetKey } from '../policy/email-budget'
 import { BA_THROTTLE_LIMIT, BA_THROTTLE_WINDOW_MS } from '../repos/ba-throttle'
 import type { KitRepoDb } from '../repos/db-type'
 import { assertRateLimit } from '../repos/rate-limit'
@@ -144,8 +144,12 @@ async function spendProofBudgets(db: KitRepoDb, userId: string, address: string)
       LOGIN_ADDRESS_PROOF_LIMIT,
       BA_THROTTLE_WINDOW_MS,
     )
-    const recipient = `ba-auth-email:${await hashApiKey(address)}`
-    await assertRateLimit(db, recipient, BA_THROTTLE_LIMIT, BA_THROTTLE_WINDOW_MS)
+    await assertRateLimit(
+      db,
+      await emailBudgetKey(address),
+      BA_THROTTLE_LIMIT,
+      BA_THROTTLE_WINDOW_MS,
+    )
   } catch (error) {
     if (!(error instanceof AppError && error.code === 'RATE_LIMITED')) throw error
     const { retryAfterSeconds } = (error.details ?? {}) as { retryAfterSeconds?: number }

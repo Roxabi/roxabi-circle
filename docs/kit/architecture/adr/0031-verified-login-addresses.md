@@ -412,7 +412,10 @@ documents the operations as not yet activatable.
 go-silex/unkillable-kit#725 adds the D7 resolution of password sign-in, password sign-up,
 magic-link verification and password reset, and the D8 `recovery` purpose with its budget, to the
 Kit's internal Better Auth composition. No public option enables them before the opt-in (D9), so
-every mount still signs in and recovers through the primary only.
+every mount still signs in and recovers through the primary only. A reset reserves its User, while
+its recipient is the primary, until the port returns. The internal guard over those reservations
+is for the primary change of go-silex/unkillable-kit#726, which must commit under it; until then
+no Kit operation changes a primary.
 
 The `@kit/auth` README documents only shipped behavior and gains each part when it ships.
 

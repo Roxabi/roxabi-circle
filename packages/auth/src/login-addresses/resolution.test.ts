@@ -4,24 +4,31 @@ import { createSqliteD1 } from '@kit/db/testing'
 import { createEmailPort, type EmailPort, type SendEmailBinding } from '@kit/email'
 import type Database from 'better-sqlite3'
 import { drizzle } from 'drizzle-orm/d1'
+import { SQLiteSyncDialect } from 'drizzle-orm/sqlite-core'
 import { Hono } from 'hono'
 import { describe, expect, it, vi } from 'vitest'
+import { RESET_PASSWORD_TOKEN_EXPIRES_IN_SEC } from '../auth-email'
 import { composeBetterAuth } from '../better-auth-factory'
 import type { KitComposition } from '../construction/kit-composition'
 import { type BetterAuthHandlerEnv, createBetterAuthHandler } from '../policy/better-auth-handler'
 import { BA_THROTTLE_LIMIT } from '../repos/ba-throttle'
+import { loginAddressMount, proofToken } from '../test/login-address-mount'
 import {
   insertSecondary,
   loginAddressRows,
   storeWithLoginAddresses,
   storeWithoutLoginAddresses,
 } from '../test/login-address-stores'
+import { LOGIN_ADDRESS_PROOF_LIMIT } from './plugin'
+import { noRecoveryInFlight } from './recovery'
+import { recordLoginAddressRequest } from './requests'
 
 const origin = 'https://auth.example.test'
 const password = 'p'.repeat(16)
 const primary = 'ada@example.test'
 const secondary = 'ada.work@example.test'
 const resolution: KitComposition = { loginAddressResolution: true }
+const tokenLifetime = RESET_PASSWORD_TOKEN_EXPIRES_IN_SEC * 1000
 
 type Sent = Parameters<EmailPort['send']>[0]
 type MountOptions = {
@@ -32,8 +39,8 @@ type MountOptions = {
   emailPort?: EmailPort
   /** Runs while a mail is rendered: after Better Auth's lookup, before the handoff to the port. */
   onRender?: () => void
-  /** Runs as a rate-limit bucket statement is prepared, before it executes. */
-  onBucketWrite?: () => void
+  /** Runs as each D1 statement is prepared, before it executes. */
+  onPrepare?: (query: string) => void
 }
 
 // One distinct client address per request keeps the address budget out of the way; e-mail
@@ -49,7 +56,7 @@ function mount(sqlite: Database.Database, options: MountOptions = {}) {
   const d1: typeof sqliteD1 = {
     ...sqliteD1,
     prepare: (query) => {
-      if (query.includes('rate_limit_buckets')) options.onBucketWrite?.()
+      options.onPrepare?.(query)
       return sqliteD1.prepare(query)
     },
   }
@@ -201,18 +208,74 @@ function switchPrimary(sqlite: Database.Database, userId: string, address: strin
   })()
 }
 
-/** Stand-in for a pending request: a verification row naming a User and an address, never held. */
-function recordPendingRequest(sqlite: Database.Database, userId: string, address: string) {
-  sqlite
-    .prepare(
-      'INSERT INTO verification (id, identifier, value, expires_at, created_at, updated_at) VALUES (?, ?, ?, ?, 0, 0)',
-    )
-    .run(
-      `pending-${userId}`,
-      `login-address-request:${userId}`,
-      JSON.stringify({ userId, address }),
-      Date.now() + 3_600_000,
-    )
+/** A pending request recorded by the Kit's own writer (ADR-0031 D3 rule 3); it holds nothing. */
+async function recordPendingRequest(sqlite: Database.Database, userId: string, address: string) {
+  const db = drizzle(createSqliteD1(sqlite) as Parameters<typeof drizzle>[0])
+  const recorded = await recordLoginAddressRequest(db, {
+    userId,
+    address,
+    kind: 'secondary',
+    proof: `proof-${userId}`,
+    expiresAt: Date.now() + 3_600_000,
+  })
+  if (!recorded) throw new Error('pending request not recorded')
+}
+
+const dialect = new SQLiteSyncDialect()
+
+/** Whether a primary change of `userId` may commit now under the Kit guard (ADR-0031 D7). */
+function recoveryIdle(sqlite: Database.Database, userId: string): boolean {
+  const guard = dialect.sqlToQuery(noRecoveryInFlight(userId, Date.now()))
+  return (
+    sqlite
+      .prepare(`SELECT ${guard.sql}`)
+      .pluck()
+      .get(...guard.params) === 1
+  )
+}
+
+/**
+ * A primary change committed in one transaction under the Kit guard, as the promotion of
+ * go-silex/unkillable-kit#726 must commit it; promotion is not built here. `false`: refused.
+ */
+function promote(sqlite: Database.Database, userId: string, address: string): boolean {
+  return sqlite.transaction(() => {
+    if (!recoveryIdle(sqlite, userId)) return false
+    switchPrimary(sqlite, userId, address)
+    return true
+  })()
+}
+
+function reservations(sqlite: Database.Database) {
+  return sqlite
+    .prepare("SELECT count(*) FROM verification WHERE identifier LIKE 'login-address-recovery:%'")
+    .pluck()
+    .get()
+}
+
+/** The reservation statement of a reset: the one write that reads the login address set. */
+function isReservation(query: string) {
+  return query.startsWith('insert into "verification"') && query.includes('"login_address"')
+}
+
+/** A port that keeps each send until the test lets it return, as a slow or stalled transport would. */
+function heldPort() {
+  const held: (() => void)[] = []
+  const arrivals: (() => void)[] = []
+  const port: EmailPort = {
+    async send() {
+      await new Promise<void>((resolve) => {
+        held.push(resolve)
+        for (const arrived of arrivals.splice(0)) arrived()
+      })
+      return { ok: true, transport: 'log' }
+    },
+  }
+  /** Resolves once `count` sends wait at the port. */
+  async function waiting(count: number) {
+    while (held.length < count) await new Promise<void>((resolve) => arrivals.push(resolve))
+  }
+  return { port, held, waiting }
 }
 
 function userRows(sqlite: Database.Database) {
@@ -349,8 +412,8 @@ describe('verified login addresses on the Kit mount', () => {
         armed = switches > 0
       },
       // After rendering, the next bucket write is the recovery charge toward the primary.
-      onBucketWrite: () => {
-        if (!armed) return
+      onPrepare: (query) => {
+        if (!(armed && query.includes('rate_limit_buckets'))) return
         armed = false
         switches -= 1
         switchPrimary(sqlite, ada, secondary)
@@ -359,6 +422,137 @@ describe('verified login addresses on the Kit mount', () => {
 
     expect(await kit.reset(secondary)).toEqual({ status: 200, mail: [] })
     expect(deliveries((await kit.reset(primary)).mail)).toEqual([[secondary, 'recovery']])
+  })
+
+  it('holds a primary change while the port has a reset, then lets it commit', async () => {
+    const { sqlite, ada } = await twoAddressStore()
+    const transport = heldPort()
+    const kit = mount(sqlite, { emailPort: transport.port })
+
+    const pending = kit.reset(secondary)
+    await transport.waiting(1)
+    expect(promote(sqlite, ada, secondary)).toBe(false)
+    transport.held[0]!()
+    expect((await pending).status).toBe(200)
+    // Handed over while `primary` was still the primary; the change commits once the port returned.
+    expect(reservations(sqlite)).toBe(0)
+    expect(promote(sqlite, ada, secondary)).toBe(true)
+    const after = kit.reset(primary)
+    await transport.waiting(2)
+    transport.held[1]!()
+    await after
+    expect(deliveries(kit.sent)).toEqual([
+      [primary, 'recovery'],
+      [secondary, 'recovery'],
+    ])
+  })
+
+  it('releases the reservation when the port fails', async () => {
+    const { sqlite, ada } = await twoAddressStore()
+    const kit = mount(sqlite, {
+      emailPort: {
+        send: async () => {
+          throw new Error('transport unavailable')
+        },
+      },
+    })
+
+    expect((await kit.reset(secondary)).status).toBe(200)
+    expect(reservations(sqlite)).toBe(0)
+    expect(promote(sqlite, ada, secondary)).toBe(true)
+  })
+
+  it('sends nothing when the handoff comes after the reset token expired', async () => {
+    const { sqlite, ada } = await twoAddressStore()
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(Date.UTC(2026, 0, 1))
+    try {
+      let stalls = 1
+      const kit = mount(sqlite, {
+        // The Worker stalls at its reservation for a whole token lifetime.
+        onPrepare: (query) => {
+          if (stalls < 1 || !isReservation(query)) return
+          stalls -= 1
+          vi.setSystemTime(Date.now() + tokenLifetime)
+        },
+      })
+
+      expect(await kit.reset(primary)).toEqual({ status: 200, mail: [] })
+      expect(reservations(sqlite)).toBe(0)
+      expect(promote(sqlite, ada, secondary)).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps a newer reservation when an interrupted reset releases late', async () => {
+    const { sqlite, ada } = await twoAddressStore()
+    const transport = heldPort()
+    const kit = mount(sqlite, { emailPort: transport.port })
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(Date.UTC(2026, 0, 1))
+    try {
+      const interrupted = kit.reset(primary)
+      await transport.waiting(1)
+      expect(recoveryIdle(sqlite, ada)).toBe(false)
+      // The first Worker stays at the port until its reservation lapses, a token lifetime after
+      // its token.
+      vi.setSystemTime(Date.now() + 2 * tokenLifetime)
+      expect(recoveryIdle(sqlite, ada)).toBe(true)
+
+      const next = kit.reset(secondary)
+      await transport.waiting(2)
+      transport.held[0]!()
+      await interrupted
+      // Its late release removed its own reservation only: the newer one still holds the primary.
+      expect(reservations(sqlite)).toBe(1)
+      expect(promote(sqlite, ada, secondary)).toBe(false)
+      // The mail it handed over before lapsing carries an expired link.
+      const stale = await kit.post('/reset-password', {
+        newPassword: 'n'.repeat(16),
+        token: resetToken(kit.sent[0]!),
+      })
+      expect(stale.status).toBe(400)
+
+      transport.held[1]!()
+      await next
+      expect(deliveries(kit.sent)).toEqual([
+        [primary, 'recovery'],
+        [primary, 'recovery'],
+      ])
+      expect(promote(sqlite, ada, secondary)).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('spends one e-mail budget on proof and recovery mail to an address', async () => {
+    const sqlite = storeWithLoginAddresses()
+    const kit = loginAddressMount(sqlite, {
+      composition: { loginAddressProofs: {}, loginAddressResolution: true },
+    })
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(Date.UTC(2026, 0, 1))
+    try {
+      const ada = await kit.holder(primary)
+      for (let n = 0; n < LOGIN_ADDRESS_PROOF_LIMIT; n += 1)
+        expect((await kit.requestAddress(ada.cookie, secondary)).status).toBe(200)
+      expect((await kit.prove(ada.cookie, proofToken(kit.sent.at(-1)))).status).toBe(200)
+      expect(promote(sqlite, ada.id, secondary)).toBe(true)
+      const reset = () =>
+        kit.call('POST', '/request-password-reset', {
+          body: { email: primary, redirectTo: '/reset-password' },
+        })
+      for (let n = LOGIN_ADDRESS_PROOF_LIMIT; n < BA_THROTTLE_LIMIT; n += 1) await reset()
+      // The address's one budget is spent by both kinds of mail: one more reset sends nothing.
+      expect((await reset()).status).toBe(200)
+      expect(kit.sent.map((mail) => [mail.to, mail.purpose])).toEqual([
+        ...Array(LOGIN_ADDRESS_PROOF_LIMIT).fill([secondary, 'address-proof']),
+        ...Array(BA_THROTTLE_LIMIT - LOGIN_ADDRESS_PROOF_LIMIT).fill([secondary, 'recovery']),
+      ])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('resolves a primary stored in another spelling to its User', async () => {
@@ -418,8 +612,8 @@ describe('verified login addresses on the Kit mount', () => {
   it('treats a pending request as unknown and never lets it hide the holder', async () => {
     const { sqlite, ada } = await twoAddressStore()
     const bob = await seedUser(sqlite, 'bob@example.test')
-    recordPendingRequest(sqlite, ada, 'ada.next@example.test')
-    recordPendingRequest(sqlite, bob, primary)
+    await recordPendingRequest(sqlite, ada, 'ada.next@example.test')
+    await recordPendingRequest(sqlite, bob, primary)
     const kit = mount(sqlite)
 
     expect(await kit.signIn(primary)).toMatchObject({ status: 200, userId: ada })

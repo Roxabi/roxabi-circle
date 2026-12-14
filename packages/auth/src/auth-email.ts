@@ -68,18 +68,29 @@ export async function resolveRecipientEmailLocale(
 /** Kit-set purpose of a reset to a verified primary; every other auth send is ordinary. */
 type RecoveryPurpose = 'recovery'
 
+/** Hands the rendered message to the port, tagged with `purpose` when one is given. */
+type Deliver = (purpose: RecoveryPurpose | undefined) => Promise<void>
+
 /**
- * Kit check at the handoff of a reset for `userId` to `to`: its purpose, after spending any extra
- * budget it needs, or a throw that cancels the send (ADR-0031 D8).
+ * Kit control of a reset's handoff to the port (ADR-0031 D7, D8). It calls `deliver` at most once,
+ * with the purpose it decides, or throws to cancel the send.
  */
-export type ResetPurpose = (userId: string, to: string) => Promise<RecoveryPurpose | undefined>
+export type ResetHandoff = (reset: {
+  userId: string
+  to: string
+  /** Epoch milliseconds by which the reset token has expired. */
+  tokenExpiresBy: number
+  /** Reset token lifetime in milliseconds. */
+  tokenLifetime: number
+  deliver: Deliver
+}) => Promise<void>
 
 async function sendAuthEmail(
   emailPort: AuthEmailPort,
   input: AuthEmailInput,
   kind: AuthEmailRenderInput['kind'],
   defaultExpiresInSec: number,
-  handoff?: (to: string) => Promise<RecoveryPurpose | undefined>,
+  handoff?: (to: string, deliver: Deliver) => Promise<void>,
 ): Promise<void> {
   const { email, emailConfig } = input
   const locale = await resolveRecipientEmailLocale(emailConfig, email)
@@ -116,10 +127,12 @@ async function sendAuthEmail(
     message =
       kind === 'magic-link' ? buildMagicLinkEmailText(params) : buildResetPasswordEmailText(params)
   }
-  // Decided last, with nothing awaited before the port; an ordinary send has no `purpose` key.
-  const purpose = await handoff?.(message.to)
-  const sent = await emailPort.send(purpose === undefined ? message : { ...message, purpose })
-  if (!sent.ok) throw new Error('email send returned not ok')
+  // An ordinary send has no `purpose` key.
+  const deliver: Deliver = async (purpose) => {
+    const sent = await emailPort.send(purpose === undefined ? message : { ...message, purpose })
+    if (!sent.ok) throw new Error('email send returned not ok')
+  }
+  await (handoff ? handoff(message.to, deliver) : deliver(undefined))
 }
 
 export function sendMagicLinkMail(emailPort: AuthEmailPort, input: AuthEmailInput): Promise<void> {
@@ -138,7 +151,7 @@ export function createResetPasswordSender(
   emailConfig: AuthEmailConfig,
   tokenHref: TokenHrefPolicy,
   expiresInSec: number,
-  resetPurpose?: ResetPurpose,
+  resetHandoff?: ResetHandoff,
 ) {
   return async ({
     user,
@@ -149,6 +162,9 @@ export function createResetPasswordSender(
     url: string
     token: string
   }) => {
+    // Better Auth stored the token before calling: it has expired by then.
+    const tokenLifetime = expiresInSec * 1000
+    const tokenExpiresBy = Date.now() + tokenLifetime
     const callback = new URL(url)
     const redirectTo = callback.searchParams.get('callbackURL')
     // Returning silently preserves Better Auth's generic response without a redirect.
@@ -165,7 +181,9 @@ export function createResetPasswordSender(
       { email: user.email, url: resetUrl.href, emailConfig, expiresInSec, ...tokenHref },
       'reset-password',
       RESET_PASSWORD_TOKEN_EXPIRES_IN_SEC,
-      resetPurpose && ((to) => resetPurpose(user.id, to)),
+      resetHandoff &&
+        ((to, deliver) =>
+          resetHandoff({ userId: user.id, to, tokenExpiresBy, tokenLifetime, deliver })),
     )
   }
 }
