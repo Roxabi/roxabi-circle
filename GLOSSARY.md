@@ -161,3 +161,31 @@ _Avoid_: model (when the route is meant), provider
 **Inference connector**:
 The Package that calls `dynamic/<name>` through the Workers AI binding and returns text, gateway-reported token usage, and whether the gateway reported a fallback. [ADR-0029](docs/kit/architecture/adr/0029-inference-connector-ai-gateway.md).
 _Avoid_: provider client, model router
+
+## Automation instructions
+
+_An Organization edits a revision, tries it, activates it once proven; each admission pins what it uses._ [ADR-0032](docs/kit/architecture/adr/0032-tested-automation-instructions.md).
+
+**Automation**:
+A unit of AI-assisted work that a Product declares under a stable key, with the Profile and ceiling it runs with and a Product default. What it does with its output stays in the Product. CI or merge automation is not an Automation.
+_Avoid_: workflow, agent, job, plan
+
+**Instruction revision**:
+One immutable version of the instructions an Organization gives one Automation. Editing appends a new revision against the newest one, the head; nothing changes or deletes a revision, and a new revision is untested.
+_Avoid_: prompt, draft, template, version (unqualified)
+
+**Product default**:
+The instructions a Product ships for an Automation, under an explicit version whose content never changes. It applies only while the Organization has never activated a revision; to return to it later, the Organization tries and activates a copy of it.
+_Avoid_: fallback, reset, base prompt
+
+**Instruction trial**:
+A charged, bounded test of one Instruction revision on input the Product supplies. It never runs the Automation. Only a trial the Kit carried out, whose output the Product's validation accepted, proves that revision.
+_Avoid_: dry run, test run, preview (for the trial itself)
+
+**Active revision**:
+The proven Instruction revision that new admissions of an Automation use in one Organization. Only an activation that names the selection it saw replaces it, and nothing returns it to none.
+_Avoid_: current, latest, head
+
+**Instruction pin**:
+The Active revision or Product default version that one admission captured. Every replay, retry or resume of that admission reads it, whatever changed since.
+_Avoid_: snapshot (unqualified), cache, Runner View
