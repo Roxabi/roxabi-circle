@@ -19,6 +19,7 @@ export type HuddlePage = Readonly<{
   nextPage: number | null
 }>
 export type HuddleDocument = Readonly<{
+  teamId: string
   canvasId: string
   transcriptId: string
   channelId: string
@@ -29,6 +30,7 @@ export type HuddleDocument = Readonly<{
   lines: readonly Readonly<{ userId: string | null; text: string }>[]
 }>
 export type HuddleProof = Omit<HuddleDocument, 'title' | 'lines'>
+export type HuddleApproval = Omit<HuddleProof, 'conversation'>
 export type HuddleWindow = Readonly<{
   oldest: number
   latest: number
@@ -61,7 +63,7 @@ export type SlackHuddles = Readonly<{
   read(
     grant: HuddleGrant,
     input: HuddleRead,
-    approve: (proof: HuddleProof) => Promise<boolean>,
+    approval: HuddleApproval,
   ): Promise<SlackOutcome<HuddleDocument | null>>
 }>
 export type SlackHuddlesOptions = Readonly<{

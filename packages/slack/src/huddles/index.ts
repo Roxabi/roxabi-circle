@@ -4,6 +4,7 @@ import { personalOAuth } from './oauth'
 import type { SlackHuddles, SlackHuddlesOptions } from './types'
 
 export type {
+  HuddleApproval,
   HuddleCandidate,
   HuddleDocument,
   HuddleGrant,
@@ -86,7 +87,11 @@ export function createSlackHuddles(options: SlackHuddlesOptions): SlackHuddles {
       ),
     inspect: (grant, input) =>
       oauth.call(grant, (call, subject) => inspectHuddle(call, subject, input), input.signal),
-    read: (grant, input, approve) =>
-      oauth.call(grant, (call, subject) => readHuddle(call, subject, input, approve), input.signal),
+    read: (grant, input, approval) =>
+      oauth.call(
+        grant,
+        (call, subject) => readHuddle(call, subject, input, approval),
+        input.signal,
+      ),
   }
 }

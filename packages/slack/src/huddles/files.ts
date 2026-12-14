@@ -13,6 +13,7 @@ import {
   validTranscript,
 } from './projection'
 import type {
+  HuddleApproval,
   HuddleCall,
   HuddleDocument,
   HuddlePage,
@@ -132,18 +133,31 @@ async function inspectChannels(
   for (const channel of channels) {
     const context = contextFrom(canvas, transcript, channel)
     if (!context) return absent()
-    const conversation = await call('conversations.info', { channel })
-    if (conversation.status !== 'ok') return conversation
-    const kind = conversationKind(record(conversation.value.channel), context, subject, input)
-    if (!kind) continue
-    const attendance = await findAttendance(call, context, subject, input)
-    if (attendance.status !== 'ok') return attendance
-    const proof = proofFrom(context, attendance.value, kind, subject, input)
-    if (!(proof && attendance.value)) continue
-    if (match) return absent()
-    match = { proof, context, attendance: attendance.value }
+    const result = await inspectChannel(call, subject, input, context)
+    if (result.status !== 'ok') return result
+    if (result.value === null) continue
+    if (!result.value || match) return absent()
+    match = result.value
   }
   return { status: 'ok', value: match }
+}
+
+async function inspectChannel(
+  call: HuddleCall,
+  subject: HuddleSubject,
+  input: HuddleRead,
+  context: Context,
+): Promise<SlackOutcome<Inspection | null | false>> {
+  const conversation = await call('conversations.info', { channel: context.channel })
+  if (conversation.status !== 'ok') return conversation
+  const info = record(conversation.value.channel)
+  const kind = conversationKind(info, context, subject, input)
+  if (!(info && kind)) return { status: 'ok', value: false }
+  const attendance = await findAttendance(call, context, subject, input, info)
+  if (attendance.status !== 'ok') return attendance
+  if (!attendance.value) return { status: 'ok', value: attendance.value }
+  const proof = proofFrom(context, attendance.value, kind, subject, input)
+  return { status: 'ok', value: proof ? { proof, context, attendance: attendance.value } : false }
 }
 
 export async function inspectHuddle(
@@ -155,26 +169,32 @@ export async function inspectHuddle(
   return result.status === 'ok' ? { status: 'ok', value: result.value?.proof ?? null } : result
 }
 
-async function approved(proof: HuddleProof, approve: (proof: HuddleProof) => Promise<boolean>) {
-  try {
-    return typeof approve === 'function' && (await approve(proof)) === true
-  } catch {
+function matchesApproval(proof: HuddleProof, approval: HuddleApproval) {
+  if (
+    approval?.teamId !== proof.teamId ||
+    approval.canvasId !== proof.canvasId ||
+    approval.transcriptId !== proof.transcriptId ||
+    approval.channelId !== proof.channelId ||
+    approval.startedAt !== proof.startedAt ||
+    !Array.isArray(approval.participantIds) ||
+    approval.participantIds.length !== proof.participantIds.length
+  )
     return false
-  }
+  const members = new Set(approval.participantIds)
+  return proof.participantIds.every((id) => members.has(id))
 }
 
 export async function readHuddle(
   call: HuddleCall,
   subject: HuddleSubject,
   input: HuddleRead,
-  approve: (proof: HuddleProof) => Promise<boolean>,
+  approval: HuddleApproval,
 ): Promise<SlackOutcome<HuddleDocument | null>> {
   const result = await inspect(call, subject, input)
   if (result.status !== 'ok') return result
   if (!result.value) return absent()
   const { proof, context, attendance } = result.value
-  Object.freeze(proof.participantIds)
-  if (!(await approved(Object.freeze(proof), approve))) return absent()
+  if (!matchesApproval(proof, approval)) return absent()
   const response = await call('files.info', {
     file: proof.transcriptId,
     include_transcription: 'true',
@@ -202,15 +222,15 @@ function completeDocument(
     return absent()
   const complete = contextFrom(context.canvas, transcript, proof.channelId, true)
   if (!(complete && evidenceMatches(complete, attendance))) return absent()
+  // Validated values already match the team, timing and normalized attendance. Do not
+  // treat a reordered roster as a change, but reject disappearance of recorded facts.
   for (const field of [
     'team_id',
     'huddle_date_start',
     'huddle_date_end',
     'huddle_participant_ids',
   ]) {
-    const before = context.transcript[field]
-    const after = transcript[field]
-    if (before != null && JSON.stringify(before) !== JSON.stringify(after)) return absent()
+    if (context.transcript[field] != null && transcript[field] == null) return absent()
   }
   return { status: 'ok', value: documentFrom(complete, proof) }
 }

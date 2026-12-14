@@ -16,6 +16,14 @@ const subject: HuddleSubject = {
   membershipId: 'member',
   consentId: 'consent',
 }
+const approval = {
+  teamId: subject.teamId,
+  canvasId: 'F123',
+  transcriptId: 'F456',
+  channelId: 'D1',
+  startedAt: 1700000000000,
+  participantIds: [subject.slackUserId],
+}
 const granted = () => ({
   ok: true,
   app_id: 'A123',
@@ -153,7 +161,7 @@ describe('personal huddle authorization', () => {
       await slack.read(
         result.value,
         { canvasId: 'F123', transcriptId: 'F456', approvedChannelIds: [] },
-        async () => true,
+        approval,
       ),
     ).toMatchObject({ status: 'permanent', code: 'installation_unavailable' })
     expect(checks).toBe(2)
@@ -244,7 +252,7 @@ describe('personal huddle authorization', () => {
           approvedChannelIds: [],
           signal: controller.signal,
         },
-        async () => true,
+        approval,
       ),
     ).toMatchObject({ status: 'retryable', code: 'network_error' })
     expect(fetch).toHaveBeenCalledTimes(2)

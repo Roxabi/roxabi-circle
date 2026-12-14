@@ -1,7 +1,11 @@
 import type { SlackOutcome } from '../types'
 import type { Attendance, Context, Timing } from './projection'
 import type { HuddleCall, HuddleRead, HuddleSubject } from './types'
-import { absent, agree, channelId, type ObjectValue, record, seconds, userId } from './values'
+import { agree, channelId, type ObjectValue, record, seconds, userId } from './values'
+
+// Only a complete lookup with no linked room (null) can be skipped in favour of another share.
+const unresolved = { status: 'ok', value: false } as const
+type Search = SlackOutcome<Attendance | null | false>
 
 function roster(value: unknown): string[] | null {
   if (!Array.isArray(value) || value.length === 0 || value.length > 1000 || !value.every(userId))
@@ -227,12 +231,12 @@ async function searchRoots(
   subject: HuddleSubject,
   input: HuddleRead,
   roots: readonly (string | null)[],
-): Promise<SlackOutcome<Attendance | null>> {
+): Promise<Search> {
   let match: Attendance | null = null
   // Inspect only huddle metadata; ordinary message text and blocks are ignored.
   for (const root of roots) {
     const anchor = root === null ? context.timing.start : Number(root)
-    if (anchor === null) return absent()
+    if (anchor === null) return unresolved
     const radius = root === null ? 60 : 1
     const history = await call('conversations.history', {
       channel: context.channel,
@@ -242,7 +246,7 @@ async function searchRoots(
     })
     if (history.status !== 'ok') return history
     const attendance = historyAttendance(history.value, context, subject, input, root)
-    if (attendance === false || (attendance && match)) return absent()
+    if (attendance === false || (attendance && match)) return unresolved
     if (attendance) match = attendance
   }
   return { status: 'ok', value: match }
@@ -253,14 +257,24 @@ export async function findAttendance(
   context: Context,
   subject: HuddleSubject,
   input: HuddleRead,
-): Promise<SlackOutcome<Attendance | null>> {
+  conversation: ObjectValue,
+): Promise<Search> {
   const direct = fileAttendance(context)
-  if (direct === false) return absent()
-  if (direct && record(context.transcript.huddle_transcription)?.channel_id === context.channel)
-    return evidenceMatches(context, direct) ? { status: 'ok', value: direct } : absent()
+  if (direct === false) return unresolved
+  const team =
+    conversation.context_team_id ??
+    conversation.team_id ??
+    context.transcript.team_id ??
+    context.canvas.team_id
+  if (
+    direct &&
+    team === subject.teamId &&
+    record(context.transcript.huddle_transcription)?.channel_id === context.channel
+  )
+    return evidenceMatches(context, direct) ? { status: 'ok', value: direct } : unresolved
   const roots = shareRoots(context.canvas, context.channel)
-  if (roots === false) return absent()
+  if (roots === false) return unresolved
   const result = await searchRoots(call, context, subject, input, roots.length ? roots : [null])
   if (result.status !== 'ok' || !result.value) return result
-  return evidenceMatches(context, result.value) ? result : absent()
+  return evidenceMatches(context, result.value) ? result : unresolved
 }

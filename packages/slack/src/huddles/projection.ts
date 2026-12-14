@@ -181,6 +181,7 @@ export function proofFrom(
 ): HuddleProof | null {
   if (!attendance?.participants.includes(subject.slackUserId)) return null
   return {
+    teamId: subject.teamId,
     canvasId: input.canvasId,
     transcriptId: input.transcriptId,
     channelId: context.channel,

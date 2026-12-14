@@ -44,7 +44,7 @@ The App must bind a one-use, expiring OAuth state to the current session and exp
 
 `list` returns references only. Use `inspect` for the actual start, origin and full attendance of a completed huddle without requesting transcript content. The start of transcription is not proof of when the call began. Missing evidence returns no document.
 
-`read` now requires an approval callback. It obtains fresh evidence and calls the App before requesting the text. Match that evidence to the intended recording, check participant consent and call `verify` for each personal connection to confirm its Slack user and workspace. One reader's access does not prove another's. Supply a cancellation signal to bound the requests. The App remains responsible for destination access. The Package does not persist content or establish participant consent. These flows are tested with a synthetic provider, not verified against a live Slack account.
+After inspection, the App checks participant consent and calls `verify` for each personal connection to confirm its Slack user and workspace. One reader's access does not prove another's. Pass the approved evidence as the third argument to `read`. It checks fresh metadata against that workspace, file pair, conversation, call start and participant set before requesting the text. Supply a cancellation signal to bound the requests. The App remains responsible for destination access. The Package does not persist content or establish participant consent. These flows are tested with a synthetic provider, not verified against a live Slack account.
 
 ## Known limits
 

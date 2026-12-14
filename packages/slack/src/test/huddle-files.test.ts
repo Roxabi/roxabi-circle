@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { inspectHuddle, listHuddles, readHuddle } from '../huddles/files'
-import type { HuddleCall, HuddleProof, HuddleSubject } from '../huddles/types'
+import type { HuddleCall, HuddleSubject } from '../huddles/types'
 
 const subject: HuddleSubject = {
   orgId: 'org',
@@ -16,7 +16,14 @@ const input = { canvasId: 'F1', transcriptId: 'F2', approvedChannelIds: ['C1'] }
 const start = 1700000000
 const root = '1700000000.123456'
 const none = { status: 'ok', value: null }
-const approve = async () => true
+const approval = {
+  teamId: subject.teamId,
+  canvasId: input.canvasId,
+  transcriptId: input.transcriptId,
+  channelId: 'D1',
+  startedAt: start * 1000,
+  participantIds: ['U1', 'U2'],
+}
 
 function fixture(kind: 'im' | 'mpim' | 'channel' = 'im') {
   const channel = kind === 'im' ? 'D1' : kind === 'mpim' ? 'G1' : 'C1'
@@ -130,6 +137,7 @@ describe('huddle proof and read', () => {
       const f = fixture(kind)
       if (kind === 'im') delete f.conversation.context_team_id
       const proof = {
+        teamId: subject.teamId,
         canvasId: 'F1',
         transcriptId: 'F2',
         channelId: f.channel,
@@ -139,12 +147,7 @@ describe('huddle proof and read', () => {
       }
       expect(await inspectHuddle(f.call, subject, input)).toEqual({ status: 'ok', value: proof })
       expect(textCalls(f.call)).toHaveLength(0)
-      const authorization = vi.fn(async (value: HuddleProof) => {
-        expect(value).toEqual(proof)
-        expect(textCalls(f.call)).toHaveLength(0)
-        return true
-      })
-      expect(await readHuddle(f.call, subject, input, authorization)).toEqual({
+      expect(await readHuddle(f.call, subject, input, proof)).toEqual({
         status: 'ok',
         value: {
           ...proof,
@@ -155,19 +158,27 @@ describe('huddle proof and read', () => {
           ],
         },
       })
-      expect(authorization).toHaveBeenCalledOnce()
       expect(textCalls(f.call)).toHaveLength(1)
     },
   )
 
-  it('refuses absent, declined or throwing approval without requesting transcription', async () => {
+  it.each([
+    undefined,
+    { teamId: 'T2' },
+    { canvasId: 'F3' },
+    { transcriptId: 'F4' },
+    { channelId: 'D2' },
+    { startedAt: (start + 120) * 1000 },
+    { participantIds: ['U2', 'U2'] },
+  ])('does not request text without exact approval: %j', async (change) => {
     const f = fixture()
-    expect(await readHuddle(f.call, subject, input, async () => false)).toEqual(none)
-    expect(await readHuddle(f.call, subject, input, undefined as never)).toEqual(none)
     expect(
-      await readHuddle(f.call, subject, input, async () => {
-        throw new Error('private')
-      }),
+      await readHuddle(
+        f.call,
+        subject,
+        input,
+        change ? { ...approval, ...change } : (undefined as never),
+      ),
     ).toEqual(none)
     expect(textCalls(f.call)).toHaveLength(0)
   })
@@ -185,7 +196,10 @@ describe('huddle proof and read', () => {
         lines: [{ user_id: 'U1', contents: 'ok' }],
       },
     })
-    expect(await readHuddle(f.call, subject, input, approve)).toMatchObject({
+    f.transcript.huddle_participant_ids = ['U1', 'U2']
+    expect(
+      await readHuddle(f.call, subject, input, { ...approval, participantIds: ['U2', 'U1'] }),
+    ).toMatchObject({
       status: 'ok',
       value: { startedAt: start * 1000, participantIds: ['U1', 'U2'] },
     })
@@ -193,6 +207,48 @@ describe('huddle proof and read', () => {
       0,
     )
   })
+
+  it('requires the linked room to prove the team when DM and files omit it', async () => {
+    const f = fixture()
+    delete f.conversation.context_team_id
+    Object.assign(f.metadata, {
+      huddle_participant_ids: ['U2', 'U1'],
+      huddle_date_start: start,
+      huddle_date_end: start + 300,
+      huddle_transcription: { channel_id: 'D1' },
+    })
+    expect(await inspectHuddle(f.call, subject, input)).toMatchObject({ value: approval })
+    f.message.team = 'T999'
+    expect(await readHuddle(f.call, subject, input, approval)).toEqual(none)
+    expect(textCalls(f.call)).toHaveLength(0)
+  })
+
+  it.each(['incomplete', 'other room', 'unrelated'] as const)(
+    'resolves all candidate conversations: %s',
+    async (scenario) => {
+      const f = fixture()
+      f.canvas.shares = { private: { D1: [{ thread_ts: root }], D2: [{ thread_ts: root }] } }
+      const base = f.call.getMockImplementation()
+      f.call.mockImplementation(async (method, form) => {
+        if (form.channel === 'D2') {
+          if (method === 'conversations.info')
+            return { status: 'ok', value: { channel: { ...f.conversation, id: 'D2' } } }
+          const room = { ...f.room, channels: ['D2'], participant_history: ['U3', 'U4'] }
+          return {
+            status: 'ok',
+            value: {
+              has_more: scenario === 'incomplete',
+              messages: scenario === 'other room' ? [{ ...f.message, channel: 'D2', room }] : [],
+            },
+          }
+        }
+        if (!base) throw new Error('missing fixture')
+        return base(method, form)
+      })
+      await readHuddle(f.call, subject, input, approval)
+      expect(textCalls(f.call)).toHaveLength(scenario === 'unrelated' ? 1 : 0)
+    },
+  )
 
   it('requires room proof if a file roster has no explicit huddle start', async () => {
     const f = fixture()
@@ -424,9 +480,7 @@ describe('huddle proof and read', () => {
   ])('refuses %s before requesting text', async (_label, mutate) => {
     const f = fixture()
     mutate(f)
-    const authorization = vi.fn(approve)
-    expect(await readHuddle(f.call, subject, input, authorization)).toEqual(none)
-    expect(authorization).not.toHaveBeenCalled()
+    expect(await readHuddle(f.call, subject, input, approval)).toEqual(none)
     expect(textCalls(f.call)).toHaveLength(0)
   })
 
@@ -510,7 +564,7 @@ describe('huddle proof and read', () => {
   ])('refuses %s after authorization without returning content', async (_label, mutate) => {
     const f = fixture()
     mutate(f)
-    expect(await readHuddle(f.call, subject, input, approve)).toEqual(none)
+    expect(await readHuddle(f.call, subject, input, approval)).toEqual(none)
     expect(textCalls(f.call)).toHaveLength(1)
   })
 
@@ -519,12 +573,12 @@ describe('huddle proof and read', () => {
     ;(f.transcript.huddle_transcription as Record<string, unknown>).lines = [
       { user_id: null, contents: 'unidentified' },
     ]
-    expect(await readHuddle(f.call, subject, input, approve)).toMatchObject({
+    expect(await readHuddle(f.call, subject, input, approval)).toMatchObject({
       status: 'ok',
       value: { participantIds: ['U1', 'U2'], lines: [{ userId: null, text: 'unidentified' }] },
     })
     delete f.room.participant_history
-    expect(await readHuddle(f.call, subject, input, approve)).toEqual(none)
+    expect(await readHuddle(f.call, subject, input, approval)).toEqual(none)
   })
 
   it('propagates a failure in a later root without approving or reading text', async () => {
@@ -537,33 +591,27 @@ describe('huddle proof and read', () => {
       if (!base) throw new Error('missing fixture')
       return base(method, form)
     })
-    const authorization = vi.fn(approve)
-    expect(await readHuddle(f.call, subject, input, authorization)).toEqual({
+    expect(await readHuddle(f.call, subject, input, approval)).toEqual({
       status: 'retryable',
       code: 'rate_limited',
     })
-    expect(authorization).not.toHaveBeenCalled()
     expect(textCalls(f.call)).toHaveLength(0)
   })
 
   it('rejects changed recording metadata after approval', async () => {
     const f = fixture()
     f.metadata.huddle_transcription = { channel_id: 'D1', date_start: start + 121 }
-    expect(await readHuddle(f.call, subject, input, approve)).toEqual(none)
+    expect(await readHuddle(f.call, subject, input, approval)).toEqual(none)
     expect(textCalls(f.call)).toHaveLength(1)
   })
 
-  it('does not trust changes made to the callback proof', async () => {
+  it('rechecks the room after approval, including silent participants', async () => {
     const f = fixture()
-    ;(f.transcript.huddle_transcription as Record<string, unknown>).lines = [
-      { user_id: 'U3', contents: 'secret' },
-    ]
-    expect(
-      await readHuddle(f.call, subject, input, async (proof) => {
-        ;(proof.participantIds as string[]).push('U3')
-        return true
-      }),
-    ).toEqual(none)
+    const inspected = await inspectHuddle(f.call, subject, input)
+    if (inspected.status !== 'ok' || !inspected.value) throw new Error('missing proof')
+    f.room.participant_history = ['U1', 'U2', 'U3']
+    expect(await readHuddle(f.call, subject, input, inspected.value)).toEqual(none)
+    expect(textCalls(f.call)).toHaveLength(0)
   })
 
   it('propagates provider failures and validates inputs before calls', async () => {
@@ -574,7 +622,7 @@ describe('huddle proof and read', () => {
     })
     expect(f.call).not.toHaveBeenCalled()
     f.call.mockResolvedValueOnce({ status: 'retryable', code: 'provider_unavailable' })
-    expect(await readHuddle(f.call, subject, input, approve)).toEqual({
+    expect(await readHuddle(f.call, subject, input, approval)).toEqual({
       status: 'retryable',
       code: 'provider_unavailable',
     })
