@@ -24,6 +24,8 @@ const result = await complete(env.AI, config, {
 | `gatewayId` | Gateway that owns the route. Not a provider key.                                                                       |
 | `profiles`  | Allowed names. Each name is the route segment. `collectLog: false` asks the binding not to collect that request's log. |
 
+`configuredProfile(config, name)` applies the same server rule without a call: it returns the configured `{ name, collectLog }` or throws the `InferError` `complete` would (`CONFIG_INVALID` for a bad gateway id or a bad or duplicated profile entry, `PROFILE_UNKNOWN` for an illegal name or one the list does not hold). Callers that bound their own use of a profile, such as `@kit/instructions` trials, check it before charging anything.
+
 A product Workflow step calls `complete` and applies its own token ceiling to `tokens`. A flows run adapts the same call to the existing `infer` port (`{ text, tokens }`); `apps/example-api` does that. Hard ceilings for plan runs stay in `@kit/flows` `infer-step`.
 
 ## Failure codes

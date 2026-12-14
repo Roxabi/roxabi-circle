@@ -76,5 +76,5 @@ export function resultRows(result: unknown): readonly unknown[] | null {
 }
 
 export function unexpectedRows(): never {
-  throw new Error('Unexpected instruction revision rows')
+  throw new Error('Unexpected instruction rows')
 }

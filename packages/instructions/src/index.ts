@@ -5,11 +5,14 @@ export {
   type InstructionAutomations,
 } from './definitions'
 export { INSTRUCTIONS_ERROR_CODES, InstructionsError, type InstructionsErrorCode } from './errors'
-export type {
-  InstructionRefusal,
-  InstructionRefusalReason,
-  InstructionRevision,
-  InstructionRevisionOrigin,
-  InstructionRevisionSummary,
-  InstructionScope,
+export {
+  INSTRUCTION_TRIALS_PER_DAY,
+  type InstructionRefusal,
+  type InstructionRefusalReason,
+  type InstructionRevision,
+  type InstructionRevisionOrigin,
+  type InstructionRevisionSummary,
+  type InstructionScope,
+  type InstructionTrial,
+  type InstructionTrialFailure,
 } from './types'

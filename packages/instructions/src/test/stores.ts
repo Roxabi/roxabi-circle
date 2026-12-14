@@ -6,17 +6,27 @@ import { onTestFinished } from 'vitest'
 import { defineInstructionAutomations } from '../definitions'
 
 const historyFile = '0038_instruction_history.sql'
+const trialsFile = '0039_instruction_trials.sql'
 
 export type Store = { sqlite: Database.Database; d1: SqliteD1 }
 
-function open(files: string[]): Store {
-  const sqlite = new Database(':memory:')
+function adopt(sqlite: Database.Database): Store {
   onTestFinished(() => {
     if (sqlite.open) sqlite.close()
   })
   sqlite.pragma('foreign_keys = ON')
-  for (const file of files) sqlite.exec(readKitSchemaSql(file))
   return { sqlite, d1: createSqliteD1(sqlite) }
+}
+
+function open(files: string[]): Store {
+  const store = adopt(new Database(':memory:'))
+  for (const file of files) store.sqlite.exec(readKitSchemaSql(file))
+  return store
+}
+
+/** An independent copy of a store and its data, as D10 steps 10 to 18 start from step 9. */
+export function copyStore(store: Store): Store {
+  return adopt(new Database(store.sqlite.serialize()))
 }
 
 /** Every Kit file before the set, as a Deployment holds it before adoption. */
@@ -24,9 +34,9 @@ export function storeWithoutInstructions(): Store {
   return open(kitSchemaFiles().filter((file) => file < historyFile))
 }
 
-/** Applies the module as one migration: all of it or nothing, like `wrangler d1 migrations apply`. */
-function applyHistory(store: Store): void {
-  store.sqlite.transaction(() => store.sqlite.exec(readKitSchemaSql(historyFile)))()
+/** Applies a module as one migration: all of it or nothing, like `wrangler d1 migrations apply`. */
+function apply(store: Store, file: string): void {
+  store.sqlite.transaction(() => store.sqlite.exec(readKitSchemaSql(file)))()
 }
 
 /** Every Kit file in catalog order. */
@@ -34,15 +44,27 @@ function freshStore(): Store {
   return open(kitSchemaFiles())
 }
 
-/** A store with prior Kit data, then the set applied on top. */
-function upgradedStore(): Store {
+/** Prior Kit data, then the history module alone, as adopted before trials shipped. */
+export function storeWithHistoryOnly(): Store {
   const store = storeWithoutInstructions()
   store.sqlite
     .prepare(
       'INSERT INTO "user" (id, name, email, email_verified, created_at, updated_at) VALUES (?, ?, ?, 1, 0, 0)',
     )
     .run('user-synthetic', 'Synthetic', 'synthetic@example.test')
-  applyHistory(store)
+  apply(store, historyFile)
+  return store
+}
+
+/** Applies the trials module on a store that holds the history module. */
+export function applyTrials(store: Store): void {
+  apply(store, trialsFile)
+}
+
+/** A store with prior Kit data, then each module of the set applied on top. */
+function upgradedStore(): Store {
+  const store = storeWithHistoryOnly()
+  applyTrials(store)
   return store
 }
 

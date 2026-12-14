@@ -27,8 +27,8 @@ summary: 'Tested automation instructions: immutable history, capped trials, pinn
 ## Status
 
 Accepted 2026-12-14. Binding on every change that implements automation instructions.
-go-silex/unkillable-kit#751 implements D1–D4 and the history module; go-silex/unkillable-kit#752
-and go-silex/unkillable-kit#753 implement the rest in that order
+go-silex/unkillable-kit#751 implements D1–D4 and the history module, go-silex/unkillable-kit#752
+D5 and the trials module; go-silex/unkillable-kit#753 implements the rest
 ([implementation state](#implementation-state)). No route or runtime is created.
 
 ## Context
@@ -214,8 +214,9 @@ reservation instant on the server clock, never a request value. A trial reserved
 counts for that day whenever it ends.
 
 **Operation.** `runInstructionTrial` takes the scope, a revision id, the App's input, two App
-functions `buildPrompt` and `validate`, the actor id, the definitions and the dependencies: the D1
-binding, the inference binding and the ADR-0029 server config. It proceeds in this order:
+functions `buildPrompt` and `validate`, the actor id, the definitions, an optional precondition
+and the dependencies: the D1 binding, the inference binding and the ADR-0029 server config. It
+proceeds in this order:
 
 1. **Check.** The definition's `profile` must be a configured profile under the connector's own
    rule, or the operation throws `DEFINITION_INVALID`. The revision is read in the scope; an absent
@@ -227,7 +228,12 @@ binding, the inference binding and the ADR-0029 server config. It proceeds in th
    the UTC day only while it is below 5, and records the trial under that id as started with its
    scope, revision id, actor, day, Profile and ceiling. At the limit it returns
    `trial-quota-exhausted` and writes nothing. Of concurrent requests for the last slot, exactly
-   one reserves. This is the trial's only reservation; it covers every attempt.
+   one reserves. This is the trial's only reservation; it covers every attempt. The optional
+   precondition is an assertion that server code prepares with `prepareD1BatchAssertion` on the
+   same binding, as in D4. The batch runs it first, before the count and the record. When it
+   aborts, the batch rolls back: no count changes, no trial exists and no call follows. The
+   operation throws `TRIAL_UNCONFIRMED` (below) without reading the database error. A reservation
+   batch carries no App write.
 4. **Attempt.** Each attempt is one `complete` call through the definition's Profile, with a
    server config reduced to that Profile with `collectLog: false`, and with `maxTokens` the smaller
    of `outputTokens` and the remaining total. The route keeps its provider order, fallback,
@@ -236,11 +242,13 @@ binding, the inference binding and the ADR-0029 server config. It proceeds in th
    `validate({ input, output })` returns `{ valid: true, preview }` or `{ valid: false }`. A throw
    from `validate` ends the trial as `validator-error`.
 5. **Next.** A valid output ends the trial as a success. After an invalid output, or an
-   `InferError` `TIMEOUT`, `GATEWAY_EXHAUSTED` or `MALFORMED_ANSWER`, the next attempt starts only
-   when one remains and reported usage is still below `totalTokens`; otherwise the trial fails
-   with that attempt's failure. `BUDGET_REFUSED` ends the trial at once as `budget-refused`, and
-   any other `InferError` as `inference-failed`. Every attempt uses the same Profile; the Kit
-   never switches Profile, raises a ceiling or reserves again.
+   `InferError` `TIMEOUT` or `GATEWAY_EXHAUSTED`, the next attempt starts only when one remains
+   and reported usage is still below `totalTokens`; otherwise the trial fails with that attempt's
+   failure. `BUDGET_REFUSED` ends the trial at once as `budget-refused`, and any other
+   `InferError` as `inference-failed`. `MALFORMED_ANSWER` is among them: the gateway answered,
+   and any usage it reported does not reach the Kit, so no later attempt may record success over
+   it. Every attempt uses the same Profile; the Kit never switches Profile, raises a ceiling or
+   reserves again.
 6. **Finish.** One write records the outcome, conditional on the trial still being started. A
    success writes the evidence.
 
@@ -258,15 +266,19 @@ error captures it inside the function.
 `failure` is one of `inference-failed` (an `InferError` other than `BUDGET_REFUSED`),
 `budget-refused`, `output-invalid`, `validator-error` or `ceiling-exceeded`.
 
-**Interruption.** From the reservation batch on, a storage failure makes the operation throw
+**Interruption.** From the reservation batch on, a storage failure, an aborted precondition or
+an error from the inference call other than an `InferError` makes the operation throw
 `TRIAL_UNCONFIRMED` with the trial's id and nothing else, and no preview. The stored trial is then
 the only outcome, and `readInstructionTrial(scope, trialId)` returns it:
 
-| Stored state            | When                                                           | Charge | Evidence            |
-| ----------------------- | -------------------------------------------------------------- | ------ | ------------------- |
-| `trial-not-found`       | The reservation rolled back; nothing was charged               | No     | No                  |
-| `unfinished`            | The finish rolled back or never ran, including an interruption | Yes    | No                  |
-| `succeeded` or `failed` | The finish committed, even with its acknowledgement lost       | Yes    | Only on `succeeded` |
+| Stored state            | When                                                                          | Charge | Evidence            |
+| ----------------------- | ----------------------------------------------------------------------------- | ------ | ------------------- |
+| `trial-not-found`       | The reservation rolled back, or its precondition aborted; nothing was charged | No     | No                  |
+| `unfinished`            | The finish rolled back or never ran, including an interruption                | Yes    | No                  |
+| `succeeded` or `failed` | The finish committed, even with its acknowledgement lost                      | Yes    | Only on `succeeded` |
+
+The Kit never re-checks an App condition after the reservation commits: a precondition that
+would fail later discards neither the charge nor the trial's outcome.
 
 An `unfinished` trial is never evidence and nothing resumes or completes it. A trial is not a
 durable execution and has no durable owner ([ADR-0018](./0018-durable-execution-ownership.md) D1).
@@ -365,7 +377,7 @@ key: the pin is not part of the Runner View, mints no Capability Grant and chang
 | Concern                 | Product                                                                                                   | Kit                                                             |
 | ----------------------- | --------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
 | Authorization           | Decides which Module, Role–module grant, session or key may list, edit, try or activate, before each call | Scopes every operation; authorizes nothing                      |
-| Commit-time checks      | Prepares the append precondition and any write recorded with an append (D4)                               | Runs them in the append's batch; interprets neither             |
+| Commit-time checks      | Prepares the append and reservation preconditions and any write recorded with an append (D4, D5)          | Runs them first in their batch; interprets neither              |
 | Definitions             | Declares keys, Profile, ceiling and default versions in server code                                       | Validates them; reads none from a request                       |
 | Prompt construction     | `buildPrompt`, including business data and output schema                                                  | Passes only the scoped revision's content                       |
 | Business validation     | `validate`, and the preview it returns                                                                    | Records success only when it accepts a Kit-run attempt's output |
@@ -436,25 +448,28 @@ Behavioral tests do not prove a deployment.
 
 ## Compatibility
 
-| ADR                                                       | Effect                                                                                  |
-| --------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| [ADR-0001](./0001-primary-axis-packages-compose-apps.md)  | This record licenses `@kit/instructions`; no Product domain enters it                   |
-| [ADR-0005](./0005-flows-platform-agentic-workflows.md)    | Grants, permits, registries, Runner View and plan runs unchanged                        |
-| [ADR-0008](./0008-kit-schema-identity-product-compose.md) | New opt-in set and additive module ids; no applied file edited                          |
-| [ADR-0010](./0010-list-page-cursor-envelope.md)           | History and trial listings use the page envelope                                        |
-| [ADR-0012](./0012-kernel-persistence-request-context.md)  | Schema export per capability; operations live behind the schema they own                |
-| [ADR-0018](./0018-durable-execution-ownership.md)         | No execution or owner added; pins compose on the caller's owner                         |
-| [ADR-0026](./0026-request-authorization-kit-core.md)      | Product policy after admission decides who may call                                     |
-| [ADR-0029](./0029-inference-connector-ai-gateway.md)      | Profile name only, failure codes and connector unchanged; trials disable log collection |
+| ADR                                                       | Effect                                                                              |
+| --------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| [ADR-0001](./0001-primary-axis-packages-compose-apps.md)  | This record licenses `@kit/instructions`; no Product domain enters it               |
+| [ADR-0005](./0005-flows-platform-agentic-workflows.md)    | Grants, permits, registries, Runner View and plan runs unchanged                    |
+| [ADR-0008](./0008-kit-schema-identity-product-compose.md) | New opt-in set and additive module ids; no applied file edited                      |
+| [ADR-0010](./0010-list-page-cursor-envelope.md)           | History and trial listings use the page envelope                                    |
+| [ADR-0012](./0012-kernel-persistence-request-context.md)  | Schema export per capability; operations live behind the schema they own            |
+| [ADR-0018](./0018-durable-execution-ownership.md)         | No execution or owner added; pins compose on the caller's owner                     |
+| [ADR-0026](./0026-request-authorization-kit-core.md)      | Product policy after admission decides who may call                                 |
+| [ADR-0029](./0029-inference-connector-ai-gateway.md)      | Profile name only; codes unchanged; adds `configuredProfile`; trials collect no log |
 
 ## Implementation state
 
 go-silex/unkillable-kit#751 created the Package with D2–D4, the planned append and its
 precondition, and the `instruction_history` module, proven by D10 steps 1, 3, 9 (the copy) and 13
 (the revision read) on fresh and upgraded stores; the [Package README](../../../../packages/instructions/README.md)
-records the exported spelling. go-silex/unkillable-kit#752 adds D5 and the trials module.
-go-silex/unkillable-kit#753 adds D6, D7 and their modules and documents the full adoption in the
-Package README. Each change keeps the names, reasons and codes of this record.
+records the exported spelling. go-silex/unkillable-kit#752 added D5, its reservation precondition
+and the `instruction_trials` module, proven by D10 steps 1 (the trials module), 5, 8 and 9 (their
+trials), 10, 11, 12, 13 (the trial reads), 15 and 18 on fresh and upgraded stores, plus a native
+D1 run of the guarded reservation. go-silex/unkillable-kit#753 adds D6, D7 and their modules and
+documents the full adoption in the Package README. Each change keeps the names, reasons and codes
+of this record.
 
 ## Known limits
 
@@ -463,7 +478,11 @@ Package README. Each change keeps the names, reasons and codes of this record.
   activation under its own policy before calling the Kit.
 - **Product trust.** The Kit cannot check that `buildPrompt` uses the instructions, that
   `validate` is meaningful or effect-free, or that the definitions match what production uses.
-- **Unseen usage.** A failed call reports no usage. Prompt tokens are known only after a call, so
+- **Clock of the day.** The reservation instant and its UTC day come from the Worker clock just
+  before the reservation batch. A batch that commits just after 00:00 UTC counts for the day it
+  was prepared in; no stored day ever holds more than 5 trials.
+- **Unseen usage.** A failed call reports no usage, and a malformed answer ends the trial
+  without its usage in `tokens`. Prompt tokens are known only after a call, so
   an oversized prompt ends a trial as `ceiling-exceeded` after one call. The App bounds its input;
   the route's budget bounds spend.
 - **Log collection.** `collectLog: false` asks the gateway not to collect the request's log; it

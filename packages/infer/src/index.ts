@@ -11,4 +11,4 @@ export {
   type InferResult,
   isRouteSegment,
 } from './codes'
-export { complete } from './complete'
+export { complete, configuredProfile } from './complete'

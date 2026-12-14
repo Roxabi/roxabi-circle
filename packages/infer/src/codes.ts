@@ -61,7 +61,7 @@ export type InferenceBinding = {
 
 const ROUTE_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
 
-/** A single dynamic-route or gateway-id segment. Rejects `/`, `.` and spaces. */
-export function isRouteSegment(value: string): boolean {
-  return ROUTE_SEGMENT.test(value)
+/** A single dynamic-route or gateway-id segment. Rejects non-strings, `/`, `.` and spaces. */
+export function isRouteSegment(value: unknown): value is string {
+  return typeof value === 'string' && ROUTE_SEGMENT.test(value)
 }

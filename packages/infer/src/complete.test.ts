@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { InferenceBinding, InferenceRunInputs, InferenceRunOptions } from './codes'
-import { complete } from './index'
+import { complete, configuredProfile } from './index'
 
 const CANARY = 'canary-secret-value'
 
@@ -208,6 +208,37 @@ describe('complete', () => {
         { profile: 'low', prompt: 'hi' },
       ),
     ).rejects.toMatchObject({ code: 'CONFIG_INVALID', message: 'CONFIG_INVALID' })
+    expect(port.calls).toHaveLength(0)
+  })
+
+  it('exposes the profile rule without a call', () => {
+    expect(configuredProfile(config, 'quiet')).toEqual({ name: 'quiet', collectLog: false })
+    const duplicated = {
+      gatewayId: 'gateway-1',
+      profiles: [...config.profiles, { name: 'low', collectLog: false }],
+    }
+    for (const [badConfig, name, code] of [
+      [config, 'absent', 'PROFILE_UNKNOWN'],
+      [config, 'low/extra', 'PROFILE_UNKNOWN'],
+      [duplicated, 'quiet', 'CONFIG_INVALID'],
+      [{ gatewayId: `bad ${CANARY}`, profiles: config.profiles }, 'low', 'CONFIG_INVALID'],
+    ] as const)
+      expect(() => configuredProfile(badConfig, name)).toThrow(
+        expect.objectContaining({ code, message: code }),
+      )
+  })
+
+  it('refuses a missing gateway id or a malformed profile entry before any call', async () => {
+    const port = binding(jsonResponse(200, answer('no', 1)))
+    for (const badConfig of [
+      { profiles: config.profiles },
+      { gatewayId: 'gateway-1', profiles: [...config.profiles, { collectLog: true }] },
+      { gatewayId: 'gateway-1', profiles: [...config.profiles, null] },
+      { gatewayId: 'gateway-1', profiles: 'low' },
+    ])
+      await expect(
+        complete(port, badConfig as never, { profile: 'low', prompt: 'hi' }),
+      ).rejects.toMatchObject({ code: 'CONFIG_INVALID', message: 'CONFIG_INVALID' })
     expect(port.calls).toHaveLength(0)
   })
 
