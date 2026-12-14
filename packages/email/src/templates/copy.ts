@@ -33,6 +33,10 @@ type Copy = {
   resetIntro: (product: string) => string
   resetAction: string
   resetLink: (href: string) => string
+  proofSubject: (product: string) => string
+  proofIntro: (product: string) => string
+  proofAction: string
+  proofLink: (href: string) => string
   welcomeSubject: (product: string) => string
   greeting: (name: string) => string
   welcomeIntro: (product: string) => string
@@ -62,6 +66,11 @@ export const copy: Record<EmailLocale, Copy> = {
     resetIntro: (product) => `You requested a password reset for ${product}.`,
     resetAction: 'Reset password',
     resetLink: (href) => `Reset link: ${href}`,
+    proofSubject: (product) => `Confirm your email address — ${product}`,
+    proofIntro: (product) =>
+      `You asked to confirm this email address for your ${product} account. Open the link while signed in to that account, then confirm.`,
+    proofAction: 'Confirm email address',
+    proofLink: (href) => `Confirmation link: ${href}`,
     welcomeSubject: (product) => `Welcome — set your password — ${product}`,
     greeting: (name) => `Hi ${name},`,
     welcomeIntro: (product) => `An account was created for you on ${product}.`,
@@ -90,6 +99,11 @@ export const copy: Record<EmailLocale, Copy> = {
       `Vous avez demandé la réinitialisation de votre mot de passe pour ${product}.`,
     resetAction: 'Réinitialiser le mot de passe',
     resetLink: (href) => `Lien de réinitialisation : ${href}`,
+    proofSubject: (product) => `Confirmez votre adresse e-mail — ${product}`,
+    proofIntro: (product) =>
+      `Vous avez demandé à confirmer cette adresse e-mail pour votre compte ${product}. Ouvrez le lien en étant connecté à ce compte, puis confirmez.`,
+    proofAction: 'Confirmer l’adresse e-mail',
+    proofLink: (href) => `Lien de confirmation : ${href}`,
     welcomeSubject: (product) => `Bienvenue — créez votre mot de passe — ${product}`,
     greeting: (name) => `Bonjour ${name},`,
     welcomeIntro: (product) => `Un compte a été créé pour vous sur ${product}.`,

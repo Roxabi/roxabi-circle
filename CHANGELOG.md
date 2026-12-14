@@ -6,6 +6,13 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 
 ### Authentication
 
+- **Product action:** The `login_addresses` set gains the `login_address_requests` module
+  (0037); Deployments that adopted the set must apply 0037 before deploying code that reads it.
+  `@kit/email` adds `buildAddressProofEmailText` and the optional `EmailPort.send` `purpose`
+  field; ordinary mail carries no purpose. Holder operations (list, request and prove) exist
+  only through internal composition and are not yet activatable. Products that do not adopt
+  the set are unaffected.
+
 - Added the opt-in `login_addresses` schema set and read-only login address checks in
   `@kit/auth/repos/login-addresses` (ADR-0031). With the set, the database refuses to give an
   address to a second User whatever the writer, and accepts printable ASCII addresses only.

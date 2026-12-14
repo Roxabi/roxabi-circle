@@ -16,6 +16,7 @@ import {
   listUserLoginAddresses,
 } from '../repos/login-addresses'
 import { loginAddressesFile } from '../test/login-address-stores'
+import { completeLoginAddressProof, recordLoginAddressRequest } from './requests'
 import { loginAddress } from './schema'
 
 /** A local D1 migrated through `files`; `apply` runs each file as one batch, all or nothing. */
@@ -171,6 +172,74 @@ describe('login_addresses on workerd D1', () => {
         'login_address: address outside printable ASCII',
       )
     }
+  })
+
+  it('completes one of concurrent proofs and claims of one address, consuming only its request', async () => {
+    const { db } = await localD1(kitSchemaFiles())
+    const holders = ['u-ada', 'u-bob', 'u-cy']
+    const expiresAt = Date.now() + 60_000
+    for (const userId of holders) {
+      await insertUser(db, userId, `${userId}@example.test`)
+      await recordLoginAddressRequest(repo(db), {
+        userId,
+        address: 'race@example.test',
+        kind: 'secondary',
+        proof: `digest-${userId}`,
+        expiresAt,
+      })
+    }
+    const now = Date.now()
+    const [claim, ...proofs] = await Promise.allSettled([
+      provision(repo(db), 'u-new', 'Race@example.test'),
+      ...holders.map((userId) =>
+        completeLoginAddressProof(repo(db), { userId, proof: `digest-${userId}`, now }),
+      ),
+    ])
+    const outcomes = proofs.map((proof) => (proof.status === 'fulfilled' ? proof.value : proof))
+    const won = outcomes.filter((outcome) => 'ok' in outcome && outcome.ok).length
+    expect(won + (claim?.status === 'fulfilled' ? 1 : 0)).toBe(1)
+    expect(outcomes.filter((outcome) => !('ok' in outcome && outcome.ok))).toEqual(
+      Array(holders.length - won).fill({ ok: false, reason: 'unavailable' }),
+    )
+    if (claim?.status === 'rejected') expect(isUniqueConstraintError(claim.reason)).toBe(true)
+    const owners = await db
+      .prepare("SELECT count(*) AS n FROM login_address WHERE address = 'race@example.test'")
+      .first('n')
+    expect(owners).toBe(1)
+    const pending = await db.prepare('SELECT count(*) AS n FROM login_address_request').first('n')
+    expect(pending).toBe(holders.length - won)
+  })
+
+  it('consumes a proof on workerd D1 only with the write it made', async () => {
+    const { db } = await localD1(kitSchemaFiles())
+    const expiresAt = Date.now() + 60_000
+    const request = (userId: string, address: string, kind: 'primary' | 'secondary') =>
+      recordLoginAddressRequest(repo(db), {
+        userId,
+        address,
+        kind,
+        proof: `d-${userId}`,
+        expiresAt,
+      })
+    for (const userId of ['u-ada', 'u-bob']) {
+      await insertUser(db, userId, `${userId}@example.test`)
+      await request(userId, 'shared@example.test', 'secondary')
+    }
+    await insertUser(db, 'u-cy', 'Cy@example.test', false)
+    await request('u-cy', 'cy@example.test', 'primary')
+    const now = Date.now()
+    const prove = (userId: string) =>
+      completeLoginAddressProof(repo(db), { userId, proof: `d-${userId}`, now })
+
+    const competing = await Promise.all([prove('u-ada'), prove('u-bob')])
+    expect(competing.filter((outcome) => outcome.ok)).toHaveLength(1)
+    expect(competing.filter((outcome) => !outcome.ok)).toEqual([
+      { ok: false, reason: 'unavailable' },
+    ])
+    expect(await prove('u-cy')).toEqual({ ok: true, address: 'cy@example.test', kind: 'primary' })
+    expect(await prove('u-cy')).toEqual({ ok: false, reason: 'invalid' })
+    // Only the losing secondary request is left.
+    expect(await db.prepare('SELECT count(*) AS n FROM login_address_request').first('n')).toBe(1)
   })
 
   it('gives a held address to no other User under the conflict policies D1 runs', async () => {

@@ -404,6 +404,11 @@ of D6. Apart from that constraint, where a Deployment applies the set, and those
 above still hold: no Kit code writes a secondary yet. The Example App adopts the set and uses the
 checks to find an existing User before provisioning or inviting; a match grants no authority.
 
+go-silex/unkillable-kit#724 adds the `login_address_requests` module, proof mail with the
+`address-proof` purpose, and the holder operations list, request and prove, composed only
+internally. There is no public opt-in, resolution or promotion yet. The `@kit/auth` README
+documents the operations as not yet activatable.
+
 The `@kit/auth` README documents only shipped behavior and gains each part when it ships.
 
 ## Known limits

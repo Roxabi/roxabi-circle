@@ -7,6 +7,7 @@ import { onTestFinished } from 'vitest'
 import type { KitRepoDb } from '../repos/db-type'
 
 export const loginAddressesFile = '0036_login_addresses.sql'
+const loginAddressRequestsFile = '0037_login_address_requests.sql'
 
 /** Code points `String.prototype.trim` removes: the migration trims exactly these. */
 export const trimmedCodePoints = [
@@ -32,9 +33,11 @@ export function applyLoginAddresses(sqlite: Database.Database): void {
   sqlite.transaction(() => sqlite.exec(readKitSchemaSql(loginAddressesFile)))()
 }
 
+/** Both modules of the set, in catalog order. */
 export function storeWithLoginAddresses(path?: string): Database.Database {
   const sqlite = storeWithoutLoginAddresses(path)
   applyLoginAddresses(sqlite)
+  sqlite.exec(readKitSchemaSql(loginAddressRequestsFile))
   return sqlite
 }
 

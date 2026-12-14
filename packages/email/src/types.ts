@@ -19,5 +19,10 @@ export type EmailPort = {
     subject: string
     text: string
     html?: string
+    /**
+     * Set by the Kit operation, never by caller input; absent on every ordinary send. Transports
+     * never read it; an App port may apply a distinct recipient policy above them (ADR-0031 D8).
+     */
+    purpose?: 'address-proof' | 'recovery'
   }): Promise<{ ok: boolean; transport: string }>
 }
