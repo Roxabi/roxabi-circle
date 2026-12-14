@@ -13,6 +13,7 @@ import {
   APIError,
   createAuthEndpoint,
   freshSessionMiddleware,
+  requestPasswordReset,
   sessionMiddleware,
 } from 'better-auth/api'
 import { generateRandomString } from 'better-auth/crypto'
@@ -87,21 +88,36 @@ async function holderState(db: KitRepoDb, userId: string) {
 const ATOM = "[a-z0-9!#$%&'*+/=?^_`{|}~-]+"
 const LABEL = '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
 /**
- * The only syntax a proof is sent to (D6 `ADDRESS_INVALID`): a dot-atom local part of at most 64
- * characters, `@`, and a host of two or more letter, digit and hyphen labels, at most 254 in all.
- * Quoted local parts and address literals are not supported. It is a subset of both the D3
- * supported set and the transport's mailbox check.
+ * The Kit's mail syntax: a dot-atom local part of at most 64 characters, `@`, and a host of two or
+ * more letter, digit and hyphen labels, at most 254 in all. Quoted local parts and address literals
+ * are not supported. It is a subset of both the D3 supported set and the transport's mailbox check.
  */
 const SUPPORTED_ADDRESS = new RegExp(
   `^(?=.{1,254}$)(?=[^@]{1,64}@)${ATOM}(?:\\.${ATOM})*@${LABEL}(?:\\.${LABEL})+$`,
   'i',
 )
+/**
+ * The e-mail check of the Better Auth routes the opt-in signs in through, taken from its reset
+ * route: password sign-in and magic links apply the same Zod `email()`.
+ */
+const SIGN_IN_ADDRESS = requestPasswordReset.options.body.shape.email
+
+/**
+ * The stored form (D3) of a new login address, for request and promote (D6 `ADDRESS_INVALID`):
+ * trimmed, then held to both the mail syntax and the sign-in routes' check before lower-casing, so
+ * every address a holder proves or promotes reaches password sign-in, magic links and reset (D7).
+ * `null` for any other address, held or not.
+ */
+function loginAddressInput(email: string): string | null {
+  const trimmed = email.trim()
+  return SUPPORTED_ADDRESS.test(trimmed) && SIGN_IN_ADDRESS.safeParse(trimmed).success
+    ? loginAddressKey(trimmed)
+    : null
+}
 
 /** The normalized address the holder may request now, and its kind (D3, D4 items 1 and 2). */
 async function requestable(db: KitRepoDb, userId: string, email: string) {
-  // D3 trims before anything else.
-  const trimmed = email.trim()
-  const address = SUPPORTED_ADDRESS.test(trimmed) ? loginAddressKey(trimmed) : null
+  const address = loginAddressInput(email)
   if (address === null) throw refuse('BAD_REQUEST', 'ADDRESS_INVALID', 'The address is not valid')
   // Read before any send, so a store without the request module sends nothing (D10).
   const own = await holderState(db, userId)
@@ -244,8 +260,8 @@ export function loginAddressProofPlugin(deps: Dependencies) {
         },
         async (ctx) => {
           const userId = await holder(ctx, db)
-          // The stored form (D3); an address outside the supported set is held by nobody.
-          const address = loginAddressKey(ctx.body.email)
+          // Request's syntax: an address no holder could add is refused, even one held before.
+          const address = loginAddressInput(ctx.body.email)
           if (!address) throw refuse('BAD_REQUEST', 'ADDRESS_INVALID', 'The address is not valid')
           // The state request reads: without both modules of the set, nothing is promoted (D9, D10).
           const own = await holderState(db, userId)

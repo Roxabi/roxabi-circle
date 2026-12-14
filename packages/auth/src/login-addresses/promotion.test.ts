@@ -197,6 +197,22 @@ describe('promotion of a verified secondary', () => {
     expect(await kit.googleSignIn(linked)).toEqual({ error: null, userId: ada.id })
     expect(userCount(sqlite)).toBe(1)
   })
+
+  it('keeps an apostrophe and tag address on every flow, before and after the switch', async () => {
+    const sqlite = storeWithLoginAddresses()
+    const kit = loginAddressMount(sqlite)
+    const ada = await kit.holder(primary)
+    const tagged = "o'hara+tag@example.test"
+    expect((await kit.requestAddress(ada.cookie, " O'Hara+Tag@Example.TEST ")).status).toBe(200)
+    expect((await kit.prove(ada.cookie, proofToken(kit.sent.at(-1)))).status).toBe(200)
+    await expectReachedThrough(kit, ada.id, [primary, tagged], primary)
+    const kept = untouched(sqlite)
+
+    expect(await kit.promote(ada.cookie, tagged)).toMatchObject(promotedTo(tagged))
+    expect(untouched(sqlite)).toEqual(kept)
+    expect(primaryOf(sqlite, ada.id)).toEqual({ email: tagged, email_verified: 1 })
+    await expectReachedThrough(kit, ada.id, [primary, tagged], tagged)
+  })
 })
 
 describe('what promotion refuses', () => {
@@ -206,9 +222,12 @@ describe('what promotion refuses', () => {
     const ada = await kit.holder(primary)
     const bob = await kit.holder('bob@example.test')
     insertSecondary(sqlite, bob.id, 'bob.work@example.test')
+    // Held, but outside the syntax a new login address must have: it stays held.
+    insertSecondary(sqlite, ada.id, 'ada/work@example.test')
     expect((await kit.requestAddress(ada.cookie, 'ada.next@example.test')).status).toBe(200)
     const rows = loginAddressRows(sqlite)
     const kept = identitySnapshot(sqlite)
+    const mails = kit.sent.length
 
     const bodies = new Set<string>()
     for (const email of [
@@ -225,7 +244,15 @@ describe('what promotion refuses', () => {
     }
     // Another User's address and nobody's get the same answer (D6).
     expect(bodies.size).toBe(1)
-    for (const email of ['', '   ', 'ada@exämple.test', 'ada\u0000@example.test']) {
+    for (const email of [
+      '',
+      '   ',
+      'ada@exämple.test',
+      'ada\u0000@example.test',
+      'not-an-email',
+      'ada/work@example.test',
+      'ada=work@example.test',
+    ]) {
       expect(await kit.promote(ada.cookie, email), JSON.stringify(email)).toMatchObject({
         status: 400,
         body: { code: 'ADDRESS_INVALID' },
@@ -233,6 +260,7 @@ describe('what promotion refuses', () => {
     }
     expect(loginAddressRows(sqlite)).toEqual(rows)
     expect(identitySnapshot(sqlite)).toEqual(kept)
+    expect(kit.sent).toHaveLength(mails)
     expect((await kit.list(ada.cookie)).body).toMatchObject({
       pending: { address: 'ada.next@example.test' },
     })

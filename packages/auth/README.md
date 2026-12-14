@@ -744,12 +744,24 @@ refused, as are Impersonation and Organization representation. The existing sess
 refuses disabled Users and stale credential generations. API keys, hosted MCP tokens and
 delegation cannot manage addresses.
 
-Request trims surrounding whitespace and accepts only a dot-atom address: a local part of at
-most 64 letters, digits and ``!#$%&'*+/=?^_`{|}~-``, with single dots between them, then `@` and
-a host of two or more letter, digit and hyphen labels, at most 254 characters in all. Quoted
-local parts and address literals are refused. It stores and sends the address lower-cased. While
-the primary is unverified, only a proof of that primary is accepted; once verified, a request
-adds a secondary. The response does not reveal whether another User holds the requested address.
+Request and promote take a new login address in one syntax. Surrounding whitespace is trimmed,
+then two checks run before lower-casing: the Kit's mail syntax, and the e-mail check of the
+Better Auth routes the option signs in through (password sign-in, magic link and reset). The mail
+syntax is a dot-atom local part of at most 64 characters with single dots, then `@` and a host of
+two or more letter, digit and hyphen labels, at most 254 characters in all; quoted local parts
+and address literals are refused. With the pinned Better Auth, the local part then uses only
+letters, digits, `_`, `'`, `+` and `-` and does not end with `'`, and the last host label has
+two or more letters only. Any other address returns `ADDRESS_INVALID` with no mail, request or
+change, so every address a holder adds or promotes also signs in, gets magic links and requests
+resets.
+
+An adopted primary keeps the D3 supported set instead: it stays held by its User even outside
+this syntax, and Better Auth's route checks apply to it as without the option. It cannot be
+proven or promoted; once demoted, it stays a held secondary.
+
+Request stores and sends the address lower-cased. While the primary is unverified, only a proof
+of that primary is accepted; once verified, a request adds a secondary. The response does not
+reveal whether another User holds the requested address.
 The request is recorded only after its mail is sent, and only if it is still in scope. A refused
 or failed send records nothing and keeps any earlier request. An address the holder verified
 during the send, by an earlier proof or a magic link, records nothing and answers
@@ -771,15 +783,15 @@ two commit together; there is no transfer or merge. Proof grants no session, sig
 membership, invitation acceptance or primary change. Primary proof preserves Accounts, sessions
 and credential generation.
 
-Promote accepts only the holder's verified secondary. The former primary becomes a verified
-secondary in the same operation. Failed changes leave both addresses intact. A fresh session
-is required for request and promote; sign in again on `SESSION_NOT_FRESH`. Promotion preserves
-Accounts, sessions, credential generation, memberships and Roles. The session
-and OpenID `email` claim reflect the new primary; key the User by id or `sub`, not email.
+Promote accepts only the holder's verified secondary, in that syntax. The former primary becomes
+a verified secondary in the same operation. Failed changes leave both addresses intact. A fresh
+session is required for request and promote; sign in again on `SESSION_NOT_FRESH`. Promotion
+preserves Accounts, sessions, credential generation, memberships and Roles. The session and
+OpenID `email` claim reflect the new primary; key the User by id or `sub`, not email.
 
 | HTTP | Code                        | Refusal                                                  |
 | ---- | --------------------------- | -------------------------------------------------------- |
-| 400  | `ADDRESS_INVALID`           | Invalid mailbox address                                  |
+| 400  | `ADDRESS_INVALID`           | Address outside the login address syntax                 |
 | 400  | `ADDRESS_PROOF_INVALID`     | Expired, consumed, superseded or mismatched proof        |
 | 401  | `UNAUTHORIZED`              | Missing session or an `Authorization` header             |
 | 403  | `HOLDER_SESSION_REQUIRED`   | Impersonation or Organization representation             |
