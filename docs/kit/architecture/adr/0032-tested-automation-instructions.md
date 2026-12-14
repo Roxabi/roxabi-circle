@@ -28,7 +28,7 @@ summary: 'Tested automation instructions: immutable history, capped trials, pinn
 
 Accepted 2026-12-14. Binding on every change that implements automation instructions.
 go-silex/unkillable-kit#751 implements D1–D4 and the history module, go-silex/unkillable-kit#752
-D5 and the trials module; go-silex/unkillable-kit#753 implements the rest
+D5 and the trials module, go-silex/unkillable-kit#753 D6, D7 and the selection module
 ([implementation state](#implementation-state)). No route or runtime is created.
 
 ## Context
@@ -137,13 +137,14 @@ Thrown Kit errors are `InstructionsError`, whose message is the code only and wh
 cause: `DEFINITION_INVALID`, `AUTOMATION_UNKNOWN`, `INPUT_INVALID` (a malformed scope, id, key or
 admission key from server code), `PROMPT_FAILED` or `TRIAL_UNCONFIRMED`, which alone carries a
 field, the `trialId` (D5). When an activation fails several conditions, it reports the first in
-table order; a concurrent change may make that classification observe a later state, never a
-committed write.
+table order, as read in its own batch just before the compare-and-set (D6), never a committed
+write.
 
 No result, refusal, error, log line or stored row carries instructions, trial input, prompt,
-output or preview, except the revision and default rows that hold instructions, the bound
-statements of a planned append (D4), which hold its content as a bind value for the App to execute
-and never to log, and the preview in a successful trial's own result (D5).
+output or preview, except the revision and default rows that hold instructions, the revision read
+and the pin resolution that return them, the bound statements of a planned append (D4) or
+admission (D7), which hold content as a bind value for the App to execute and never to log, and
+the preview in a successful trial's own result (D5).
 
 **Partial failure.** Every Kit write is one D1 batch, so it commits whole or not at all: an
 append, a reservation, a trial finish, an activation and an admission never leave part of their
@@ -306,10 +307,12 @@ App's obligation.
 
 ### D6 — Tested activation and rollback
 
-| Operation                     | Input                                                    | Result                                              |
-| ----------------------------- | -------------------------------------------------------- | --------------------------------------------------- |
-| `readInstructionSelection`    | scope                                                    | Active revision id or `null`, and selection version |
-| `activateInstructionRevision` | scope, revision id, expected selection version, actor id | The new selection version, or a refusal             |
+| Operation                                     | Input                                                    | Result                                                                                                               |
+| --------------------------------------------- | -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `readInstructionSelection`                    | scope                                                    | Active revision id or `null`, selection version, and the last activation's actor and time                            |
+| `activateInstructionRevision`                 | scope, revision id, expected selection version, actor id | The new selection version, or a refusal                                                                              |
+| `planActivateInstructionRevision`             | the same input                                           | Bound statements, the target revision id, the proposed selection version and its commit-time condition, not executed |
+| `interpretActivateInstructionRevisionResults` | the results of those statements                          | The new selection version, or a refusal                                                                              |
 
 1. The selection version is 0 while no revision has ever been active. Each committed activation
    adds 1; the version never decreases or repeats.
@@ -323,6 +326,22 @@ App's obligation.
 5. Nothing clears the selection. After the first activation, the scope never returns to having no
    Active revision. Returning to the Product default is a default copy (D4), then a trial, then an
    activation.
+6. **Precondition.** Every activation input accepts an optional assertion that server code
+   prepares with `prepareD1BatchAssertion` on the same binding, as in D4. The batch runs it first.
+   When it aborts, the batch rolls back, the selection does not change and the operation throws
+   the database error, unread. A rollback is an activation and takes it the same way. The
+   assertion carries the Product's policy, such as a grant revoked after the App's check.
+7. **Planned form.** The planner follows D4 step 7: same binding, statements contiguous and in
+   order, results sliced to the plan. It reads nothing and returns the statements (the
+   precondition when given, a read of the state the activation sees, then the conditional
+   activation, always last), the target revision id, the proposed selection version (the expected
+   one plus 1) and the condition `changes() = 1`. An App write placed immediately after the
+   statements and guarded by that condition commits exactly when the activation committed: never
+   on a refusal or a stale version. A failing App write aborts the batch and rolls the activation
+   back. The interpreter classifies a refusal from the read in the same batch, in D3 table order.
+   The standalone operation executes the same plan as a batch of its own, so both forms share one
+   mutation and the same refusals. The App owns that write and its policy; trials take no App
+   write.
 
 ### D7 — Admission pin and replay
 
@@ -339,11 +358,12 @@ pattern: same binding, contiguous statements in order, results sliced to the pla
 
 1. **Key.** The admission key is the caller's stable identity for one durable admission, such as
    its admission row id, Workflow instance id, job id or plan run id: 1 to 128 printable ASCII
-   characters, unique in the scope and reused by every retry of that admission.
+   characters (U+0020 to U+007E), unique in the scope and reused by every retry of that admission.
 2. **Default row.** The batch records the definition's current Product default for the scope when
    that version is absent. When the scope already holds that version with other content, planning
-   returns `default-version-conflict` and no statement. A conflicting row recorded between planning
-   and commit aborts the batch, which then throws. A recorded default version never changes.
+   returns `default-version-conflict` and no statement, even for a key that already has a pin;
+   planning reads nothing else. A conflicting row recorded between planning and commit aborts
+   the batch, which then throws. A recorded default version never changes.
 3. **Pin.** When the key has no pin, the batch inserts one: the Active revision at commit if there
    is one, otherwise the current default version. When the key has a pin, the batch leaves it and
    returns it.
@@ -377,7 +397,7 @@ key: the pin is not part of the Runner View, mints no Capability Grant and chang
 | Concern                 | Product                                                                                                   | Kit                                                             |
 | ----------------------- | --------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
 | Authorization           | Decides which Module, Role–module grant, session or key may list, edit, try or activate, before each call | Scopes every operation; authorizes nothing                      |
-| Commit-time checks      | Prepares the append and reservation preconditions and any write recorded with an append (D4, D5)          | Runs them first in their batch; interprets neither              |
+| Commit-time checks      | Prepares preconditions and the writes composed with an append, activation or admission (D4–D7)            | Runs them in their batch; interprets none                       |
 | Definitions             | Declares keys, Profile, ceiling and default versions in server code                                       | Validates them; reads none from a request                       |
 | Prompt construction     | `buildPrompt`, including business data and output schema                                                  | Passes only the scoped revision's content                       |
 | Business validation     | `validate`, and the preview it returns                                                                    | Records success only when it accepts a Kit-run attempt's output |
@@ -395,8 +415,8 @@ never authority: they cannot widen a grant, a permit or a tool registry.
 The schema is the opt-in set `instructions` in the catalog
 ([ADR-0008](./0008-kit-schema-identity-product-compose.md) D4), not part of `core` or the default
 `core,audit` selection. Each implementing change adds its own additive module ids to the set:
-history (`instruction_history`), then trials, then selection with pins and default rows. No
-published module changes.
+history (`instruction_history`), then trials (`instruction_trials`), then selection with pins and
+default rows (`instruction_selection`). No published module changes.
 
 A Product adopts it in this order:
 
@@ -467,9 +487,12 @@ precondition, and the `instruction_history` module, proven by D10 steps 1, 3, 9 
 records the exported spelling. go-silex/unkillable-kit#752 added D5, its reservation precondition
 and the `instruction_trials` module, proven by D10 steps 1 (the trials module), 5, 8 and 9 (their
 trials), 10, 11, 12, 13 (the trial reads), 15 and 18 on fresh and upgraded stores, plus a native
-D1 run of the guarded reservation. go-silex/unkillable-kit#753 adds D6, D7 and their modules and
-documents the full adoption in the Package README. Each change keeps the names, reasons and codes
-of this record.
+D1 run of the guarded reservation. go-silex/unkillable-kit#753 added D6 with its precondition and
+planned form, D7 and the `instruction_selection` module, proven by D10 steps 1 to 9 in order with
+every module, 13 (the pin resolution), 14, 15 (activation of the interrupted trials' revisions),
+16 and 17 on fresh and upgraded stores, plus native D1 runs of the guarded activation and
+rollback, the planned activation with an App event and the guarded admission; the Package README
+records the full adoption. Each change keeps the names, reasons and codes of this record.
 
 ## Known limits
 
@@ -496,8 +519,13 @@ of this record.
 - **One D1 per quota.** The daily count is per database; Apps on separate databases count apart.
 - **Selection history.** The Kit keeps the current selection with its actor and time, not a log
   of earlier activations. An App that needs one records its own audit.
-- **No retention.** Revisions, trials, pins and default rows accumulate; a later amendment decides
-  retention. An admission that never creates its execution leaves an unused pin.
+- **No retention.** Revisions, trials, selections, pins and default rows accumulate. Storage
+  refuses deleting a trial, a selection, a pin or a default row, and keeps any revision that one
+  of them names, so nothing is erased; a later amendment decides retention. An admission that
+  never creates its execution leaves an unused pin.
+- **Default conflicts block admission.** While the definitions reuse a recorded default version
+  for other content, every admission in that scope is refused, including the retry of a key that
+  already has a pin; resolution is unaffected. Shipping a new version ends it.
 
 ## Alternatives rejected
 

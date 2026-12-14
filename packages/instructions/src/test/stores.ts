@@ -7,6 +7,7 @@ import { defineInstructionAutomations } from '../definitions'
 
 const historyFile = '0038_instruction_history.sql'
 const trialsFile = '0039_instruction_trials.sql'
+const selectionFile = '0040_instruction_selection.sql'
 
 export type Store = { sqlite: Database.Database; d1: SqliteD1 }
 
@@ -61,10 +62,22 @@ export function applyTrials(store: Store): void {
   apply(store, trialsFile)
 }
 
-/** A store with prior Kit data, then each module of the set applied on top. */
-function upgradedStore(): Store {
+/** Prior Kit data, then history and trials, as adopted before selection shipped. */
+export function storeWithTrialsOnly(): Store {
   const store = storeWithHistoryOnly()
   applyTrials(store)
+  return store
+}
+
+/** Applies the selection module on a store that holds history and trials. */
+export function applySelection(store: Store): void {
+  apply(store, selectionFile)
+}
+
+/** A store with prior Kit data, then each module of the set applied on top. */
+function upgradedStore(): Store {
+  const store = storeWithTrialsOnly()
+  applySelection(store)
   return store
 }
 

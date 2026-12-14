@@ -1,4 +1,28 @@
 export {
+  type ActivateInstructionRevisionInput,
+  type ActivateInstructionRevisionPlan,
+  type ActivateInstructionRevisionRefusal,
+  type ActivateInstructionRevisionResult,
+  activateInstructionRevision,
+  interpretActivateInstructionRevisionResults,
+  planActivateInstructionRevision,
+  type ReadInstructionSelectionInput,
+  type ReadInstructionSelectionResult,
+  readInstructionSelection,
+} from './repos/activation'
+export {
+  type AdmitInstructionPinInput,
+  type AdmitInstructionPinOutcome,
+  type AdmitInstructionPinPlan,
+  type AdmitInstructionPinResult,
+  admitInstructionPin,
+  interpretAdmitInstructionPinResults,
+  planAdmitInstructionPin,
+  type ResolveInstructionPinInput,
+  type ResolveInstructionPinResult,
+  resolveInstructionPin,
+} from './repos/admission'
+export {
   type AppendInstructionRevisionInput,
   type AppendInstructionRevisionOutcome,
   type AppendInstructionRevisionPlan,
