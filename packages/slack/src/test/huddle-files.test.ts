@@ -254,6 +254,34 @@ describe('huddle proof and read', () => {
     },
   )
 
+  it.each([true, false])(
+    'distinguishes a resolved ordinary thread, share first: %s',
+    async (first) => {
+      const f = fixture()
+      const ts = '1700000100.123456'
+      const share: Record<string, unknown> = {
+        type: 'message',
+        ts,
+        team: subject.teamId,
+        channel: 'D1',
+      }
+      const threads = first ? [ts, root] : [root, ts]
+      f.canvas.shares = { private: { D1: threads.map((thread_ts) => ({ thread_ts })) } }
+      f.history.messages = [f.message, share]
+      expect(await readHuddle(f.call, subject, input, approval)).toEqual(none)
+      f.metadata.huddle_transcription = { channel_id: 'D1', date_start: start + 120 }
+      share.hidden = true
+      expect(await readHuddle(f.call, subject, input, approval)).toEqual(none)
+      delete share.hidden
+      share.team = 'T999'
+      expect(await readHuddle(f.call, subject, input, approval)).toEqual(none)
+      expect(textCalls(f.call)).toHaveLength(0)
+      share.team = subject.teamId
+      expect(await readHuddle(f.call, subject, input, approval)).toMatchObject({ value: approval })
+      expect(textCalls(f.call)).toHaveLength(1)
+    },
+  )
+
   it('still accepts a positive room match in the declared conversation without a share root', async () => {
     const f = fixture()
     f.metadata.huddle_transcription = { channel_id: 'D1', date_start: start }

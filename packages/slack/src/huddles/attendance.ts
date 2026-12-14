@@ -150,6 +150,29 @@ function completeHistory(history: ObjectValue): unknown[] | null {
   return history.messages
 }
 
+function ordinaryShare(message: ObjectValue, context: Context, subject: HuddleSubject) {
+  return (
+    record(context.transcript.huddle_transcription)?.channel_id === context.channel &&
+    message.type === 'message' &&
+    (message.subtype == null || message.subtype === 'file_share') &&
+    message.room == null &&
+    !message.hidden &&
+    agree(message.team, subject.teamId) &&
+    agree(message.channel, context.channel)
+  )
+}
+
+function rootMessage(messages: unknown[], root: string) {
+  let message: ObjectValue | null = null
+  for (const raw of messages) {
+    const candidate = record(raw)
+    if (candidate?.ts !== root) continue
+    if (message) return null
+    message = candidate
+  }
+  return message
+}
+
 function exactAttendance(
   messages: unknown[],
   root: string,
@@ -157,15 +180,11 @@ function exactAttendance(
   subject: HuddleSubject,
   input: HuddleRead,
 ): Attendance | null | false {
-  let message: ObjectValue | null = null
-  for (const raw of messages) {
-    const candidate = record(raw)
-    if (candidate?.ts !== root) continue
-    if (message) return false
-    message = candidate
-  }
+  const message = rootMessage(messages, root)
+  if (!message) return false
+  if (ordinaryShare(message, context, subject)) return null
   if (
-    message?.subtype !== 'huddle_thread' ||
+    message.subtype !== 'huddle_thread' ||
     message.team !== subject.teamId ||
     message.channel !== context.channel
   )
