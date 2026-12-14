@@ -1,5 +1,6 @@
 import { join } from 'node:path'
 import {
+  missingEvidence,
   type ReceiptIdentity,
   readReceipt,
   validateIdentity,
@@ -38,6 +39,37 @@ export type CoverageSelection = {
   workspaces: string[]
   partitions: Map<string, number>
   pr: boolean
+}
+
+/**
+ * A job that a partial rerun leaves out keeps its success, but its receipt keeps the earlier
+ * attempt's name. At a later attempt, a producer that succeeded without a receipt in this
+ * attempt's downloads is such a job, whichever other producer failed
+ * (go-silex/unkillable-kit#527). The caller has checked that Core succeeded.
+ */
+export function refuseCarriedProducers(
+  entries: string[],
+  { workspaces, partitions }: CoverageSelection,
+  coverageResult: string,
+  partsResult: string,
+  runAttempt: string,
+) {
+  if (runAttempt === '1') return
+  const missing = [
+    ...(entries.includes('root-core.json') ? [] : ['Core']),
+    ...workspaces.filter(
+      (workspace) =>
+        (partitions.has(workspace) ? partsResult : coverageResult) === 'success' &&
+        !entries.includes(coverageReceiptName(workspace)),
+    ),
+  ]
+  if (missing.length)
+    fail(
+      missingEvidence(
+        `receipts missing for producers that succeeded: ${missing.join(', ')}`,
+        runAttempt,
+      ),
+    )
 }
 
 export function joinShards(

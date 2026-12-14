@@ -70,6 +70,12 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 - **Product action:** None unless a part warns. Then raise that App's count in
   `config/product/coverage-partitions.txt` (up to 6) or recalibrate its
   `config/product/coverage-file-weights.json` entry before the part times out.
+- Re-running only the failed jobs of a CI run is still unsupported, but no longer fails without
+  explanation. At a later attempt, the coverage merge, the Tooling join and the Root join refuse
+  missing evidence with a message asking for "Re-run all jobs" (`gh run rerun` without
+  `--failed`) on the same SHA; the Root join names each producer that succeeded without a
+  receipt. Evidence from earlier attempts is still never reused, and a complete later attempt
+  joins normally (go-silex/unkillable-kit#527).
 
 ### Slack
 

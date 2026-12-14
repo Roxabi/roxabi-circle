@@ -17,6 +17,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve, sep } from 'node:path'
 import { productPartitionLocation } from './lib/kit-apps.ts'
+import { requireInventory } from './lib/root-gate-receipt.ts'
 import { commandInert } from './lib/workflow-log.ts'
 import { kitAppPrefixes } from './root-gate-enrollment'
 import { gateEnv, gateFlags } from './root-gate-recipe'
@@ -187,7 +188,7 @@ export function stageParts(
   const safe = workspace.replace('/', '__')
   const prefix = `coverage-raw-${bound.runId}-${bound.runAttempt}-${safe}-`
   const expected = Array.from({ length: count }, (_, i) => `${prefix}${i + 1}-of-${count}`)
-  if (!same(readdirSync(raw), expected)) fail('raw artifact inventory mismatch')
+  requireInventory(raw, expected, 'raw artifact inventory mismatch', bound.runAttempt)
   const blobs = join(stage, 'blobs')
   mkdirSync(blobs)
   const hashes: string[] = []

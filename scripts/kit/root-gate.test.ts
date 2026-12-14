@@ -17,6 +17,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { linkModules } from './lib/fixture-modules'
@@ -324,13 +325,23 @@ function inertJoinDiagnostics() {
     const hostile = '::sample%##[text\r\nnext'
     const receipts = join(fixture, hostile)
     declareFixturePartition(fixture)
+    // A receipts path that is no directory keeps its cause, path included.
+    writeFileSync(receipts, '')
+    const unreadable = root(...joinArgs(receipts))
+    assert.equal(unreadable.status, 1)
+    assert.match(unreadable.stderr, /ENOTDIR/)
+    assert.ok(unreadable.stderr.includes(':\\:sample%#\\#[text\\r\\nnext'))
+    assert.equal(
+      unreadable.stderr.split('\n').filter((line) => line.startsWith('root-gate:')).length,
+      1,
+    )
+    // A download that matched nothing leaves no directory: an empty inventory.
+    rmSync(receipts)
     const missing = root(...joinArgs(receipts))
     assert.equal(missing.status, 1)
-    assert.match(missing.stderr, /ENOENT/)
-    assert.ok(missing.stderr.includes(':\\:sample%#\\#[text\\r\\nnext'))
-    assert.equal(
-      missing.stderr.split('\n').filter((line) => line.startsWith('root-gate:')).length,
-      1,
+    assert.match(
+      missing.stderr,
+      /^root-gate: expected Core plus one receipt per selected coverage workspace$/m,
     )
     assert.equal(existsSync(receipts), false)
     const malformedReceipts = join(fixture, 'malformed-receipts')
@@ -2431,6 +2442,95 @@ function partTimeoutMargin() {
   }
 }
 
+// go-silex/unkillable-kit#527: after "Re-run failed jobs", the merge holds only the re-run parts.
+function partialRerunRaw() {
+  const root = join(kitScripts, '../..')
+  const workspace = 'apps/example-api'
+  const vitestVersion = JSON.parse(
+    readFileSync(
+      createRequire(join(root, workspace, 'package.json')).resolve('vitest/package.json'),
+      'utf8',
+    ),
+  ).version
+  const base = mkdtempSync(join(tmpdir(), 'kit-partial-rerun-'))
+  const identity = (runAttempt: string) => ({
+    repository: 'kit/raw-fixture',
+    checkoutSha: 'c'.repeat(40),
+    runId: '4242',
+    runAttempt,
+    recipeHash: 'd'.repeat(64),
+    runnerHash: 'e'.repeat(64),
+  })
+  const name = (attempt: string, index: number) =>
+    `coverage-raw-4242-${attempt}-apps__example-api-${index}-of-6`
+  // Writes one part's blob and manifest; extra fields replace the manifest's.
+  function part(dir: string, attempt: string, index: number, extra = {}) {
+    mkdirSync(dir, { recursive: true })
+    const blob = join(dir, `blob-${index}-6.json`)
+    writeFileSync(blob, JSON.stringify({ part: index }))
+    const manifest = {
+      version: 1,
+      kind: 'coverage-part',
+      workspace,
+      index,
+      count: 6,
+      ...identity(attempt),
+      vitestVersion,
+      blobSha256: createHash('sha256').update(readFileSync(blob)).digest('hex'),
+      exitCode: 0,
+      complete: true,
+      ...extra,
+    }
+    writeFileSync(join(dir, `part-${index}-6.json`), JSON.stringify(manifest))
+  }
+  const stage = (raw: string, attempt: string) =>
+    stageParts(root, workspace, 6, raw, identity(attempt), mkdtempSync(join(base, 'stage-')))
+  const hint =
+    /Attempt 2 lacks the evidence of jobs it did not re-run .*"Re-run all jobs" on the same SHA/
+  function refused(raw: string, attempt: string, refusal: RegExp, partial: boolean, label: string) {
+    assert.throws(
+      () => stage(raw, attempt),
+      (error: Error) => {
+        assert.match(error.message, refusal, label)
+        if (partial) assert.match(error.message, hint, label)
+        else assert.doesNotMatch(error.message, /Re-run all jobs/, label)
+        return true
+      },
+      label,
+    )
+  }
+  try {
+    // The reported case: five parts passed on attempt 1, attempt 2 re-ran part 4 alone, and its
+    // single artifact downloads flat.
+    const flat = join(base, 'flat')
+    part(flat, '2', 4)
+    const mismatch = /^raw artifact inventory mismatch/
+    refused(flat, '2', mismatch, true, 'one re-run part, extracted flat')
+    const two = join(base, 'two')
+    for (const index of [2, 5]) part(join(two, name('2', index)), '2', index)
+    refused(two, '2', mismatch, true, 'two re-run parts')
+    refused(join(base, 'absent'), '2', mismatch, true, 'no re-run part: no download directory')
+    refused(two, '1', mismatch, false, 'a missing part on a first attempt')
+    // A complete later attempt merges; an earlier attempt's or an extra part stays refused.
+    const full = join(base, 'full')
+    for (let index = 1; index <= 6; index++) part(join(full, name('2', index)), '2', index)
+    assert.equal(stage(full, '2').length, 6, 'complete later attempt')
+    part(join(full, name('1', 3)), '1', 3)
+    refused(full, '2', mismatch, false, 'earlier attempt beside a complete one')
+    rmSync(join(full, name('1', 3)), { recursive: true })
+    for (const [key, value] of [
+      ['runAttempt', '1'],
+      ['runId', '4241'],
+      ['checkoutSha', 'f'.repeat(40)],
+    ]) {
+      part(join(full, name('2', 3)), '2', 3, { [key]: value })
+      refused(full, '2', new RegExp(`^part identity mismatch: ${key}$`), false, `foreign ${key}`)
+    }
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+  }
+}
+
 function partitionVitest() {
   withFixture(`bun ${gateFlags.join(' ')} run scripts/kit/test-coverage.ts`, (fixture, env) => {
     const kit = command(
@@ -2939,6 +3039,26 @@ fi
     renameSync(part(2), passingSecond)
     refuseBeforeNative('missing part')
     assert.equal(existsSync(receipt), false)
+    // go-silex/unkillable-kit#527: a later attempt sees none of these attempt 1 parts.
+    rmSync(calls, { force: true })
+    const rerun = command(fixture, { ...env, GITHUB_RUN_ATTEMPT: '2' }, process.execPath, [
+      'run',
+      'validate:full',
+      '--',
+      '--ci-coverage-merge',
+      'apps/example-api',
+      '--raw',
+      raw,
+      '--receipt',
+      receipt,
+    ])
+    assert.equal(rerun.status, 1, rerun.stdout + rerun.stderr)
+    assert.match(
+      rerun.stderr,
+      /^root-gate: raw artifact inventory mismatch\. Attempt 2 lacks the evidence of jobs it did not re-run and never reuses an earlier attempt's: partial reruns are unsupported, use "Re-run all jobs" on the same SHA \(gh run rerun without --failed\)$/m,
+    )
+    assert.equal(existsSync(calls), false, 'a partial rerun ran native Vitest')
+    assert.equal(existsSync(receipt), false)
     cpSync(part(1), part(2), { recursive: true })
     const blob = readFileSync(join(part(2), 'blob-1-2.json'))
     rmSync(join(part(2), 'blob-1-2.json'))
@@ -3116,6 +3236,7 @@ emptyPartitionJoin()
 declaredPartitions()
 weightedPartitionPlanning()
 partTimeoutMargin()
+partialRerunRaw()
 partitionVitest()
 console.log('PASS full execution, plan, fail-fast and join admission guards')
 console.log('PASS coverage listing modes refused in full and Coverage group')

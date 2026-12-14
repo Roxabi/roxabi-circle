@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { OMISSION_FILE, readKitRoster, ZONES_FILE } from './lib/kit-apps'
 import { copyLoader } from './lib/omission-fixture'
 import { toolingShardTasks } from './root-gate-tooling'
@@ -378,6 +378,117 @@ function verify(mode: 'Kit' | 'Product', git: CheckoutIdentity) {
     checked(step('Join Tooling receipts'), `${mode}: Join Tooling receipts`),
     /tooling passed by current-run join/,
   )
+  // go-silex/unkillable-kit#527: attempt 2 re-ran only failed jobs. The jobs that passed on
+  // attempt 1 keep their success, but this attempt's downloads lack their receipts.
+  function verifyPartialRerun() {
+    const hint =
+      /Attempt 2 lacks the evidence of jobs it did not re-run .*"Re-run all jobs" on the same SHA/
+    function refused(
+      result: SpawnSyncReturns<string>,
+      refusal: RegExp,
+      partial: boolean,
+      label: string,
+    ) {
+      const context = `${mode}: ${label}\n${result.stdout}${result.stderr}`
+      assert.equal(result.status, 1, context)
+      assert.match(result.stderr, refusal, context)
+      if (partial) assert.match(result.stderr, hint, context)
+      else assert.doesNotMatch(result.stderr, /Re-run all jobs/, context)
+    }
+    const rootJoin = (extra: Record<string, string> = {}) =>
+      step('Join Root receipts', { ...partsResult, TOOLING_SELECTION: 'true', ...extra })
+    const toolingJoin = (extra: Record<string, string> = {}) => step('Join Tooling receipts', extra)
+    // Moves a download out of this attempt's view and returns the restore.
+    function aside(path: string) {
+      const away = join(root, `aside-${mode}-${basename(path)}`)
+      renameSync(path, away)
+      return () => renameSync(away, path)
+    }
+    const carried = /receipts missing for producers that succeeded: /
+    const receipts = join(runnerTemp, 'root-receipts')
+    const restoreCore = aside(join(receipts, 'root-core.json'))
+    refused(rootJoin(), /producers that succeeded: Core\. /, true, 'Core not re-run')
+    refused(
+      rootJoin({ COVERAGE_RESULT: 'failure' }),
+      /producers that succeeded: Core\. /,
+      true,
+      'Core not re-run, re-run coverage failed',
+    )
+    refused(
+      rootJoin({ GITHUB_RUN_ATTEMPT: '1' }),
+      /root-gate: expected Core plus one receipt per selected coverage workspace\n/,
+      false,
+      'Core missing on a first attempt',
+    )
+    restoreCore()
+    // The Core download failed and no coverage receipt matched: no receipts directory.
+    const restoreReceipts = aside(receipts)
+    refused(rootJoin(), /producers that succeeded: Core, /, true, 'no receipt re-run')
+    restoreReceipts()
+    const workspace = groups[0].workspaces[0]
+    const restoreCoverage = aside(join(receipts, coverageName(workspace)))
+    const named = new RegExp(`${carried.source}${workspace}\\. `)
+    refused(rootJoin(), named, true, 'coverage group not re-run')
+    refused(
+      rootJoin({ COVERAGE_RESULT: 'failure' }),
+      /root-gate: coverage producer did not succeed: failure\n/,
+      false,
+      'coverage group re-run and failed again',
+    )
+    restoreCoverage()
+    receipt('root-receipts/root-core.json', 'core', full, full.core, { runAttempt: '1' })
+    refused(rootJoin(), /receipt identity mismatch: runAttempt\n/, false, 'attempt 1 Core receipt')
+    receipt('root-receipts/root-core.json', 'core', full, full.core)
+
+    const tools = join(runnerTemp, 'tooling-receipts')
+    const shard = (index: number) => join(tools, `tooling-${attempt}-${index}`)
+    const inventory = /root-gate: tooling receipt inventory mismatch/
+    const restoreShard = aside(shard(2))
+    refused(toolingJoin(), inventory, true, 'Tooling shard not re-run')
+    refused(
+      toolingJoin({ GITHUB_RUN_ATTEMPT: '1' }),
+      /root-gate: tooling receipt inventory mismatch\n/,
+      false,
+      'Tooling shard missing on a first attempt',
+    )
+    restoreShard()
+    const one = readFileSync(join(shard(1), 'tooling-1.json'), 'utf8')
+    const restoreTools = aside(tools)
+    // A single re-run shard downloads flat.
+    write(join(tools, 'tooling-1.json'), one)
+    refused(toolingJoin(), inventory, true, 'one Tooling shard re-run')
+    rmSync(tools, { recursive: true })
+    refused(toolingJoin(), inventory, true, 'no Tooling shard re-run: no download directory')
+    restoreTools()
+    write(join(tools, `tooling-${env.GITHUB_RUN_ID}-1-1/tooling-1.json`), one)
+    refused(
+      toolingJoin(),
+      /root-gate: tooling receipt inventory mismatch\n/,
+      false,
+      'attempt 1 shard beside a complete set',
+    )
+    rmSync(join(tools, `tooling-${env.GITHUB_RUN_ID}-1-1`), { recursive: true })
+    const shardReceipt = (extra = {}) =>
+      receipt(
+        `tooling-receipts/tooling-${attempt}-1/tooling-1.json`,
+        'tooling',
+        tooling,
+        shards[0],
+        { index: 1, count: shards.length, ...extra },
+      )
+    shardReceipt({ checkoutSha: 'f'.repeat(40) })
+    refused(toolingJoin(), /tooling receipt mismatch: checkoutSha\n/, false, 'foreign head')
+    shardReceipt()
+    assert.match(
+      checked(rootJoin(), `${mode}: restored receipts`),
+      /full Root passed by current-run join/,
+    )
+    assert.match(
+      checked(toolingJoin(), `${mode}: restored Tooling receipts`),
+      /tooling passed by current-run join/,
+    )
+  }
+  verifyPartialRerun()
   function joinRoot(selection: 'true' | 'false') {
     return step('Join Root receipts', { ...partsResult, TOOLING_SELECTION: selection })
   }
@@ -395,9 +506,7 @@ function verify(mode: 'Kit' | 'Product', git: CheckoutIdentity) {
     const missing = joinRoot('false')
     assert.notEqual(missing.status, 0, 'the Product coverage receipt must be required')
     assert.ok(
-      missing.stderr.includes(
-        `coverage receipts missing from the selected workspace bar: ${productApp}`,
-      ),
+      missing.stderr.includes(`receipts missing for producers that succeeded: ${productApp}.`),
       missing.stderr,
     )
   }
@@ -672,6 +781,34 @@ function verifyOmissionBar(
     checked(runRoot(vars, ...args), 'carried receipts only'),
     /full Root passed by current-run join/,
   )
+  if (partitioned && omitted.length === 1) {
+    // go-silex/unkillable-kit#527, the reported rerun: attempt 2 re-ran the failed part and the
+    // merge, which lacked the other parts and failed; Core passed on attempt 1 and was not re-run.
+    const failedMerge = [...args.slice(0, -1), 'failure']
+    const merged = join(receipts, `root-coverage-${partitioned.replace('/', '__')}.json`)
+    const kept = readFileSync(merged, 'utf8')
+    rmSync(merged)
+    const partial = (result: SpawnSyncReturns<string>, producer: string) => {
+      assert.equal(result.status, 1, result.stdout + result.stderr)
+      assert.match(
+        result.stderr,
+        new RegExp(
+          `receipts missing for producers that succeeded: ${producer}\\. Attempt 2 .*"Re-run all jobs" on the same SHA`,
+        ),
+      )
+    }
+    partial(runRoot(vars, ...args), partitioned)
+    const failed = runRoot(vars, ...failedMerge)
+    assert.equal(failed.status, 1, failed.stdout + failed.stderr)
+    assert.match(failed.stderr, /coverage partitions producer did not succeed: failure\n/)
+    assert.doesNotMatch(failed.stderr, /Re-run all jobs/)
+    const core = join(receipts, 'root-core.json')
+    const coreReceipt = readFileSync(core, 'utf8')
+    rmSync(core)
+    partial(runRoot(vars, ...failedMerge), 'Core')
+    write(core, coreReceipt)
+    write(merged, kept)
+  }
   if (!partitioned) {
     const skippedCoverage = [...args]
     skippedCoverage[skippedCoverage.indexOf('--coverage-result') + 1] = 'skipped'
@@ -692,10 +829,7 @@ function verifyOmissionBar(
   rmSync(join(receipts, 'root-coverage-apps__starter-api.json'))
   const missing = runRoot(vars, ...args)
   assert.equal(missing.status, 1, missing.stdout + missing.stderr)
-  assert.match(
-    missing.stderr,
-    /coverage receipts missing from the selected workspace bar: apps\/starter-api/,
-  )
+  assert.match(missing.stderr, /receipts missing for producers that succeeded: apps\/starter-api\./)
 }
 
 function declareReplacementPartition(singleton: boolean, commit: (name: string) => string) {
