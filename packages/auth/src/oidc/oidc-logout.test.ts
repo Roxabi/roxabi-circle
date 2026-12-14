@@ -626,6 +626,64 @@ it('rebinds core after-commit entries as { run } objects that keep handled', asy
   expect(sqlite.prepare('SELECT revoked FROM oauth_refresh_token').get()).toEqual({ revoked: null })
 })
 
+// Core copies up to 1.7.27 push plain functions and 1.7.28 pushes `{ run, handled }` objects into
+// the shared after-commit store; the logout must rebind both shapes as it does core 1.7.30's.
+it.each([
+  ['a plain function (core 1.7.27 and earlier)', false, false],
+  ['a plain function (core 1.7.27 and earlier)', false, true],
+  ['a { run, handled } object (core 1.7.28)', true, false],
+  ['a { run, handled } object (core 1.7.28)', true, true],
+] as const)(
+  'rebinds %s, handled=%s, after an earlier failure=%s',
+  async (_shape, handled, fail) => {
+    const storage = await getCurrentDBAdapterAsyncLocalStorage()
+    const scopes: Array<{ adapter: boolean; transaction: boolean | undefined }> = []
+    const run = async () => {
+      const store = storage.getStore()
+      scopes.push({
+        adapter: store?.adapter !== undefined,
+        transaction: store?.isTransactionActive,
+      })
+    }
+    let pushed = false
+    const db = setup({
+      beforeDelete() {
+        if (pushed) return
+        pushed = true
+        storage.getStore()?.pendingHooks.push(handled ? { run, handled } : run)
+      },
+    })
+    db.addSession('session')
+    db.addClient('client')
+    db.addRefresh('refresh', 'session', 'client')
+    const contextAuth = db.auth as unknown as { $context: Promise<{ adapter: DBAdapter }> }
+    const { adapter } = await contextAuth.$context
+    const failure = new Error('injected after-commit failure')
+    let shape: unknown
+    const transaction = runWithTransaction(adapter, async () => {
+      if (fail) {
+        await queueAfterTransactionHook(async () => {
+          throw failure
+        })
+      }
+      await endOidcUserSessions(db.auth, USER_ID)
+      shape = queueShape(storage.getStore()?.pendingHooks ?? [])
+    })
+    if (fail) await expect(transaction).rejects.toBe(failure)
+    else await transaction
+    await Promise.all(db.pending)
+    const rebound = { callable: false, ownRun: false, run: 'function' }
+    expect(shape).toEqual([
+      ...(fail ? [{ callable: true, ownRun: true, run: 'function', handled: false }] : []),
+      { ...rebound, handled },
+      { ...rebound, handled: false },
+    ])
+    // A rebound entry runs after commit on the logout's post-commit adapter, outside the transaction.
+    expect(scopes).toEqual(fail && !handled ? [] : [{ adapter: true, transaction: false }])
+    expect(notifiedClients(db.delivery)).toEqual(fail ? [] : ['client'])
+  },
+)
+
 it("routes a rebound entry's failure to its onError and still drains the logout", async () => {
   const failure = new Error('injected handled failure')
   const { sqlite, auth, pending, delivery, onError, queued } = setupWithHandledHook(async () => {
