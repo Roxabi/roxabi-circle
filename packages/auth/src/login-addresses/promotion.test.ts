@@ -420,34 +420,88 @@ describe('Google through login addresses (D7)', () => {
     expect(identitySnapshot(sqlite)).toEqual(kept)
   })
 
-  it('keeps a linked Account reaching its User while a promotion moves its address', async () => {
+  it('keeps a linked Account reaching its User whichever statement a promotion precedes', async () => {
     const sqlite = storeWithLoginAddresses()
+    // Numbers the single statements of a sign-in; the promotion runs before statement `at`.
+    const run = { counting: false, executed: 0, at: 0 }
+    let promote: (() => Promise<unknown>) | undefined
     const promotions: unknown[] = []
-    let promoteDuringLookup: (() => Promise<unknown>) | undefined
     const kit = loginAddressMount(sqlite, {
       googleOptions: google,
-      // After the callback read the primary, before it reads the address held by that User.
-      beforeExecute: async (query) => {
-        const promote = promoteDuringLookup
-        if (!(promote && query.includes('"login_address"."user_id" = ?'))) return
-        promoteDuringLookup = undefined
-        promotions.push(await promote())
+      beforeExecute: async () => {
+        if (!run.counting) return
+        run.executed++
+        if (run.executed !== run.at || !promote) return
+        const promotion = promote
+        promote = undefined
+        run.counting = false
+        promotions.push(await promotion())
+        run.counting = true
       },
     })
     const ada = await kit.holder(primary)
-    const linked = { sub: 'ada-google', email: primary }
-    expect(await kit.googleSignIn(linked)).toEqual({ error: null, userId: ada.id })
+    const signedIn = { error: null, userId: ada.id }
+    const linkedThrough = (email: string) => kit.googleSignIn({ sub: 'ada-google', email })
+    expect(await linkedThrough(primary)).toEqual(signedIn)
     insertSecondary(sqlite, ada.id, secondary)
-    expect(await kit.promote(ada.cookie, secondary)).toMatchObject(promotedTo(secondary))
     const { accounts, members } = identitySnapshot(sqlite)
 
-    // The linked e-mail is a verified secondary when the callback starts, the primary when it
-    // reads it: verified and Ada's throughout.
-    promoteDuringLookup = () => kit.promote(ada.cookie, primary)
-    expect(await kit.googleSignIn(linked)).toEqual({ error: null, userId: ada.id })
-    expect(promotions).toMatchObject([promotedTo(primary)])
-    expect(primaryOf(sqlite, ada.id)).toEqual({ email: primary, email_verified: 1 })
+    // The linked e-mail is a verified secondary when the sign-in starts.
+    run.counting = true
+    expect(await linkedThrough(secondary)).toEqual(signedIn)
+    run.counting = false
+    const statements = run.executed
+    expect(statements).toBeGreaterThan(0)
+
+    // Promoted before each statement in turn, it is verified and Ada's throughout.
+    let [claimed, held] = [secondary, primary]
+    let cookie = ada.cookie
+    for (let at = 1; at <= statements; at++) {
+      // A session has a request budget: the holder signs in again, as a person would.
+      if (at % 10 === 0) cookie = await kit.signIn(held)
+      Object.assign(run, { counting: true, executed: 0, at })
+      promote = () => kit.promote(cookie, claimed)
+      expect(await linkedThrough(claimed), `before statement ${at}`).toEqual(signedIn)
+      run.counting = false
+      expect(promote, `before statement ${at}`).toBeUndefined()
+      expect(primaryOf(sqlite, ada.id)).toEqual({ email: claimed, email_verified: 1 })
+      ;[claimed, held] = [held, claimed]
+    }
+    expect(promotions).toMatchObject(Array.from({ length: statements }, () => ({ status: 200 })))
     expect(identitySnapshot(sqlite)).toMatchObject({ accounts, members })
+    expect(userCount(sqlite)).toBe(1)
+  })
+
+  it('matches a linked primary as without the opt-in, never by its normalized form', async () => {
+    const sqlite = storeWithoutLoginAddresses()
+    const history = loginAddressMount(sqlite, { loginAddresses: null, googleOptions: google })
+    const ada = await history.holder(primary)
+    const linked = { sub: 'ada-google', email: primary }
+    expect(await history.googleSignIn(linked)).toEqual({ error: null, userId: ada.id })
+    // Verified, and stored with surrounding spaces by an App's own write before adoption.
+    sqlite.prepare('UPDATE "user" SET email = ? WHERE id = ?').run(` ${primary} `, ada.id)
+    const mismatch = { error: 'google_email_mismatch', userId: null }
+    expect(await history.googleSignIn(linked)).toEqual(mismatch)
+    applyLoginAddresses(sqlite)
+    sqlite.exec(readKitSchemaSql('0037_login_address_requests.sql'))
+    const kit = loginAddressMount(sqlite, { googleOptions: google })
+    const kept = identitySnapshot(sqlite)
+
+    // Held as Ada's primary in its normalized form, the address gains no Google sign-in.
+    expect(loginAddressRows(sqlite)).toEqual([
+      { address: primary, user_id: ada.id, kind: 'primary' },
+    ])
+    expect(await kit.googleSignIn(linked)).toEqual(mismatch)
+    expect(identitySnapshot(sqlite)).toEqual(kept)
+
+    // A verified secondary of Ada keeps the link, and so does the primary's usual spelling.
+    insertSecondary(sqlite, ada.id, secondary)
+    expect(await kit.googleSignIn({ ...linked, email: secondary })).toEqual({
+      error: null,
+      userId: ada.id,
+    })
+    sqlite.prepare('UPDATE "user" SET email = ? WHERE id = ?').run('Ada@Example.test', ada.id)
+    expect(await kit.googleSignIn(linked)).toEqual({ error: null, userId: ada.id })
     expect(userCount(sqlite)).toBe(1)
   })
 

@@ -893,10 +893,12 @@ With `loginAddresses: { enabled: true }`:
 | Google, unlinked | as before            | `account_not_linked`, no new User         |
 
 - Google still checks the configured domains and verified identity. An existing Google link
-  survives promotion because its former primary stays verified. A secondary never qualifies
-  for first-time linking, sign-up or a call to `google.admit`. If an adopted primary is held
-  under a spelling that the usual lookup misses, Google does not create or link a second
-  account by normalization. The callback returns `account_not_linked`.
+  survives promotion because its former primary stays verified. The primary matches a link as
+  before, by its stored spelling ignoring case: normalization adds no match, so an adopted
+  primary stored with surrounding whitespace still gets `google_email_mismatch`. A secondary
+  never qualifies for first-time linking, sign-up or a call to `google.admit`. If an adopted
+  primary is held under a spelling that the usual lookup misses, Google does not create or link
+  a second account by normalization. The callback returns `account_not_linked`.
 - For password and magic-link flows the stored primary is looked up first. A miss reads the
   set, which resolves it to its holder: a verified secondary, or a primary stored in another
   spelling, such as an adopted mixed-case one. A pending request resolves nothing and never hides

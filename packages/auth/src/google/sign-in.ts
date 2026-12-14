@@ -5,8 +5,8 @@ import { eq, exists, or } from 'drizzle-orm'
 import type { BetterAuthTables } from '../better-auth-schema'
 import { isAccountActive } from '../repos/account-state'
 import type { KitRepoDb } from '../repos/db-type'
-import { userLoginAddress } from '../repos/login-addresses'
 import { GOOGLE_ISSUER, type GoogleAdmission, type GoogleAdmissionHook } from './admission'
+import { linkedGoogleEmailMatches } from './login-addresses'
 
 export type GoogleSignInOptions = {
   clientId: string
@@ -182,15 +182,13 @@ function googleUserPolicy(
   loginAddresses: boolean,
 ): NonNullable<BetterAuthOptions['user']> {
   /**
-   * With the login address opt-in, a linked Account keeps reaching its User when its verified
-   * Google email is a verified address of that User (ADR-0031 D7). Primary or secondary: a
-   * promotion between the read of the primary and this one moves the address, never out of the
-   * User. Linking matches the primary only, and another User's address never matches. Read only
-   * once the primary missed.
+   * With the login address opt-in, a linked Account whose verified Google email missed the stored
+   * primary reads that primary and the User's secondaries again, together (ADR-0031 D7): the
+   * primary keeps its rule, and a secondary of that User keeps the link. Linking matches the
+   * primary only, and another User's address never matches.
    */
-  async function isOwnVerifiedAddress(id: string, email: string, linking: boolean) {
-    if (!loginAddresses || linking) return false
-    return (await userLoginAddress(store(), id, email))?.verified === true
+  async function matchesAfterMiss(id: string, email: string, linking: boolean) {
+    return loginAddresses && !linking && (await linkedGoogleEmailMatches(store(), id, email))
   }
 
   async function checkExisting(
@@ -202,7 +200,7 @@ function googleUserPolicy(
     if (!(id && existing?.active)) return { error: 'account_inactive' }
     if (
       existing.email.toLowerCase() !== email?.toLowerCase() &&
-      !(email && (await isOwnVerifiedAddress(id, email, linking)))
+      !(email && (await matchesAfterMiss(id, email, linking)))
     ) {
       return { error: 'google_email_mismatch' }
     }
