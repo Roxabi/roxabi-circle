@@ -165,7 +165,14 @@ for (const [name, command] of Object.entries({
 
 function dispatchFixture(name: string, omitted: string[]) {
   const tree = join(tmp, name)
-  const apps = ['example-api', 'example-web', 'mcp-example', 'starter-api', 'starter-web']
+  const apps = [
+    'example-api',
+    'example-web',
+    'mcp-example',
+    'starter-api',
+    'starter-web',
+    'starter-web-shell',
+  ]
   mkdirSync(join(tree, 'scripts/kit/lib'), { recursive: true })
   mkdirSync(join(tree, 'config/kit'), { recursive: true })
   copyLoader(kitRoot, tree)
@@ -274,6 +281,7 @@ try {
     'example-web',
     'starter-api',
     'starter-web',
+    'starter-web-shell',
   ])
   suite.test('build:kit passes only carried build targets to Turbo', () => {
     const result = runDispatch(mixed, 'build:kit')
@@ -285,6 +293,7 @@ try {
       'turbo-probe:build',
       'turbo-probe:--filter=@kit/example-api',
       'turbo-probe:--filter=@kit/starter-web',
+      'turbo-probe:--filter=@kit/starter-web-shell',
     ])
   })
   suite.test('build:kit never calls Turbo without a carried build target', () => {
@@ -295,6 +304,7 @@ try {
       'build:kit: skipped build for omitted Kit App example-web',
       'build:kit: skipped build for omitted Kit App starter-api',
       'build:kit: skipped build for omitted Kit App starter-web',
+      'build:kit: skipped build for omitted Kit App starter-web-shell',
       'build:kit: no carried Kit App build targets',
     ])
   })

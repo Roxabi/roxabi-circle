@@ -9,7 +9,13 @@ const { carried, omitted } = loadKitApps(root)
 
 if (task === 'build:kit') {
   const filters: string[] = []
-  for (const app of ['example-api', 'example-web', 'starter-api', 'starter-web']) {
+  for (const app of [
+    'example-api',
+    'example-web',
+    'starter-api',
+    'starter-web',
+    'starter-web-shell',
+  ]) {
     if (carried.includes(app)) filters.push(`--filter=@kit/${app}`)
     else if (omitted.includes(app)) console.log(`${task}: skipped build for omitted Kit App ${app}`)
   }

@@ -38,6 +38,7 @@ import {
   googleRedirectOnlyPlugins,
 } from './google/sign-in'
 import { logBetterAuthEvent } from './logging/better-auth-logger'
+import { loginAddressProofPlugin } from './login-addresses/plugin'
 import { createLoginAddressResolution } from './login-addresses/resolution'
 import { type OidcProviderConfig, providerComposition } from './oidc/oidc-config'
 import { registerLogoutD1 } from './oidc/oidc-logout-planning'
@@ -108,6 +109,10 @@ export function composeBetterAuth(
 ): KitBetterAuth {
   const opts = readCallOptions(input)
   const loginAddressResolution = composition.loginAddressResolution === true
+  // Read at the call, like every factory option: later edits to the object change nothing.
+  const loginAddressProofs = composition.loginAddressProofs && {
+    renderProof: composition.loginAddressProofs.renderProof,
+  }
   assertAuthSecret('BETTER_AUTH_SECRET', opts.secret, {
     allowKitPlaceholder: opts.allowKitPlaceholderSecret,
   })
@@ -123,8 +128,12 @@ export function composeBetterAuth(
   const publicSignup = opts.allowPublicSignup ?? false
   const { emailPort, emailConfig } = opts
   assertEmailConfig(emailPort, emailConfig)
-  if (loginAddressResolution && !emailPort)
+  if (loginAddressResolution && !(emailPort && emailConfig)) {
     throw new Error('login address resolution requires emailPort and emailConfig')
+  }
+  if (loginAddressProofs && !(emailPort && emailConfig)) {
+    throw new Error('login address proofs require emailPort and emailConfig')
+  }
   // Better Auth treats falsy overrides as unset when issuing tokens.
   const magicLinkExpiresIn = opts.magicLinkExpiresIn || MAGIC_LINK_EXPIRES_IN_SEC
   const resetPasswordTokenExpiresIn =
@@ -217,6 +226,9 @@ export function composeBetterAuth(
         ...provider.plugins,
         ...googleRedirectOnlyPlugins(google),
         ...(addresses ? [addresses.plugin] : []),
+        ...(loginAddressProofs && emailPort && emailConfig
+          ? [loginAddressProofPlugin(loginAddressProofs, { db, emailPort, emailConfig, tokenHref })]
+          : []),
         ...(emailPort && emailConfig
           ? [
               magicLink({

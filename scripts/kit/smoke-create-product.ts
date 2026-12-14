@@ -14,6 +14,7 @@ import { join, resolve } from 'node:path'
 import { finished } from 'node:stream/promises'
 import { CommandFailure, gateFlags, productCommands, readUtf8 } from './lib/create-product-process'
 import { hermeticGitEnv } from './lib/hermetic-git'
+import { checkProductMigrations } from './lib/product-migrations'
 import { tempDir } from './lib/self-test'
 
 const root = resolve(import.meta.dir, '../..')
@@ -80,7 +81,7 @@ async function smoke(realOrigin?: string) {
       const base = await git(tree, 'rev-parse', 'HEAD')
       async function plantPoison() {
         // Ignored local files must never be copied, even if the Product path is ignored too.
-        for (const kind of ['api', 'web']) {
+        for (const kind of ['api', 'web', 'web-shell']) {
           mkdirSync(join(tree, `apps/starter-${kind}/.turbo`), { recursive: true })
           for (const path of poisonPaths) {
             writeFileSync(join(tree, `apps/starter-${kind}`, path), `${poison}${kind}\n`)
@@ -197,13 +198,15 @@ async function smoke(realOrigin?: string) {
         )
         for (const kind of ['web', 'mcp']) {
           const app = join(tree, `apps/sample-${kind}`)
-          if (flags.includes(`--${kind}`))
+          if (flags.some((flag) => flag.startsWith(`--${kind}`)))
             assert.ok(
               statSync(join(app, 'package.json'), { throwIfNoEntry: false })?.isFile(),
               `${label} missing ${kind === 'mcp' ? 'MCP' : kind}`,
             )
           else assert.ok(!existsSync(app), `${label} unexpected ${kind === 'mcp' ? 'MCP' : kind}`)
         }
+        const shell = existsSync(join(tree, 'apps/sample-web/src/identity/identity.ts'))
+        assert.equal(shell, flags.includes('--web-shell'), `${label} web starter`)
       }
       checkApps()
       async function checkPoison() {
@@ -237,12 +240,9 @@ async function smoke(realOrigin?: string) {
         }
       }
       await checkPoison()
-      const migrations = await commands.run(
-        'diff',
-        ['-qr', 'apps/starter-api/migrations', 'apps/sample-api/migrations'],
-        { cwd: tree, ...noOutput },
+      await checkProductMigrations(tree, 'apps/sample-api', join(tmp, `${label}-schema`), (args) =>
+        commands.checked('bun', args, { cwd: tree, env }),
       )
-      assert.equal(migrations.code, 0, `${label} migration bytes`)
       // Path-mode dogfood exercises the actual generated Product, not a hand-planted fixture.
       await commands.checked(
         'bun',
@@ -252,6 +252,7 @@ async function smoke(realOrigin?: string) {
     }
     await runCase('api', 'example/sample-api', false)
     await runCase('web', 'example/sample-web', false, ['--web'])
+    await runCase('web-shell', 'example/sample-web-shell', false, ['--web-shell'])
     await runCase('mcp', 'example/sample-mcp', false, ['--mcp'])
     const failure = await clone('gh-failure')
     const bin = join(tmp, 'bin')

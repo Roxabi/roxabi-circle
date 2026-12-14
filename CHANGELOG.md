@@ -6,6 +6,13 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 
 ### Authentication
 
+- **Product action:** The `login_addresses` set gains the `login_address_requests` module
+  (0037); Deployments that adopted the set must apply 0037 before deploying code that reads it.
+  `@kit/email` adds `buildAddressProofEmailText` and the optional `EmailPort.send` `purpose`
+  field; ordinary mail carries no purpose. Holder operations (list, request and prove) exist
+  only through internal composition and are not yet activatable. Products that do not adopt
+  the set are unaffected.
+
 - Added the opt-in `login_addresses` schema set and read-only login address checks in
   `@kit/auth/repos/login-addresses` (ADR-0031). With the set, the database refuses to give an
   address to a second User whatever the writer, and accepts printable ASCII addresses only.
@@ -45,6 +52,11 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 
 ### Tooling
 
+- `create-product --web-shell` generates the web App from the new Kit App `apps/starter-web-shell`:
+  an application shell on `@kit/ui` with sign-in and sign-out, an Organization switcher that drops
+  cached App data, App-defined sidebar navigation, theme and language choices, and loading, error
+  and not-found pages. Its identity lives in `src/identity/`. `--web` still generates the minimal
+  starter. Products carry the new Kit App after an upgrade unless they declare it omitted.
 - Pre-commit checks staged content without rewriting the index or worktree. Formatting and lint
   errors stop the commit with a fix command.
 - **Product action:** Fix the reported files and stage them before retrying the commit.

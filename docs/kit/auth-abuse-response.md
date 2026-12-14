@@ -80,6 +80,7 @@ Across a window boundary, a client may briefly send up to **~2×** the configure
 | Better Auth, Google callback             | `ba-auth-callback:{ip}` · same address rules and fallback as `ba-auth:`                        | 40 / 15 min                            |
 | Better Auth, trusted internal actor      | `ba-auth-actor:{actorId}`                                                                      | 20 / 15 min, per server-verified actor |
 | Better Auth, e-mail sign-in / mail sends | `ba-auth-email:{sha256(lower-cased e-mail)}`                                                   | 20 / 15 min, shared by the 4 paths     |
+| Better Auth, login address proof         | `ba-auth-address-proof:{userId}`                                                               | 5 / 15 min, per holder                 |
 | Better Auth, session holder              | `ba-auth-session:{sessionId}`, per session, not account                                        | 20 / 15 min                            |
 | Admin create user                        | `admin-user-create:{actor}`                                                                    | 20 / 1 h                               |
 | Invite create                            | `invite-create:{orgId}`                                                                        | 20 / 1 h                               |
@@ -90,6 +91,10 @@ Across a window boundary, a client may briefly send up to **~2×** the configure
 Better Auth limits are Kit constants (`BA_THROTTLE_LIMIT`, `BA_GOOGLE_OAUTH_LIMIT` and
 `BA_THROTTLE_WINDOW_MS` in `@kit/auth/repos/ba-throttle`): tighten them through a Kit PR
 or a Cloudflare edge rule, per the [mount contract](./product-consumer-contract.md#better-auth-mount).
+The login address request, mounted only with its opt-in (not yet activatable), spends inside
+the operation, after validation and before recording and sending: the holder's proof budget
+(`LOGIN_ADDRESS_PROOF_LIMIT`), then the `ba-auth-email` bucket of the requested address, the
+one the 4 paths spend for it. Neither is repaid.
 The others are constants in `apps/example-api` (no env overrides in this epic).
 
 ### Client address (`clientIp`)

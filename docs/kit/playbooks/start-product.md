@@ -14,12 +14,6 @@ Kit SQL identity is **module id + hash**, not `example-api` `NNNN_` filenames. N
 | Import `createBetterAuth` from `@kit/auth/factory` + tables from `@kit/auth/schema` + env helpers from `@kit/auth`, mounted per the [Better Auth mount contract](../product-consumer-contract.md#better-auth-mount) | Copy `example-api/src/lib/better-auth.ts` as the BA factory / `better-auth-schema.ts` · skip `corsAllowlist` and pass `trustedOrigins: ['*']` |
 | Existing clone: freeze history, `--adopt` (no manifest yet → core,audit; other applied sets must be named or the command exits 1); later runs omit `--modules`                                                      | Rename applied files                                                                                                                          |
 
-**Last resort:** if you already cloned `example-api`, run `--adopt` **immediately**, then never add new domain SQL in `0001`–`0999` (frozen history stays; new domain at `1000_`).
-
-```bash
-bun --no-env-file --config=config/kit/bunfig.gates.toml --no-install scripts/kit/kit-schema-sync.ts --app apps/<product>-api --adopt
-```
-
 ## Which parent to clone
 
 Clone the **immediate** parent. From its root, classify the checkout by origin and marker:
@@ -38,7 +32,7 @@ For a mirrored kit, clone and pin the mirror rather than the original kit HEAD. 
 | Mirror   | **absent**         | allowlisted kit mode. A marker here is a hard error. Mirror `upstream` = HEAD and **may** push for kit contribute. |
 | Product  | **required**       | product mode. `upstream` = immediate parent, push URL `no_push`.                                                   |
 
-A product has one parent and does not add a remote to its grandparent. Kit HEAD ships `config/kit/deny-upstream-remotes.json` with `Roxabi/roxabi-boilerplate-cf`. The hook normalizes remote URLs to `owner/repo` and matches that identity exactly (HTTPS, `ssh://`, or scp-style `[user@]host:owner/repo`, with or without `.git`). Products inherit the file and do not name the grandparent. A mirror must not edit it: the edit would conflict on every HEAD sync. The product's immediate parent is already blocked by the remote name `upstream`. Pinning a HEAD SHA while the tree inherited the mirror (or the reverse) is a failed start. Mirror synchronization is an operator concern, not a product gate ([ADR-0009](../architecture/adr/0009-kit-namespace-polarity-inheritance-marker.md) D4/D8).
+A product has one parent and does not add a remote to its grandparent. Kit HEAD ships `config/kit/deny-upstream-remotes.json` with `Roxabi/roxabi-boilerplate-cf`. The hook normalizes remote URLs to `owner/repo` and matches that identity exactly (HTTPS, `ssh://`, or scp-style `[user@]host:owner/repo`, with or without `.git`). Products inherit the file and do not name the grandparent. A mirror must not edit it: the edit would conflict on every HEAD sync. The product's immediate parent is already blocked by the remote name `upstream`. Mirror synchronization is an operator concern, not a product gate ([ADR-0009](../architecture/adr/0009-kit-namespace-polarity-inheritance-marker.md) D4/D8).
 
 ## Day-0 checklist
 
@@ -79,7 +73,12 @@ A product has one parent and does not add a remote to its grandparent. Kit HEAD 
 9. Keep Root and Product gates green. The generator wires Product validation from the [templates](../templates/).
 10. Cloudflare: fill `config/kit/deploy.cf.local.toml` (gitignored) from `config/kit/deploy.cf.example.toml` with the account ID, zone and hosts. Follow the [environment and cutover protocol](../environments.md): connect Builds/Pages to `deploy/main` or `deploy/staging`, not `main`/`staging`, and commit `config/product/deploy-gate.json` with your Product workflows.
     Set production `placement.region` near the D1 primary; confirm `served_by_colo` from a D1 read span using the [placement runbook](../deploy-cloudflare.md#production-worker-placement).
-11. UI locales: in `apps/<product>-web`, `createReactI18n({ defaultLocale, catalogs, storageKey })` from `@kit/i18n/react`. Catalog keys set locales; one hides `LocaleSwitcher`. Leave FR+EN `example-web` alone.
+
+## Web starters
+
+`--web` copies `apps/starter-web`, one signed-in page. `--web-shell` copies `apps/starter-web-shell`, a responsive `@kit/ui` shell with sign-in, Organization switcher, App-defined navigation, theme and language choices, and state pages.
+Its identity lives in `src/identity/`. Shell limits: no sign-up, password recovery, invitations, Organization creation, delegated sessions or Platform Role screens; locale stays in the browser. See its [README](../../../apps/starter-web-shell/README.md).
+Locales: `createReactI18n` from `@kit/i18n/react`; its catalog keys set them and one hides `LocaleSwitcher`.
 
 ## Project foundations and first issue
 

@@ -15,6 +15,7 @@ const coverageSeconds: ReadonlyMap<string, number> = new Map([
   ['packages/db', 4],
   ['apps/example-alerts', 2],
   ['apps/mcp-example', 2],
+  ['apps/starter-web-shell', 2],
   ['packages/core', 2],
   ['apps/starter-web', 1],
   ['packages/comments', 1],

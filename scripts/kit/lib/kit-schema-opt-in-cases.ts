@@ -36,28 +36,38 @@ export function testOptInSets(
     seed(addresses)
     assert.equal(getManifest(addresses).modules.login_addresses, undefined)
   })
-  suite.test('2l login addresses opt-in appends one file that reserves existing primaries', () => {
-    const db = new Database(':memory:')
-    try {
-      const applied = sqlNames(join(addresses, 'migrations'))
-      for (const file of applied) db.exec(readFileSync(join(addresses, 'migrations', file), 'utf8'))
-      db.exec(
-        "INSERT INTO \"user\" (id, name, email, created_at, updated_at) VALUES ('u-1', 'One', ' One@Example.test', 0, 0)",
-      )
-      seed(addresses, '--modules', 'core,audit,login_addresses')
-      const added = sqlNames(join(addresses, 'migrations')).filter(
-        (file) => !applied.includes(file),
-      )
-      assert.equal(added.length, 1)
-      const productFile = join('migrations', added[0]!)
-      assert.equal(getManifest(addresses).modules.login_addresses?.productFile, productFile)
-      db.exec(readFileSync(join(addresses, productFile), 'utf8'))
-      assert.deepEqual(db.query('SELECT address, user_id, kind FROM login_address').all(), [
-        { address: 'one@example.test', user_id: 'u-1', kind: 'primary' },
-      ])
-      inventory(addresses, defaultSeed, 'core,audit,login_addresses')
-    } finally {
-      db.close()
-    }
-  })
+  suite.test(
+    '2l login addresses opt-in appends its two files, reserving existing primaries',
+    () => {
+      const db = new Database(':memory:')
+      try {
+        const applied = sqlNames(join(addresses, 'migrations'))
+        for (const file of applied)
+          db.exec(readFileSync(join(addresses, 'migrations', file), 'utf8'))
+        db.exec(
+          "INSERT INTO \"user\" (id, name, email, created_at, updated_at) VALUES ('u-1', 'One', ' One@Example.test', 0, 0)",
+        )
+        seed(addresses, '--modules', 'core,audit,login_addresses')
+        const added = sqlNames(join(addresses, 'migrations')).filter(
+          (file) => !applied.includes(file),
+        )
+        assert.equal(added.length, 2)
+        const [ownership, requests] = added.map((file) => join('migrations', file))
+        const { modules: rows } = getManifest(addresses)
+        assert.equal(rows.login_addresses?.productFile, ownership)
+        assert.equal(rows.login_address_requests?.productFile, requests)
+        for (const file of [ownership!, requests!])
+          db.exec(readFileSync(join(addresses, file), 'utf8'))
+        assert.deepEqual(db.query('SELECT address, user_id, kind FROM login_address').all(), [
+          { address: 'one@example.test', user_id: 'u-1', kind: 'primary' },
+        ])
+        assert.deepEqual(db.query('SELECT count(*) AS n FROM login_address_request').get(), {
+          n: 0,
+        })
+        inventory(addresses, defaultSeed, 'core,audit,login_addresses')
+      } finally {
+        db.close()
+      }
+    },
+  )
 }

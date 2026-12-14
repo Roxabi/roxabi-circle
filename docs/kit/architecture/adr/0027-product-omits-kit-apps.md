@@ -3,7 +3,7 @@ title: 'ADR-0027 — Products omit unused Kit Apps by declaration'
 status: accepted
 normative: true
 date: 2026-11-30
-amended: 2026-12-11
+amended: 2026-12-13
 axial: false
 related:
   - AGENTS.md
@@ -22,6 +22,7 @@ related:
 supersedes_notes: >
   2026-12-04: Aligned ignored-file collision checks, the lockfile conflict exception and hosted outer-proof execution with the upgrade and CI scripts.
   2026-12-11: Made partition declarations optional when omitting example-api.
+  2026-12-13: The current omittable list adds starter-web-shell.
 summary: 'Products omit unused Kit Apps by declaration; Kit SQL leaves example-api'
 ---
 
@@ -51,7 +52,7 @@ Omitting is not retiring. Retiring removes an App from the Kit's list for every 
 The Kit lists the Kit Apps a Product may omit in `omittable_apps` in `config/kit/zero-edit-zones.json`, beside the Kit App list.
 Each entry names an `apps/<name>/` entry of `protected_prefixes`; any other entry fails the zones check.
 In Product mode, eligibility is the inherited `omittable_apps`: zero-edit refuses an exception that changes it, so a Product cannot grant itself eligibility.
-The current list contains `example-alerts`, `example-api`, `example-web`, `starter-api`, `starter-web` and `mcp-example`; the inherited `omittable_apps` remains authoritative.
+The current list contains `example-alerts`, `example-api`, `example-web`, `starter-api`, `starter-web`, `starter-web-shell` and `mcp-example`; the inherited `omittable_apps` remains authoritative.
 An App joins the list only once the D10 fixtures and outer proof pass with it omitted.
 
 A Product declares its omissions in the Product-owned `config/product/omitted-kit-apps.json`:

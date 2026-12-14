@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  buildAddressProofEmailText,
   buildInviteEmailText,
   buildMagicLinkEmailText,
   buildResetPasswordEmailText,
@@ -23,6 +24,7 @@ function messages(locale: EmailLocale, value = 'Example') {
     }),
     buildMagicLinkEmailText({ ...common, magicUrl: href, expiresHint: value }),
     buildResetPasswordEmailText({ ...common, resetUrl: href, expiresHint: value }),
+    buildAddressProofEmailText({ ...common, proofUrl: href, expiresHint: value }),
     buildWelcomeSetPasswordEmailText({
       ...common,
       setPasswordUrl: href,
@@ -37,8 +39,14 @@ describe.each(['en', 'fr'] as const)('transactional templates: %s', (locale) => 
     const mails = messages(locale)
     const expected =
       locale === 'en'
-        ? ['Invitation', 'Sign in', 'Reset your password', 'Welcome']
-        : ['Invitation', 'Connexion', 'Réinitialiser votre mot de passe', 'Bienvenue']
+        ? ['Invitation', 'Sign in', 'Reset your password', 'Confirm your email address', 'Welcome']
+        : [
+            'Invitation',
+            'Connexion',
+            'Réinitialiser votre mot de passe',
+            'Confirmez votre adresse e-mail',
+            'Bienvenue',
+          ]
     mails.forEach((mail, index) => {
       expect(mail.subject).toContain(expected[index])
       expect(mail.subject).toContain('Example')
@@ -71,6 +79,7 @@ describe.each(['en', 'fr'] as const)('transactional templates: %s', (locale) => 
         }),
       () => buildMagicLinkEmailText({ ...common, magicUrl: bad }),
       () => buildResetPasswordEmailText({ ...common, resetUrl: bad }),
+      () => buildAddressProofEmailText({ ...common, proofUrl: bad }),
       () => buildWelcomeSetPasswordEmailText({ ...common, setPasswordUrl: bad }),
     ]
     for (const call of calls) expect(call).toThrow('EMAIL_TOKEN_HREF_INVALID')
@@ -80,6 +89,8 @@ describe.each(['en', 'fr'] as const)('transactional templates: %s', (locale) => 
     const common = { to: 'person@example.com', locale, productName: 'Example', ...policy }
     const magic = buildMagicLinkEmailText({ ...common, magicUrl: href })
     const welcome = buildWelcomeSetPasswordEmailText({ ...common, setPasswordUrl: href })
+    const proof = buildAddressProofEmailText({ ...common, proofUrl: href })
+    expect(proof.text).toContain(locale === 'fr' ? 'environ 1 heure' : 'about 1 hour')
     expect(magic.text).toContain(locale === 'fr' ? 'environ 5 minutes' : 'about 5 minutes')
     expect(welcome.text).toContain(locale === 'fr' ? 'environ 1 heure' : 'about 1 hour')
     expect(welcome.text).toContain(locale === 'fr' ? 'Bonjour' : 'Hi there')
@@ -139,6 +150,7 @@ it('rejects invalid runtime locales with a named error in every template', () =>
         }),
       () => buildMagicLinkEmailText({ ...common, magicUrl: href }),
       () => buildResetPasswordEmailText({ ...common, resetUrl: href }),
+      () => buildAddressProofEmailText({ ...common, proofUrl: href }),
       () => buildWelcomeSetPasswordEmailText({ ...common, setPasswordUrl: href }),
     ]
     for (const call of calls) {
@@ -153,6 +165,7 @@ it('uses French spacing for each complete link line', () => {
     'Accepter l’invitation',
     'Lien de connexion',
     'Lien de réinitialisation',
+    'Lien de confirmation',
     'Créer votre mot de passe',
   ]
   messages('fr').forEach((mail, index) => {
