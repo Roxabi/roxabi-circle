@@ -4,6 +4,8 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 
 ## Unreleased
 
+## unkillable-kit/v0.35.0 — 2026-12-14
+
 ### Authentication
 
 - **Product action:** The `login_addresses` set gains the `login_address_requests` module
