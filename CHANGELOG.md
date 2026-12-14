@@ -76,6 +76,11 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
   rerun of only the failed jobs cannot pass: use "Re-run all jobs" (`gh run rerun` without
   `--failed`) on the same SHA. Evidence from earlier attempts is still never reused, and a
   complete later attempt joins normally (go-silex/unkillable-kit#527).
+- The Root Better Auth self-test runs its release-input cases as their own Tooling task,
+  `test:root-gate-better-auth:inputs`, apart from `test:root-gate-better-auth:issuers`, so CI
+  can place them on different shards. The non-issuer probe's request matrix runs against an
+  in-process listener through the same check, and one mounted Core run remains for each
+  refusal. `better-auth:check` is unchanged (go-silex/unkillable-kit#590).
 
 ### Slack
 
