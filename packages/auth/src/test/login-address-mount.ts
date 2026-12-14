@@ -1,5 +1,6 @@
 /** The real Kit mount with the `loginAddresses` opt-in of `createBetterAuth`, on a synthetic store. */
 import { AppError } from '@kit/core'
+import type { KitD1Statement } from '@kit/db'
 import { createSqliteD1 } from '@kit/db/testing'
 import type Database from 'better-sqlite3'
 import { drizzle } from 'drizzle-orm/d1'
@@ -30,20 +31,55 @@ const signedUp = z.object({ user: z.object({ id: z.string() }) })
 const sessionUser = z.object({ user: z.object({ id: z.string(), email: z.string() }) }).nullable()
 type Call = { cookie?: string; body?: object; headers?: Record<string, string>; ip?: string }
 
+/** `statement`, and each statement bound from it, awaiting `hook` before it executes. */
+export function awaiting(
+  statement: KitD1Statement,
+  query: string,
+  hook: (query: string) => Promise<void>,
+): KitD1Statement {
+  const { bind, first, run, all, raw } = statement
+  // Batches find statements by identity, so the bound statement itself carries the hook.
+  return Object.assign(statement, {
+    bind: (...values: unknown[]) => awaiting(bind(...values), query, hook),
+    first: async <T>() => {
+      await hook(query)
+      return first<T>()
+    },
+    run: async () => {
+      await hook(query)
+      return run()
+    },
+    all: async () => {
+      await hook(query)
+      return all()
+    },
+    raw: async <T>() => {
+      await hook(query)
+      return raw<T>()
+    },
+  })
+}
+
 export function loginAddressMount(
   sqlite: Database.Database,
   {
     port,
     loginAddresses = { enabled: true },
     googleOptions,
+    beforeExecute,
   }: {
     port?: AuthEmailPort
     /** The opt-in as an App passes it; `null` mounts without it. */
     loginAddresses?: LoginAddressesOption | null
     googleOptions?: GoogleSignInOptions
+    /** Completes before each single D1 statement executes; batches run without it. */
+    beforeExecute?: (query: string) => Promise<void>
   } = {},
 ) {
-  const d1 = createSqliteD1(sqlite)
+  const sqliteD1 = createSqliteD1(sqlite)
+  const d1: typeof sqliteD1 = beforeExecute
+    ? { ...sqliteD1, prepare: (query) => awaiting(sqliteD1.prepare(query), query, beforeExecute) }
+    : sqliteD1
   const db: KitRepoDb = drizzle(d1 as Parameters<typeof drizzle>[0])
   const sent: SentMail[] = []
   const recording: AuthEmailPort = {

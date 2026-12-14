@@ -183,12 +183,14 @@ function googleUserPolicy(
 ): NonNullable<BetterAuthOptions['user']> {
   /**
    * With the login address opt-in, a linked Account keeps reaching its User when its verified
-   * Google email is a secondary of that User (ADR-0031 D7). Linking matches the primary only, and
-   * another User's address never matches. Read only once the primary missed.
+   * Google email is a verified address of that User (ADR-0031 D7). Primary or secondary: a
+   * promotion between the read of the primary and this one moves the address, never out of the
+   * User. Linking matches the primary only, and another User's address never matches. Read only
+   * once the primary missed.
    */
-  async function isOwnSecondary(id: string, email: string, linking: boolean) {
+  async function isOwnVerifiedAddress(id: string, email: string, linking: boolean) {
     if (!loginAddresses || linking) return false
-    return (await userLoginAddress(store(), id, email))?.kind === 'secondary'
+    return (await userLoginAddress(store(), id, email))?.verified === true
   }
 
   async function checkExisting(
@@ -200,7 +202,7 @@ function googleUserPolicy(
     if (!(id && existing?.active)) return { error: 'account_inactive' }
     if (
       existing.email.toLowerCase() !== email?.toLowerCase() &&
-      !(email && (await isOwnSecondary(id, email, linking)))
+      !(email && (await isOwnVerifiedAddress(id, email, linking)))
     ) {
       return { error: 'google_email_mismatch' }
     }

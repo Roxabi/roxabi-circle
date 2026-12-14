@@ -420,6 +420,37 @@ describe('Google through login addresses (D7)', () => {
     expect(identitySnapshot(sqlite)).toEqual(kept)
   })
 
+  it('keeps a linked Account reaching its User while a promotion moves its address', async () => {
+    const sqlite = storeWithLoginAddresses()
+    const promotions: unknown[] = []
+    let promoteDuringLookup: (() => Promise<unknown>) | undefined
+    const kit = loginAddressMount(sqlite, {
+      googleOptions: google,
+      // After the callback read the primary, before it reads the address held by that User.
+      beforeExecute: async (query) => {
+        const promote = promoteDuringLookup
+        if (!(promote && query.includes('"login_address"."user_id" = ?'))) return
+        promoteDuringLookup = undefined
+        promotions.push(await promote())
+      },
+    })
+    const ada = await kit.holder(primary)
+    const linked = { sub: 'ada-google', email: primary }
+    expect(await kit.googleSignIn(linked)).toEqual({ error: null, userId: ada.id })
+    insertSecondary(sqlite, ada.id, secondary)
+    expect(await kit.promote(ada.cookie, secondary)).toMatchObject(promotedTo(secondary))
+    const { accounts, members } = identitySnapshot(sqlite)
+
+    // The linked e-mail is a verified secondary when the callback starts, the primary when it
+    // reads it: verified and Ada's throughout.
+    promoteDuringLookup = () => kit.promote(ada.cookie, primary)
+    expect(await kit.googleSignIn(linked)).toEqual({ error: null, userId: ada.id })
+    expect(promotions).toMatchObject([promotedTo(primary)])
+    expect(primaryOf(sqlite, ada.id)).toEqual({ email: primary, email_verified: 1 })
+    expect(identitySnapshot(sqlite)).toMatchObject({ accounts, members })
+    expect(userCount(sqlite)).toBe(1)
+  })
+
   it('refuses a new Google identity when the address store cannot be read', async () => {
     const sqlite = storeWithoutLoginAddresses()
     const admit = vi.fn(() => true)

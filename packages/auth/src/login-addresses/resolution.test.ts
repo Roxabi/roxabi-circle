@@ -1,6 +1,5 @@
 /** Sign-in and recovery through verified login addresses on the real Kit mount (ADR-0031 D7, D8). */
 import { AppError } from '@kit/core'
-import type { KitD1Statement } from '@kit/db'
 import { createSqliteD1 } from '@kit/db/testing'
 import { createEmailPort, type EmailPort, type SendEmailBinding } from '@kit/email'
 import type Database from 'better-sqlite3'
@@ -12,7 +11,7 @@ import { RESET_PASSWORD_TOKEN_EXPIRES_IN_SEC } from '../auth-email'
 import { createBetterAuth } from '../better-auth-factory'
 import { type BetterAuthHandlerEnv, createBetterAuthHandler } from '../policy/better-auth-handler'
 import { BA_THROTTLE_LIMIT } from '../repos/ba-throttle'
-import { loginAddressMount, proofToken } from '../test/login-address-mount'
+import { awaiting, loginAddressMount, proofToken } from '../test/login-address-mount'
 import {
   insertSecondary,
   loginAddressRows,
@@ -43,35 +42,6 @@ type MountOptions = {
   onPrepare?: (query: string) => void
   /** Completes before each single D1 statement executes; batches run without it. */
   beforeExecute?: (query: string) => Promise<void>
-}
-
-/** `statement`, and each statement bound from it, awaiting `hook` before it executes. */
-function awaiting(
-  statement: KitD1Statement,
-  query: string,
-  hook: (query: string) => Promise<void>,
-): KitD1Statement {
-  const { bind, first, run, all, raw } = statement
-  // Batches find statements by identity, so the bound statement itself carries the hook.
-  return Object.assign(statement, {
-    bind: (...values: unknown[]) => awaiting(bind(...values), query, hook),
-    first: async <T>() => {
-      await hook(query)
-      return first<T>()
-    },
-    run: async () => {
-      await hook(query)
-      return run()
-    },
-    all: async () => {
-      await hook(query)
-      return all()
-    },
-    raw: async <T>() => {
-      await hook(query)
-      return raw<T>()
-    },
-  })
 }
 
 // One distinct client address per request keeps the address budget out of the way; e-mail
