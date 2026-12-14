@@ -1,7 +1,8 @@
 import type { SlackOutcome } from '../types'
 import type { Attendance, Context, Timing } from './projection'
+import { shareRoots } from './shares'
 import type { HuddleCall, HuddleRead, HuddleSubject } from './types'
-import { agree, channelId, type ObjectValue, record, seconds, userId } from './values'
+import { agree, fileId, type ObjectValue, record, seconds, userId } from './values'
 
 // Only a complete lookup with no linked room (null) can be skipped in favour of another share.
 const unresolved = { status: 'ok', value: false } as const
@@ -71,58 +72,6 @@ export function evidenceMatches(context: Context, attendance: Attendance): boole
       participants.every((id, i) => id === attendance.participants[i])
     )
   })
-}
-
-export function candidateChannels(canvas: ObjectValue, transcript: ObjectValue): string[] | null {
-  const rawData = transcript.huddle_transcription
-  const data = record(rawData)
-  if (rawData != null && !data) return null
-  if (data?.channel_id != null) return channelId(data.channel_id) ? [data.channel_id] : null
-  const shares = record(canvas.shares)
-  return shares ? sharedChannels(shares) : null
-}
-
-function sharedChannels(shares: ObjectValue): string[] | null {
-  const channels = new Set<string>()
-  for (const visibility of ['private', 'public']) {
-    const value = shares[visibility]
-    if (value == null) continue
-    const group = record(value)
-    if (!group) return null
-    for (const channel of Object.keys(group)) {
-      if (!channelId(channel)) return null
-      channels.add(channel)
-    }
-  }
-  return channels.size <= 3 ? [...channels] : null
-}
-
-function collectRoots(entries: unknown, roots: Set<string>): boolean {
-  if (entries == null) return true
-  if (!Array.isArray(entries) || entries.length > 100) return false
-  for (const entry of entries) {
-    const timestamp = record(entry)?.thread_ts
-    if (timestamp == null) continue
-    if (
-      typeof timestamp !== 'string' ||
-      !/^[0-9]+\.[0-9]+$/.test(timestamp) ||
-      !Number.isFinite(Number(timestamp))
-    )
-      return false
-    roots.add(timestamp)
-  }
-  return true
-}
-
-// Share timestamps locate roots but cannot prove origin or attendance.
-function shareRoots(canvas: ObjectValue, channel: string): string[] | false {
-  const shares = record(canvas.shares)
-  const roots = new Set<string>()
-  for (const visibility of ['private', 'public']) {
-    if (!collectRoots(record(shares?.[visibility])?.[channel], roots)) return false
-  }
-  if (roots.size > 3) return false
-  return [...roots]
 }
 
 function roomTimes(room: ObjectValue, timing: Timing): number | null {
@@ -201,6 +150,37 @@ function completeHistory(history: ObjectValue): unknown[] | null {
   return history.messages
 }
 
+function exactAttendance(
+  messages: unknown[],
+  root: string,
+  context: Context,
+  subject: HuddleSubject,
+  input: HuddleRead,
+): Attendance | null | false {
+  let message: ObjectValue | null = null
+  for (const raw of messages) {
+    const candidate = record(raw)
+    if (candidate?.ts !== root) continue
+    if (message) return false
+    message = candidate
+  }
+  if (
+    message?.subtype !== 'huddle_thread' ||
+    message.team !== subject.teamId ||
+    message.channel !== context.channel
+  )
+    return false
+  const room = record(message.room)
+  if (
+    room?.thread_root_ts !== root ||
+    !Array.isArray(room.attached_file_ids) ||
+    !room.attached_file_ids.every(fileId)
+  )
+    return false
+  if (!room.attached_file_ids.includes(input.canvasId)) return null
+  return roomAttendance(message, room, context, subject, root) ?? false
+}
+
 function historyAttendance(
   history: ObjectValue,
   context: Context,
@@ -210,11 +190,11 @@ function historyAttendance(
 ): Attendance | null | false {
   const messages = completeHistory(history)
   if (!messages) return false
+  if (root !== null) return exactAttendance(messages, root, context, subject, input)
   let match: Attendance | null = null
   for (const raw of messages) {
     const message = record(raw)
     if (message?.subtype !== 'huddle_thread') continue
-    if (root !== null && message.ts !== root) continue
     const room = record(message.room)
     if (!(room && Array.isArray(room.attached_file_ids))) return false
     if (!room.attached_file_ids.includes(input.canvasId)) continue

@@ -223,32 +223,43 @@ describe('huddle proof and read', () => {
     expect(textCalls(f.call)).toHaveLength(0)
   })
 
-  it.each(['incomplete', 'other room', 'unrelated'] as const)(
+  it.each(['incomplete', 'other room', 'unrelated', 'hidden', 'no root', 'mixed roots'] as const)(
     'resolves all candidate conversations: %s',
     async (scenario) => {
       const f = fixture()
-      f.canvas.shares = { private: { D1: [{ thread_ts: root }], D2: [{ thread_ts: root }] } }
+      f.metadata.huddle_transcription = { date_start: start + 120 }
+      const second: { thread_ts?: string }[] = scenario === 'no root' ? [{}] : [{ thread_ts: root }]
+      if (scenario === 'mixed roots') second.push({})
+      f.canvas.shares = { private: { D1: [{ thread_ts: root }], D2: second } }
+      const room = {
+        ...f.room,
+        channels: ['D2'],
+        participant_history: ['U3', 'U4'],
+        attached_file_ids: scenario === 'other room' ? ['F1'] : ['F9'],
+      }
+      const messages =
+        scenario === 'hidden' || scenario === 'no root'
+          ? []
+          : [{ ...f.message, channel: 'D2', room }]
       const base = f.call.getMockImplementation()
+      if (!base) throw new Error('missing fixture')
       f.call.mockImplementation(async (method, form) => {
-        if (form.channel === 'D2') {
-          if (method === 'conversations.info')
-            return { status: 'ok', value: { channel: { ...f.conversation, id: 'D2' } } }
-          const room = { ...f.room, channels: ['D2'], participant_history: ['U3', 'U4'] }
-          return {
-            status: 'ok',
-            value: {
-              has_more: scenario === 'incomplete',
-              messages: scenario === 'other room' ? [{ ...f.message, channel: 'D2', room }] : [],
-            },
-          }
-        }
-        if (!base) throw new Error('missing fixture')
-        return base(method, form)
+        if (form.channel !== 'D2') return base(method, form)
+        if (method === 'conversations.info')
+          return { status: 'ok', value: { channel: { ...f.conversation, id: 'D2' } } }
+        return { status: 'ok', value: { has_more: scenario === 'incomplete', messages } }
       })
       await readHuddle(f.call, subject, input, approval)
       expect(textCalls(f.call)).toHaveLength(scenario === 'unrelated' ? 1 : 0)
     },
   )
+
+  it('still accepts a positive room match in the declared conversation without a share root', async () => {
+    const f = fixture()
+    f.metadata.huddle_transcription = { channel_id: 'D1', date_start: start }
+    delete f.canvas.shares
+    expect(await inspectHuddle(f.call, subject, input)).toMatchObject({ value: approval })
+  })
 
   it('requires room proof if a file roster has no explicit huddle start', async () => {
     const f = fixture()

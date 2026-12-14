@@ -1,6 +1,6 @@
 import { permanent } from '../failures'
 import type { SlackOutcome } from '../types'
-import { candidateChannels, evidenceMatches, findAttendance } from './attendance'
+import { evidenceMatches, findAttendance } from './attendance'
 import {
   type Attendance,
   type Context,
@@ -12,6 +12,7 @@ import {
   validRead,
   validTranscript,
 } from './projection'
+import { candidateChannels } from './shares'
 import type {
   HuddleApproval,
   HuddleCall,
