@@ -19,7 +19,11 @@ import { loginAddressesFile } from '../test/login-address-stores'
 import { completeLoginAddressProof, recordLoginAddressRequest } from './requests'
 import { loginAddress } from './schema'
 
-/** A local D1 migrated through `files`; `apply` runs each file as one batch, all or nothing. */
+/**
+ * A local D1 migrated through `files`; `apply` runs each file as one batch, all or nothing.
+ * The batches run inside workerd from one request: through the binding proxy, each statement and
+ * each file is its own round trip, and those round trips made most of a test's time.
+ */
 async function localD1(files: string[]) {
   const name = 'auth-login-addresses'
   const worker = new Miniflare({
@@ -35,7 +39,18 @@ async function localD1(files: string[]) {
             modules: {
               'worker.mjs': {
                 type: 'esm',
-                contents: "export default { fetch() { return new Response('ok') } }",
+                contents: `export default {
+  async fetch(request, env) {
+    try {
+      for (const statements of await request.json()) {
+        await env.DB.batch(statements.map((statement) => env.DB.prepare(statement)))
+      }
+      return new Response(null, { status: 204 })
+    } catch (error) {
+      return new Response(String(error), { status: 500 })
+    }
+  },
+}`,
               },
             },
           },
@@ -46,10 +61,11 @@ async function localD1(files: string[]) {
   onTestFinished(() => worker.dispose())
   const db = await worker.getD1Database('DB')
   const apply = async (names: string[]) => {
-    for (const file of names) {
-      const statements = unstable_splitSqlQuery(readKitSchemaSql(file))
-      await db.batch(statements.map((statement) => db.prepare(statement)))
-    }
+    const response = await worker.dispatchFetch('http://localhost/', {
+      method: 'POST',
+      body: JSON.stringify(names.map((file) => unstable_splitSqlQuery(readKitSchemaSql(file)))),
+    })
+    if (!response.ok) throw new Error(await response.text())
   }
   await apply(files)
   return { db, apply }
@@ -251,11 +267,12 @@ describe('login_addresses on workerd D1', () => {
         "INSERT INTO login_address (address, user_id, kind) VALUES ('ada.work@example.test', 'u-ada', 'secondary')",
       )
       .run()
-    const state = async () => [
-      (await db.prepare('SELECT id, email FROM "user" ORDER BY id').all()).results,
-      (await db.prepare('SELECT address, user_id, kind FROM login_address ORDER BY address').all())
-        .results,
+    // One batch reads both tables: one round trip per check instead of two.
+    const tables = [
+      db.prepare('SELECT id, email FROM "user" ORDER BY id'),
+      db.prepare('SELECT address, user_id, kind FROM login_address ORDER BY address'),
     ]
+    const state = async () => (await db.batch(tables)).map(({ results }) => results)
     const before = await state()
     const cases = ['ABORT', 'FAIL', 'IGNORE', 'REPLACE'].flatMap((policy) =>
       [
