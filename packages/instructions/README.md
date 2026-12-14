@@ -1,36 +1,40 @@
 # @kit/instructions
 
 Automation instructions per Organization: validated Automation definitions, an immutable
-revision history with compare-and-set appends, and bounded trials whose stored outcome is the
-success evidence for one revision. It authorizes nothing, runs no Automation and holds no
-Product domain ([ADR-0032](../../docs/kit/architecture/adr/0032-tested-automation-instructions.md)).
-Selection with admission pins (D6, D7) comes in a later change.
+revision history with compare-and-set appends, bounded trials whose stored outcome is the
+success evidence for one revision, a compare-and-set selection that only tested revisions reach,
+and admission pins that freeze what each admitted execution runs. It authorizes nothing, runs no
+Automation and holds no Product domain
+([ADR-0032](../../docs/kit/architecture/adr/0032-tested-automation-instructions.md)).
 
 ## Entry points
 
 - `@kit/instructions`: definitions, error codes and types; no SQL.
-- `@kit/instructions/schema`: `instructionsDrizzleSchema` (`kitInstructionRevisions`, `kitInstructionTrials`) for the App's Drizzle schema.
-- `@kit/instructions/repos`: history and trial operations over the App's raw D1 binding (`KitD1Database`).
+- `@kit/instructions/schema`: `instructionsDrizzleSchema` (`kitInstructionRevisions`, `kitInstructionTrials`, `kitInstructionSelections`, `kitInstructionDefaults`, `kitInstructionPins`) for the App's Drizzle schema.
+- `@kit/instructions/repos`: history, trial, selection and admission operations over the App's raw D1 binding (`KitD1Database`).
 
 ## Composition
 
 - Kit dependencies: `@kit/core` and `@kit/types` (ADR-0010 page envelope), `@kit/db`, `@kit/infer` (Profile rule and `complete`).
 - Known consumers: none deployed; `apps/example-api` exercises it in tests only.
-- Caller rules: [ADR-0032](../../docs/kit/architecture/adr/0032-tested-automation-instructions.md) D2–D5 and D8.
+- Caller rules: [ADR-0032](../../docs/kit/architecture/adr/0032-tested-automation-instructions.md) D2–D8.
 
 ## Adopt the set
 
 The schema is the opt-in `instructions` set: `instruction_history`
-(`0038_instruction_history.sql`), then `instruction_trials` (`0039_instruction_trials.sql`). A
+(`0038_instruction_history.sql`), then `instruction_trials` (`0039_instruction_trials.sql`), then
+`instruction_selection` (`0040_instruction_selection.sql`: selections, default rows and pins). A
 Product that does not adopt it syncs nothing and gains no dependency.
 
 1. Run [schema sync](../../docs/kit/kit-schema-sync.md) with `--modules core,<recorded sets>,instructions`.
    The set stays recorded, so later Kit modules of the set append at the next sync: a Product
-   that adopted `instruction_history` gets `instruction_trials` at its next sync.
+   that adopted `instruction_history` gets `instruction_trials` and `instruction_selection` at
+   its next sync. Revisions and trials recorded before keep their evidence: a revision tried
+   successfully before the upgrade is activatable after it.
 2. Apply the appended files to the Deployment's D1 before deploying code that calls the
-   operations. An operation whose module is not applied throws its storage error; without
-   `instruction_trials`, `runInstructionTrial` throws `TRIAL_UNCONFIRMED` with nothing charged or
-   called.
+   operations. An operation whose module is not applied throws its storage error, never a refusal;
+   without `instruction_trials`, `runInstructionTrial` throws `TRIAL_UNCONFIRMED` with nothing
+   charged or called.
 3. Compose `instructionsDrizzleSchema` from `@kit/instructions/schema` and call the operations
    from server code, after the Product's own authorization.
 
@@ -86,6 +90,12 @@ class InstructionsError extends Error {
     | 'TRIAL_UNCONFIRMED' // message is the code
   trialId?: string // set on TRIAL_UNCONFIRMED only
 }
+type InstructionSelection =
+  | { version: 0; activeRevisionId: null; actorId: null; activatedAt: null } // never activated
+  | { version: number; activeRevisionId: string; actorId: string; activatedAt: number } // latest activation
+type InstructionPin =
+  | { source: 'revision'; revisionId: string }
+  | { source: 'default'; defaultVersion: string }
 const INSTRUCTION_CONTENT_MAX_BYTES = 16_384
 const INSTRUCTION_TRIALS_PER_DAY = 5
 
@@ -155,17 +165,78 @@ function listInstructionTrials(
     page?: { limit?: number; cursor?: string | null }
   },
 ): Promise<{ ok: true; page: ListPage<InstructionTrial> }> // newest reservation first
+function readInstructionSelection(
+  db: KitD1Database,
+  input: { scope: InstructionScope },
+): Promise<{ ok: true; selection: InstructionSelection }>
+type ActivateInstructionRevisionInput = {
+  scope: InstructionScope
+  revisionId: string // a rollback names an earlier tested revision
+  expectedVersion: number // the selection version the App displayed; 0 before any activation
+  actorId: string
+  precondition?: KitD1Statement // from prepareD1BatchAssertion, same binding
+}
+type ActivateInstructionRevisionRefusal = {
+  ok: false
+  reason: 'revision-not-found' | 'revision-not-tested' | 'selection-conflict' | 'already-active'
+}
+function activateInstructionRevision(
+  db: KitD1Database,
+  input: ActivateInstructionRevisionInput,
+): Promise<{ ok: true; revisionId: string; version: number } | ActivateInstructionRevisionRefusal>
+function planActivateInstructionRevision(
+  db: KitD1Database,
+  input: ActivateInstructionRevisionInput,
+): {
+  ok: true
+  revisionId: string
+  selectionVersion: number // expectedVersion + 1, once committed
+  statements: readonly KitD1Statement[]
+  activatedWhen: 'changes() = 1'
+}
+function interpretActivateInstructionRevisionResults(
+  plan: ActivateInstructionRevisionPlan,
+  results: readonly unknown[], // the results of plan.statements only, in order
+): { ok: true; revisionId: string; version: number } | ActivateInstructionRevisionRefusal
+type AdmitInstructionPinInput = {
+  scope: InstructionScope
+  admissionKey: string // 1–128 printable ASCII (U+0020–U+007E), reused by every retry
+  definitions: InstructionAutomations
+}
+function planAdmitInstructionPin(
+  db: KitD1Database,
+  input: AdmitInstructionPinInput,
+): Promise<
+  | { ok: true; statements: readonly KitD1Statement[] }
+  | { ok: false; reason: 'default-version-conflict' }
+>
+function interpretAdmitInstructionPinResults(
+  plan: AdmitInstructionPinPlan,
+  results: readonly unknown[], // the results of plan.statements only, in order
+): { ok: true; pin: InstructionPin; created: boolean }
+function admitInstructionPin(
+  db: KitD1Database,
+  input: AdmitInstructionPinInput,
+): Promise<
+  | { ok: true; pin: InstructionPin; created: boolean }
+  | { ok: false; reason: 'default-version-conflict' }
+>
+function resolveInstructionPin(
+  db: KitD1Database,
+  input: { scope: InstructionScope; admissionKey: string },
+): Promise<{ ok: true; pin: InstructionPin; content: string } | { ok: false; reason: 'pin-not-found' }>
 ```
 
 Every operation reads and writes one scope. The App takes `organizationId` from its authorized
 server context and `actorId` from its authenticated principal, never from a request body. A
 revision of another Organization or Automation reads as `revision-not-found`; a storage failure
 throws and is never a refusal or an absence. A malformed scope, id, actor or cursor, or a result
-slice whose length or rows do not fit the plan, throws `INPUT_INVALID`; an append for a key absent
-from the definitions throws `AUTOMATION_UNKNOWN`. Content is non-empty, valid UTF-8 text of at
-most 16,384 bytes, stored as given; anything else is `content-invalid`. No result, refusal or
-error carries content except `readInstructionRevision` and the bound `statements` of a plan,
-which hold it as a bind value: execute a plan, never log or serialize it.
+slice whose length or rows do not fit the plan, throws `INPUT_INVALID`; an append or admission for
+a key absent from the definitions throws `AUTOMATION_UNKNOWN`, before any database access.
+Content is non-empty, valid UTF-8 text of at most 16,384 bytes, stored as given; anything else is
+`content-invalid`. No result, refusal or error carries content except `readInstructionRevision`,
+`resolveInstructionPin` and the bound `statements` of an append or admission plan, which hold it
+as a bind value: execute a plan, never log or serialize it.
 
 An append commits only against the current head (`null` for an empty history). Of two writers
 against one head, one commits and the other gets `head-conflict` with nothing written. A
@@ -286,6 +357,134 @@ const result = await runInstructionTrial(
   { scope, revisionId, input, buildPrompt, validate, actorId: userId, definitions, precondition },
 )
 ```
+
+## Activate a tested revision
+
+`activateInstructionRevision` makes a revision the scope's Active revision when its expected
+selection version is the current one. Read the version with `readInstructionSelection`, show it
+to the human who confirms, and pass back the version that human saw. It refuses, in this order:
+
+| Reason                | When                                                         |
+| --------------------- | ------------------------------------------------------------ |
+| `revision-not-found`  | No revision with that id in this Organization and Automation |
+| `revision-not-tested` | The revision has no `succeeded` trial in this scope          |
+| `selection-conflict`  | The selection version moved since the caller read it         |
+| `already-active`      | The revision is already active at the expected version       |
+
+Only a `succeeded` trial recorded by `runInstructionTrial` for that exact revision and scope
+counts: no input flag, no trial of another revision, Automation or Organization, no unfinished or
+failed trial. Each activation adds 1 to the version, so a request prepared at version 1 stays
+refused after the selection moves away and back. A rollback is an activation of an earlier
+tested revision. Nothing clears the selection: to return to the Product default, append a
+`{ origin: 'default-copy' }` revision, try it, then activate it. After a lost acknowledgement, a
+retry at the old version reports `selection-conflict`: read the selection to learn whether the
+first one committed.
+
+### Guard an activation with a precondition
+
+As for an append, pass a `precondition` from `prepareD1BatchAssertion` on the same binding. It
+runs first in the activation batch, a rollback included. When it aborts, the batch rolls back,
+the selection does not change and the operation throws the D1 error unchanged. A grant revoked
+after the App's check therefore cancels the activation at commit.
+
+```ts
+const precondition = prepareD1BatchAssertion(
+  env.DB,
+  sql`NOT EXISTS (SELECT 1 FROM app_publishers WHERE org_id = ${orgId} AND user_id = ${userId})`,
+)
+const result = await activateInstructionRevision(env.DB, {
+  scope,
+  revisionId,
+  expectedVersion: displayedVersion,
+  actorId: userId,
+  precondition,
+})
+```
+
+### Compose an activation with App writes
+
+`planActivateInstructionRevision` validates the input, reads nothing and returns the bound
+statements, the target `revisionId`, the proposed `selectionVersion` (`expectedVersion + 1`) and
+the `activatedWhen` condition. `statements` holds the precondition when given, a read of the
+state the activation sees, then the conditional activation, always last.
+`activateInstructionRevision` runs the same plan as a batch of its own. The rules of
+[Compose an append with App writes](#compose-an-append-with-app-writes) apply: same binding,
+contiguous statements, the App write immediately after them, the interpreter given exactly their
+results.
+
+```ts
+const plan = planActivateInstructionRevision(env.DB, input)
+// WHERE clause: plan.activatedWhen
+const record = env.DB.prepare(
+  'INSERT INTO app_instruction_events (id, revision_id, version) SELECT ?, ?, ? WHERE changes() = 1',
+).bind(eventId, plan.revisionId, plan.selectionVersion)
+const results = await executeD1Batch(env.DB, [...plan.statements, record])
+const outcome = interpretActivateInstructionRevisionResults(
+  plan,
+  results.slice(0, plan.statements.length),
+)
+```
+
+On success exactly one App row commits with the activation. On a refusal or a stale version the
+activation writes nothing and the guarded App write adds nothing; the interpreter reports the
+refusal from the read in the same batch. A failing App write aborts the batch, which rolls the
+activation back; the operation throws. A trial takes no App write.
+
+## Admit and resolve
+
+At the admission of each durable execution (a job, a Workflow instance, a plan run), the App
+pins what it will run under a stable admission key, then every step resolves that key. The pin
+is the Active revision at commit, or, while no revision has ever been active, the Product
+default version current at that admission. The batch also records that default version for the
+scope when it is absent; a recorded default version never changes.
+
+- `default-version-conflict`: the scope already holds the definitions' current default version
+  with other content. Ship a new default version. Planning returns it with no statement, even
+  for a key that already has a pin.
+- A retry with the same key returns the existing pin with `created: false`. An admission
+  concurrent with an activation pins whichever selection committed first.
+- `resolveInstructionPin` reads only the pin and the revision or default row it names. A replay,
+  retry or resume resolves the same content after an edit, a switch, a rollback or a new
+  default. `pin-not-found` means no pin under that key in this scope: fail the step; the Kit never
+  substitutes the Active revision, the latest revision or the current default.
+
+The pin adds no execution, owner, runner or retry: the caller's existing durable owner carries the
+key. It mints no Capability Grant and changes no permit.
+
+### Compose admission with App writes
+
+`planAdmitInstructionPin` reads only the scope's default row, then returns the bound statements:
+the default row, the conditional pin, then the read of the key's pin. Place the App's admission
+write first, then a guard that aborts the batch when that write admitted nothing, then the
+plan's statements. The pin then commits only with an admission that commits.
+
+```ts
+const plan = await planAdmitInstructionPin(env.DB, { scope, admissionKey: jobId, definitions })
+if (!plan.ok) return plan // default-version-conflict: nothing to execute
+const admit = env.DB.prepare('INSERT INTO app_jobs (id, org_id) VALUES (?, ?)').bind(jobId, orgId)
+const admitted = prepareD1BatchAssertion(env.DB, sql`changes() <> 1`)
+const results = await executeD1Batch(env.DB, [admit, admitted, ...plan.statements])
+const { pin } = interpretAdmitInstructionPinResults(plan, results.slice(2, 2 + plan.statements.length))
+// Each step of the job, including a replay or resume:
+const resolved = await resolveInstructionPin(env.DB, { scope, admissionKey: jobId })
+```
+
+A failing App write, or one that admits nothing such as an idempotent retry, aborts the batch:
+neither the pin nor the App row commits. An App whose admission writes nothing on a retry
+resolves the existing pin instead of planning again. A conflicting default row recorded between
+planning and commit also aborts the batch. `admitInstructionPin` commits the pin alone; if the
+caller then fails to create its execution, the pin stays and a retry with the same key receives
+it.
+
+## Limits
+
+- Evidence does not expire: a later change of Profile, validation or default leaves it valid.
+- The Kit keeps the current selection with its latest actor and time, not a log of activations.
+- Revisions, trials, selections, default rows and pins accumulate; storage refuses deleting
+  trials, selections, default rows and pins, and keeps any revision one of them names. An
+  admission that never runs leaves an unused pin.
+- While the definitions reuse a recorded default version for other content, every admission in
+  that scope is refused; resolution is unaffected.
 
 ## Development
 

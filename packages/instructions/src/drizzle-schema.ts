@@ -1,5 +1,13 @@
 /** Drizzle declarations of the opt-in `instructions` set (ADR-0032 D9), composed by the App. */
-import { foreignKey, index, integer, sqliteTable, text, unique } from 'drizzle-orm/sqlite-core'
+import {
+  foreignKey,
+  index,
+  integer,
+  primaryKey,
+  sqliteTable,
+  text,
+  unique,
+} from 'drizzle-orm/sqlite-core'
 
 /** Module `instruction_history`: immutable revisions per Organization and Automation. */
 export const kitInstructionRevisions = sqliteTable(
@@ -85,4 +93,81 @@ export const kitInstructionTrials = sqliteTable(
   ],
 )
 
-export const instructionsDrizzleSchema = { kitInstructionRevisions, kitInstructionTrials }
+const revisionScope = [
+  kitInstructionRevisions.orgId,
+  kitInstructionRevisions.automationKey,
+  kitInstructionRevisions.id,
+] as const
+
+/**
+ * Module `instruction_selection`: the Active revision per Organization and Automation, under a
+ * version that only grows. A row appears with the first activation and is never deleted.
+ */
+export const kitInstructionSelections = sqliteTable(
+  'kit_instruction_selections',
+  {
+    orgId: text('org_id').notNull(),
+    automationKey: text('automation_key').notNull(),
+    revisionId: text('revision_id').notNull(),
+    version: integer('version').notNull(),
+    actorId: text('actor_id').notNull(),
+    activatedAt: integer('activated_at').notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.orgId, table.automationKey] }),
+    foreignKey({
+      columns: [table.orgId, table.automationKey, table.revisionId],
+      foreignColumns: [...revisionScope],
+    }),
+  ],
+)
+
+/** Module `instruction_selection`: one immutable row per Product default version a scope pinned. */
+export const kitInstructionDefaults = sqliteTable(
+  'kit_instruction_defaults',
+  {
+    orgId: text('org_id').notNull(),
+    automationKey: text('automation_key').notNull(),
+    version: text('version').notNull(),
+    content: text('content').notNull(),
+    recordedAt: integer('recorded_at').notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.orgId, table.automationKey, table.version] })],
+)
+
+/** Module `instruction_selection`: one immutable pin per admission key in the scope. */
+export const kitInstructionPins = sqliteTable(
+  'kit_instruction_pins',
+  {
+    orgId: text('org_id').notNull(),
+    automationKey: text('automation_key').notNull(),
+    admissionKey: text('admission_key').notNull(),
+    source: text('source', { enum: ['revision', 'default'] }).notNull(),
+    revisionId: text('revision_id'),
+    defaultVersion: text('default_version'),
+    createdAt: integer('created_at').notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.orgId, table.automationKey, table.admissionKey] }),
+    foreignKey({
+      columns: [table.orgId, table.automationKey, table.revisionId],
+      foreignColumns: [...revisionScope],
+    }),
+    foreignKey({
+      columns: [table.orgId, table.automationKey, table.defaultVersion],
+      foreignColumns: [
+        kitInstructionDefaults.orgId,
+        kitInstructionDefaults.automationKey,
+        kitInstructionDefaults.version,
+      ],
+    }),
+  ],
+)
+
+export const instructionsDrizzleSchema = {
+  kitInstructionRevisions,
+  kitInstructionTrials,
+  kitInstructionSelections,
+  kitInstructionDefaults,
+  kitInstructionPins,
+}

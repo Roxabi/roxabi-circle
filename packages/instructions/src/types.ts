@@ -32,12 +32,45 @@ export type InstructionRefusalReason =
   | 'head-conflict'
   | 'content-invalid'
   | 'trial-quota-exhausted'
+  | 'revision-not-tested'
+  | 'selection-conflict'
+  | 'already-active'
+  | 'default-version-conflict'
+  | 'pin-not-found'
   | 'trial-not-found'
 
 export type InstructionRefusal<R extends InstructionRefusalReason> = {
   readonly ok: false
   readonly reason: R
 }
+
+/**
+ * The scope's Active revision and its selection version (ADR-0032 D6). Version 0 means no revision
+ * has ever been active; each activation adds 1, and nothing returns the scope to version 0.
+ */
+export type InstructionSelection =
+  | {
+      readonly version: 0
+      readonly activeRevisionId: null
+      readonly actorId: null
+      readonly activatedAt: null
+    }
+  | {
+      readonly version: number
+      readonly activeRevisionId: string
+      /** The actor id the App supplied for the latest activation. */
+      readonly actorId: string
+      /** Epoch milliseconds on the server clock at planning of the latest activation. */
+      readonly activatedAt: number
+    }
+
+/**
+ * What one admission froze (ADR-0032 D7): the Active revision at its commit, or the Product
+ * default version current at it while no revision was active.
+ */
+export type InstructionPin =
+  | { readonly source: 'revision'; readonly revisionId: string }
+  | { readonly source: 'default'; readonly defaultVersion: string }
 
 /** Trials one Organization may reserve per UTC day, over all its Automations (ADR-0032 D5). */
 export const INSTRUCTION_TRIALS_PER_DAY = 5

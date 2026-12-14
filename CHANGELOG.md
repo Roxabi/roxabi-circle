@@ -22,6 +22,17 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
   bounded output records success evidence for that Organization, Automation and revision; no
   content is stored or logged. An optional precondition guards the reservation, and
   `TRIAL_UNCONFIRMED` names the trial to read after an interruption.
+- **Product action:** Products that adopted the `instructions` set get its third module,
+  `instruction_selection` (`0040_instruction_selection.sql`), at their next schema sync. Apply it
+  before deploying code that activates revisions or admits pins. Products that do not adopt the
+  set are unaffected.
+- `@kit/instructions` activates and rolls back revisions (ADR-0032 D6): a compare-and-set on the
+  selection version of one Organization and Automation, accepted only for a revision with a
+  stored successful trial in that scope, with an optional precondition and a planned form whose
+  App write commits exactly with the activation. Admission pins (D7) freeze, under the caller's
+  admission key, the Active revision at commit or the explicitly versioned Product default;
+  `resolveInstructionPin` returns that content on every replay, retry or resume, and never
+  substitutes another.
 - `@kit/infer` exports `configuredProfile`, the server profile rule `complete` applies, without
   a call. `complete` now refuses a missing gateway id or a malformed profile entry with
   `CONFIG_INVALID` before any call.

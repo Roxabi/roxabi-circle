@@ -1,12 +1,11 @@
 /** ADR-0032 D10, the trial steps of go-silex/unkillable-kit#752, on fresh and upgraded stores. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { appendInstructionRevision, listInstructionTrials, readInstructionTrial } from './repos'
+import { listInstructionTrials, readInstructionTrial } from './repos'
 import {
   captureLogs,
   edit,
   exhausted,
   faultyD1,
-  invalid,
   isFinish,
   isReservation,
   noMarker,
@@ -17,18 +16,9 @@ import {
   unconfirmed,
   valid,
 } from './test/inference'
-import {
-  copyStore,
-  fixtureDefinitions,
-  orgA,
-  orgATitle,
-  orgB,
-  type Store,
-  stores,
-} from './test/stores'
-
-const step9Day = Date.parse('2026-03-10T09:00:00.000Z')
-const newDay = Date.parse('2026-03-11T09:00:00.000Z')
+import { step9Day, throughStep9 } from './test/scenario'
+import { activate, resolve } from './test/selection'
+import { orgA, orgATitle, orgB, stores } from './test/stores'
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] })
@@ -37,80 +27,6 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers()
 })
-
-/** Steps 1 to 9 without activation, which go-silex/unkillable-kit#753 adds. */
-async function throughStep9(open: () => Store) {
-  const store = open()
-  const logs = captureLogs()
-  // Step 3: r1 against null, r2 against r1.
-  const r1 = await edit(store, orgA, null, 'marker-r1')
-  const r2 = await edit(store, orgA, r1, 'marker-r2')
-  // Step 5: first output invalid, second valid.
-  const ai = scriptedInference([invalid(), valid()])
-  const step5 = await tryRevision(store, { scope: orgA, revisionId: r1, ai })
-  expect(step5).toEqual({
-    ok: true,
-    trialId: expect.any(String),
-    outcome: 'succeeded',
-    preview: { summary: 'marker-preview:marker-output-valid' },
-  })
-  if (!step5.ok) throw new Error('step 5')
-  expect(ai.calls).toHaveLength(2)
-  for (const call of ai.calls) {
-    expect(call.model).toBe('dynamic/trial')
-    expect(call.inputs).toEqual({
-      messages: [{ role: 'user', content: 'marker-r1\nmarker-input' }],
-      max_tokens: 64,
-    })
-    expect(call.options.gateway).toEqual({ id: 'gateway-synthetic', collectLog: false })
-  }
-  expect(await readInstructionTrial(store.d1, { scope: orgA, trialId: step5.trialId })).toEqual({
-    ok: true,
-    trial: {
-      id: step5.trialId,
-      revisionId: r1,
-      actorId: 'actor-1',
-      day: '2026-03-10',
-      reservedAt: step9Day,
-      profile: 'trial',
-      ceiling: { attempts: 2, outputTokens: 64, totalTokens: 256 },
-      outcome: 'succeeded',
-      failure: null,
-      attempts: 2,
-      tokens: 20,
-      finishedAt: step9Day,
-    },
-  })
-  noMarker(trialRows(store))
-  expect(logs.join('\n')).not.toContain('marker-')
-  // Step 8, trial part: r2 succeeds too.
-  const r2Trial = scriptedInference([valid()])
-  expect(await tryRevision(store, { scope: orgA, revisionId: r2, ai: r2Trial })).toMatchObject({
-    outcome: 'succeeded',
-  })
-  // Step 9, copy part: a copy of default v2 as r3, then its trial.
-  const v2 = fixtureDefinitions({ version: 'v2', summary: 'marker-default-v2' })
-  const copy = await appendInstructionRevision(store.d1, {
-    scope: orgA,
-    expectedHeadId: r2,
-    revision: { origin: 'default-copy' },
-    actorId: 'actor-1',
-    definitions: v2,
-  })
-  expect(copy).toMatchObject({ ok: true, revision: { defaultVersion: 'v2' } })
-  if (!copy.ok) throw new Error('step 9')
-  const r3 = copy.revision.id
-  const r3Trial = scriptedInference([valid()])
-  expect(
-    await tryRevision(store, { scope: orgA, revisionId: r3, ai: r3Trial, definitions: v2 }),
-  ).toMatchObject({ outcome: 'succeeded' })
-  expect(r3Trial.calls[0]?.inputs.messages[0]?.content).toBe('marker-default-v2\nmarker-input')
-  // Each later step starts from a copy of this store, on a new UTC day.
-  return () => {
-    vi.setSystemTime(newDay)
-    return { store: copyStore(store), r1, r2, r3, step5: step5.trialId }
-  }
-}
 
 describe.each(stores)('D10 trial steps on a %s store', (_, open) => {
   it('step 10: five trials per Organization and UTC day, across Automations', async () => {
@@ -199,6 +115,9 @@ describe.each(stores)('D10 trial steps on a %s store', (_, open) => {
     expect(await readInstructionTrial(store.d1, { scope: orgA, trialId: step5 })).toMatchObject({
       ok: true,
     })
+    for (const scope of [orgB, orgATitle])
+      expect(await resolve(store, scope, 'job-1')).toEqual({ ok: false, reason: 'pin-not-found' })
+    expect(await resolve(store, orgA, 'job-1')).toMatchObject({ ok: true })
     await spend(store, r1, 5)
   })
 
@@ -235,6 +154,18 @@ describe.each(stores)('D10 trial steps on a %s store', (_, open) => {
       })
       expect(evidence.page.items.map((item) => item.outcome)).toEqual([trial?.outcome])
     }
+    // An unfinished trial is never evidence; the succeeded one activates.
+    const unfinished = trials.find((trial) => trial?.outcome === 'unfinished')?.revisionId ?? ''
+    const succeeded = trials.find((trial) => trial?.outcome === 'succeeded')?.revisionId ?? ''
+    expect(await activate(store, orgA, unfinished, 4)).toEqual({
+      ok: false,
+      reason: 'revision-not-tested',
+    })
+    expect(await activate(store, orgA, succeeded, 4)).toEqual({
+      ok: true,
+      revisionId: succeeded,
+      version: 5,
+    })
     const rollback = faultyD1(store, (sql) => (isReservation(sql) ? 'rollback' : undefined))
     const third = scriptedInference([valid()])
     const lost = await unconfirmed(

@@ -223,6 +223,12 @@
       "file": "0039_instruction_trials.sql",
       "set": "instructions",
       "kitSha256": "1ccc61ffc5b353ff841c31e2120f1c543783d4448b84c2b06ebcd3d65dcca8b5"
+    },
+    {
+      "id": "instruction_selection",
+      "file": "0040_instruction_selection.sql",
+      "set": "instructions",
+      "kitSha256": "2958bdf159bd0d2e58cf3bc828b2d44ab1eac79646f7a97a3f166126487e1252"
     }
   ]
 }

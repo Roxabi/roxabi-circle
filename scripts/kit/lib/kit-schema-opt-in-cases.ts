@@ -36,6 +36,7 @@ export function testOptInSets(
     seed(instructions)
     assert.equal(getManifest(instructions).modules.instruction_history, undefined)
     assert.equal(getManifest(instructions).modules.instruction_trials, undefined)
+    assert.equal(getManifest(instructions).modules.instruction_selection, undefined)
   })
   suite.test('2i instructions opt-in appends its modules', () => {
     const db = new Database(':memory:')
@@ -47,11 +48,15 @@ export function testOptInSets(
       const added = sqlNames(join(instructions, 'migrations')).filter(
         (file) => !applied.includes(file),
       )
-      assert.equal(added.length, 2)
+      assert.equal(added.length, 3)
       const files = added.map((file) => join('migrations', file))
       const { modules } = getManifest(instructions)
       assert.deepEqual(
-        [modules.instruction_history?.productFile, modules.instruction_trials?.productFile],
+        [
+          modules.instruction_history?.productFile,
+          modules.instruction_trials?.productFile,
+          modules.instruction_selection?.productFile,
+        ],
         files,
       )
       for (const file of files) db.exec(readFileSync(join(instructions, file), 'utf8'))
@@ -59,6 +64,15 @@ export function testOptInSets(
         n: 0,
       })
       assert.deepEqual(db.query('SELECT count(*) AS n FROM kit_instruction_trials').get(), {
+        n: 0,
+      })
+      assert.deepEqual(db.query('SELECT count(*) AS n FROM kit_instruction_selections').get(), {
+        n: 0,
+      })
+      assert.deepEqual(db.query('SELECT count(*) AS n FROM kit_instruction_defaults').get(), {
+        n: 0,
+      })
+      assert.deepEqual(db.query('SELECT count(*) AS n FROM kit_instruction_pins').get(), {
         n: 0,
       })
       inventory(instructions, defaultSeed, 'core,audit,instructions')
