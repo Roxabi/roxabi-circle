@@ -8,11 +8,10 @@ import { SQLiteSyncDialect } from 'drizzle-orm/sqlite-core'
 import { Hono } from 'hono'
 import { describe, expect, it, vi } from 'vitest'
 import { RESET_PASSWORD_TOKEN_EXPIRES_IN_SEC } from '../auth-email'
-import { composeBetterAuth } from '../better-auth-factory'
-import type { KitComposition } from '../construction/kit-composition'
+import { createBetterAuth } from '../better-auth-factory'
 import { type BetterAuthHandlerEnv, createBetterAuthHandler } from '../policy/better-auth-handler'
 import { BA_THROTTLE_LIMIT } from '../repos/ba-throttle'
-import { loginAddressMount, proofToken } from '../test/login-address-mount'
+import { awaiting, loginAddressMount, proofToken } from '../test/login-address-mount'
 import {
   insertSecondary,
   loginAddressRows,
@@ -27,20 +26,22 @@ const origin = 'https://auth.example.test'
 const password = 'p'.repeat(16)
 const primary = 'ada@example.test'
 const secondary = 'ada.work@example.test'
-const resolution: KitComposition = { loginAddressResolution: true }
 const tokenLifetime = RESET_PASSWORD_TOKEN_EXPIRES_IN_SEC * 1000
 
 type Sent = Parameters<EmailPort['send']>[0]
 type MountOptions = {
-  composition?: KitComposition
+  /** The `loginAddresses` opt-in; on unless `false`. */
+  loginAddresses?: boolean
   allowPublicSignup?: boolean
   disablePasswordAuth?: boolean
   /** The App's port under the recording layer; defaults to an accepting port. */
   emailPort?: EmailPort
   /** Runs while a mail is rendered: after Better Auth's lookup, before the handoff to the port. */
-  onRender?: () => void
+  onRender?: () => void | Promise<void>
   /** Runs as each D1 statement is prepared, before it executes. */
   onPrepare?: (query: string) => void
+  /** Completes before each single D1 statement executes; batches run without it. */
+  beforeExecute?: (query: string) => Promise<void>
 }
 
 // One distinct client address per request keeps the address budget out of the way; e-mail
@@ -57,37 +58,36 @@ function mount(sqlite: Database.Database, options: MountOptions = {}) {
     ...sqliteD1,
     prepare: (query) => {
       options.onPrepare?.(query)
-      return sqliteD1.prepare(query)
+      const statement = sqliteD1.prepare(query)
+      return options.beforeExecute ? awaiting(statement, query, options.beforeExecute) : statement
     },
   }
   const db = drizzle(d1 as Parameters<typeof drizzle>[0])
   const sent: Sent[] = []
   const inner = options.emailPort ?? { send: async () => ({ ok: true, transport: 'log' }) }
-  const auth = composeBetterAuth(
-    {
-      database: d1,
-      secret: 'x'.repeat(40),
-      baseURL: origin,
-      trustedOrigins: [origin],
-      useSecureCookies: false,
-      allowPublicSignup: options.allowPublicSignup ?? false,
-      disablePasswordAuth: options.disablePasswordAuth,
-      emailPort: {
-        async send(message) {
-          sent.push(message)
-          return inner.send(message)
-        },
-      },
-      emailConfig: {
-        productName: 'Kit',
-        fallbackLocale: 'en',
-        resolveRecipientLocale: () => {
-          options.onRender?.()
-        },
+  const auth = createBetterAuth({
+    database: d1,
+    secret: 'x'.repeat(40),
+    baseURL: origin,
+    trustedOrigins: [origin],
+    useSecureCookies: false,
+    allowPublicSignup: options.allowPublicSignup ?? false,
+    disablePasswordAuth: options.disablePasswordAuth,
+    emailPort: {
+      async send(message) {
+        sent.push(message)
+        return inner.send(message)
       },
     },
-    options.composition ?? resolution,
-  )
+    emailConfig: {
+      productName: 'Kit',
+      fallbackLocale: 'en',
+      resolveRecipientLocale: async () => {
+        await options.onRender?.()
+      },
+    },
+    ...(options.loginAddresses === false ? {} : { loginAddresses: { enabled: true } }),
+  })
   const app = new Hono<BetterAuthHandlerEnv>()
   app.use('*', async (c, next) => {
     c.set('db', db)
@@ -116,10 +116,7 @@ function mount(sqlite: Database.Database, options: MountOptions = {}) {
   const post = (path: string, body: object) => call(path, { method: 'POST', body })
 
   async function sessionUser(response: Response): Promise<string | null> {
-    const cookie = response.headers
-      .getSetCookie()
-      .map((value) => value.split(';', 1)[0])
-      .join('; ')
+    const cookie = cookieOf(response)
     if (!cookie) return null
     const session = await (await call('/get-session', { cookie })).json()
     return session?.user?.id ?? null
@@ -128,11 +125,26 @@ function mount(sqlite: Database.Database, options: MountOptions = {}) {
   async function signIn(email: string, secret = password) {
     const response = await post('/sign-in/email', { email, password: secret })
     const body = await response.json()
-    return { status: response.status, userId: body.user?.id ?? null, error: body.error }
+    return {
+      status: response.status,
+      userId: body.user?.id ?? null,
+      error: body.error,
+      cookie: cookieOf(response),
+    }
   }
 
   async function signUp(email: string) {
     const response = await post('/sign-up/email', { email, password, name: 'Synthetic' })
+    return { status: response.status, body: await response.json(), cookie: cookieOf(response) }
+  }
+
+  /** The holder's own promotion of `email` to primary (ADR-0031 D5), as their browser sends it. */
+  async function promote(cookie: string, email: string) {
+    const response = await call('/login-addresses/promote', {
+      method: 'POST',
+      body: { email },
+      cookie,
+    })
     return { status: response.status, body: await response.json() }
   }
 
@@ -165,7 +177,14 @@ function mount(sqlite: Database.Database, options: MountOptions = {}) {
     return { status: response.status, mail: sent.slice(before) }
   }
 
-  return { post, signIn, signUp, magicLink, reset, sent }
+  return { post, signIn, signUp, magicLink, reset, promote, sent }
+}
+
+function cookieOf(response: Response): string {
+  return response.headers
+    .getSetCookie()
+    .map((value) => value.split(';', 1)[0])
+    .join('; ')
 }
 
 /** Recipient and purpose of each send; `ordinary` when the send carries no `purpose` key at all. */
@@ -180,32 +199,25 @@ function resetToken(message: Sent): string {
   return token
 }
 
-/** A User created through the Kit's own sign-up, then marked verified as a completed proof would. */
+/**
+ * A User created through the Kit's own sign-up, then marked verified as a completed proof would,
+ * with the session cookie of that sign-up.
+ */
 async function seedUser(sqlite: Database.Database, email: string, verified = true) {
-  const { signUp } = mount(sqlite, { allowPublicSignup: true, composition: {} })
-  const { status, body } = await signUp(email)
+  const { signUp } = mount(sqlite, { allowPublicSignup: true, loginAddresses: false })
+  const { status, body, cookie } = await signUp(email)
   if (status !== 200) throw new Error(`seed sign-up failed: ${status}`)
   if (verified)
     sqlite.prepare('UPDATE "user" SET email_verified = 1 WHERE id = ?').run(body.user.id)
-  return body.user.id as string
+  return { id: body.user.id as string, cookie }
 }
 
+/** Ada with a verified secondary, and her browser session. */
 async function twoAddressStore() {
   const sqlite = storeWithLoginAddresses()
-  const ada = await seedUser(sqlite, primary)
+  const { id: ada, cookie } = await seedUser(sqlite, primary)
   insertSecondary(sqlite, ada, secondary)
-  return { sqlite, ada }
-}
-
-/** A primary change committed as promotion will commit it (ADR-0031 D5); promotion is not built here. */
-function switchPrimary(sqlite: Database.Database, userId: string, address: string) {
-  sqlite.transaction(() => {
-    const former = sqlite.prepare('SELECT email FROM "user" WHERE id = ?').pluck().get(userId)
-    sqlite
-      .prepare('UPDATE "user" SET email = ?, email_verified = 1 WHERE id = ?')
-      .run(address, userId)
-    insertSecondary(sqlite, userId, String(former))
-  })()
+  return { sqlite, ada, cookie }
 }
 
 /** A pending request recorded by the Kit's own writer (ADR-0031 D3 rule 3); it holds nothing. */
@@ -223,7 +235,7 @@ async function recordPendingRequest(sqlite: Database.Database, userId: string, a
 
 const dialect = new SQLiteSyncDialect()
 
-/** Whether a primary change of `userId` may commit now under the Kit guard (ADR-0031 D7). */
+/** Whether the promotion guard would let a primary change of `userId` commit now (ADR-0031 D7). */
 function recoveryIdle(sqlite: Database.Database, userId: string): boolean {
   const guard = dialect.sqlToQuery(noRecoveryInFlight(userId, Date.now()))
   return (
@@ -234,17 +246,8 @@ function recoveryIdle(sqlite: Database.Database, userId: string): boolean {
   )
 }
 
-/**
- * A primary change committed in one transaction under the Kit guard, as the promotion of
- * go-silex/unkillable-kit#726 must commit it; promotion is not built here. `false`: refused.
- */
-function promote(sqlite: Database.Database, userId: string, address: string): boolean {
-  return sqlite.transaction(() => {
-    if (!recoveryIdle(sqlite, userId)) return false
-    switchPrimary(sqlite, userId, address)
-    return true
-  })()
-}
+const promoted = { status: 200, body: { address: secondary, kind: 'primary', verified: true } }
+const recoveryInProgress = { status: 409, body: { code: 'RECOVERY_IN_PROGRESS' } }
 
 function reservations(sqlite: Database.Database) {
   return sqlite
@@ -290,7 +293,7 @@ function userRows(sqlite: Database.Database) {
 describe('verified login addresses on the Kit mount', () => {
   it('signs in the same User through either address, by password and by magic link', async () => {
     const { sqlite, ada } = await twoAddressStore()
-    const bob = await seedUser(sqlite, 'bob@example.test')
+    const { id: bob } = await seedUser(sqlite, 'bob@example.test')
     insertSecondary(sqlite, bob, 'bob.home@example.test')
     const users = userRows(sqlite)
     const addresses = loginAddressRows(sqlite)
@@ -380,9 +383,10 @@ describe('verified login addresses on the Kit mount', () => {
       token: resetToken(throughSecondary.mail[0]!),
     })
     expect(changed.status).toBe(200)
-    expect(await kit.signIn(secondary, 'n'.repeat(16))).toMatchObject({ status: 200, userId: ada })
+    const signedIn = await kit.signIn(secondary, 'n'.repeat(16))
+    expect(signedIn).toMatchObject({ status: 200, userId: ada })
 
-    switchPrimary(sqlite, ada, secondary)
+    expect(await kit.promote(signedIn.cookie, secondary)).toEqual(promoted)
     const afterPrimary = await kit.reset(primary)
     const afterSecondary = await kit.reset(secondary)
     expect(deliveries([...afterPrimary.mail, ...afterSecondary.mail])).toEqual([
@@ -395,53 +399,59 @@ describe('verified login addresses on the Kit mount', () => {
   })
 
   it('cancels a reset whose recipient stops being the primary before the handoff', async () => {
-    const { sqlite, ada } = await twoAddressStore()
-    let switches = 1
+    const { sqlite, cookie } = await twoAddressStore()
+    const promotions: unknown[] = []
     const kit = mount(sqlite, {
-      onRender: () => {
-        if (switches-- > 0) switchPrimary(sqlite, ada, secondary)
+      onRender: async () => {
+        if (promotions.length === 0) promotions.push(await kit.promote(cookie, secondary))
       },
     })
 
-    // Better Auth looked Ada up while `primary` was hers; it is a secondary by the handoff.
+    // Better Auth looked Ada up while `primary` was hers; she promoted another before the handoff.
     expect(await kit.reset(primary)).toEqual({ status: 200, mail: [] })
+    expect(promotions).toEqual([promoted])
     expect(deliveries((await kit.reset(primary)).mail)).toEqual([[secondary, 'recovery']])
   })
 
   it('cancels a reset whose recipient stops being the primary during its budget charge', async () => {
-    const { sqlite, ada } = await twoAddressStore()
+    const { sqlite, cookie } = await twoAddressStore()
     let armed = false
-    let switches = 1
+    const promotions: unknown[] = []
     const kit = mount(sqlite, {
       onRender: () => {
-        armed = switches > 0
+        armed = promotions.length === 0
       },
       // After rendering, the next bucket write is the recovery charge toward the primary.
-      onPrepare: (query) => {
+      beforeExecute: async (query) => {
         if (!(armed && query.includes('rate_limit_buckets'))) return
         armed = false
-        switches -= 1
-        switchPrimary(sqlite, ada, secondary)
+        promotions.push(await kit.promote(cookie, secondary))
       },
     })
 
     expect(await kit.reset(secondary)).toEqual({ status: 200, mail: [] })
+    expect(promotions).toEqual([promoted])
     expect(deliveries((await kit.reset(primary)).mail)).toEqual([[secondary, 'recovery']])
   })
 
   it('holds a primary change while the port has a reset, then lets it commit', async () => {
-    const { sqlite, ada } = await twoAddressStore()
+    const { sqlite, cookie } = await twoAddressStore()
     const transport = heldPort()
     const kit = mount(sqlite, { emailPort: transport.port })
 
     const pending = kit.reset(secondary)
     await transport.waiting(1)
-    expect(promote(sqlite, ada, secondary)).toBe(false)
+    const users = userRows(sqlite)
+    const addresses = loginAddressRows(sqlite)
+    expect(await kit.promote(cookie, secondary)).toMatchObject(recoveryInProgress)
+    // Refused without effect: the primary the reset was handed to is still the primary.
+    expect(userRows(sqlite)).toEqual(users)
+    expect(loginAddressRows(sqlite)).toEqual(addresses)
     transport.held[0]!()
     expect((await pending).status).toBe(200)
     // Handed over while `primary` was still the primary; the change commits once the port returned.
     expect(reservations(sqlite)).toBe(0)
-    expect(promote(sqlite, ada, secondary)).toBe(true)
+    expect(await kit.promote(cookie, secondary)).toEqual(promoted)
     const after = kit.reset(primary)
     await transport.waiting(2)
     transport.held[1]!()
@@ -453,7 +463,7 @@ describe('verified login addresses on the Kit mount', () => {
   })
 
   it('releases the reservation when the port fails', async () => {
-    const { sqlite, ada } = await twoAddressStore()
+    const { sqlite, cookie } = await twoAddressStore()
     const kit = mount(sqlite, {
       emailPort: {
         send: async () => {
@@ -464,11 +474,11 @@ describe('verified login addresses on the Kit mount', () => {
 
     expect((await kit.reset(secondary)).status).toBe(200)
     expect(reservations(sqlite)).toBe(0)
-    expect(promote(sqlite, ada, secondary)).toBe(true)
+    expect(await kit.promote(cookie, secondary)).toEqual(promoted)
   })
 
   it("sends nothing when the handoff comes after the reset token's stored expiry", async () => {
-    const { sqlite, ada } = await twoAddressStore()
+    const { sqlite, cookie } = await twoAddressStore()
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(Date.UTC(2026, 0, 1))
     try {
@@ -485,14 +495,14 @@ describe('verified login addresses on the Kit mount', () => {
 
       expect(await kit.reset(primary)).toEqual({ status: 200, mail: [] })
       expect(reservations(sqlite)).toBe(0)
-      expect(promote(sqlite, ada, secondary)).toBe(true)
+      expect(await kit.promote(cookie, secondary)).toEqual(promoted)
     } finally {
       vi.useRealTimers()
     }
   })
 
   it('reserves nothing when the reset token expired while Better Auth stored it', async () => {
-    const { sqlite, ada } = await twoAddressStore()
+    const { sqlite, ada, cookie } = await twoAddressStore()
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(Date.UTC(2026, 0, 1))
     try {
@@ -512,14 +522,14 @@ describe('verified login addresses on the Kit mount', () => {
       expect(await kit.reset(primary)).toEqual({ status: 200, mail: [] })
       expect(held).toBe(false)
       expect(reservations(sqlite)).toBe(0)
-      expect(promote(sqlite, ada, secondary)).toBe(true)
+      expect(await kit.promote(cookie, secondary)).toEqual(promoted)
     } finally {
       vi.useRealTimers()
     }
   })
 
   it('keeps a newer reservation when an interrupted reset releases late', async () => {
-    const { sqlite, ada } = await twoAddressStore()
+    const { sqlite, ada, cookie } = await twoAddressStore()
     const transport = heldPort()
     const kit = mount(sqlite, { emailPort: transport.port })
     vi.useFakeTimers({ toFake: ['Date'] })
@@ -539,7 +549,7 @@ describe('verified login addresses on the Kit mount', () => {
       await interrupted
       // Its late release removed its own reservation only: the newer one still holds the primary.
       expect(reservations(sqlite)).toBe(1)
-      expect(promote(sqlite, ada, secondary)).toBe(false)
+      expect(await kit.promote(cookie, secondary)).toMatchObject(recoveryInProgress)
       // The mail it handed over before lapsing carries an expired link.
       const stale = await kit.post('/reset-password', {
         newPassword: 'n'.repeat(16),
@@ -553,7 +563,7 @@ describe('verified login addresses on the Kit mount', () => {
         [primary, 'recovery'],
         [primary, 'recovery'],
       ])
-      expect(promote(sqlite, ada, secondary)).toBe(true)
+      expect(await kit.promote(cookie, secondary)).toEqual(promoted)
     } finally {
       vi.useRealTimers()
     }
@@ -561,9 +571,7 @@ describe('verified login addresses on the Kit mount', () => {
 
   it('spends one e-mail budget on proof and recovery mail to an address', async () => {
     const sqlite = storeWithLoginAddresses()
-    const kit = loginAddressMount(sqlite, {
-      composition: { loginAddressProofs: {}, loginAddressResolution: true },
-    })
+    const kit = loginAddressMount(sqlite)
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(Date.UTC(2026, 0, 1))
     try {
@@ -571,7 +579,7 @@ describe('verified login addresses on the Kit mount', () => {
       for (let n = 0; n < LOGIN_ADDRESS_PROOF_LIMIT; n += 1)
         expect((await kit.requestAddress(ada.cookie, secondary)).status).toBe(200)
       expect((await kit.prove(ada.cookie, proofToken(kit.sent.at(-1)))).status).toBe(200)
-      expect(promote(sqlite, ada.id, secondary)).toBe(true)
+      expect(await kit.promote(ada.cookie, secondary)).toMatchObject(promoted)
       const reset = () =>
         kit.call('POST', '/request-password-reset', {
           body: { email: primary, redirectTo: '/reset-password' },
@@ -644,7 +652,7 @@ describe('verified login addresses on the Kit mount', () => {
 
   it('treats a pending request as unknown and never lets it hide the holder', async () => {
     const { sqlite, ada } = await twoAddressStore()
-    const bob = await seedUser(sqlite, 'bob@example.test')
+    const { id: bob } = await seedUser(sqlite, 'bob@example.test')
     await recordPendingRequest(sqlite, ada, 'ada.next@example.test')
     await recordPendingRequest(sqlite, bob, primary)
     const kit = mount(sqlite)
@@ -661,10 +669,10 @@ describe('verified login addresses on the Kit mount', () => {
   })
 
   it('keeps the unverified-primary checks of a single-address mount', async () => {
-    async function journey(composition: KitComposition) {
+    async function journey(loginAddresses: boolean) {
       const sqlite = storeWithLoginAddresses()
-      const carol = await seedUser(sqlite, 'carol@example.test', false)
-      const kit = mount(sqlite, { composition })
+      const { id: carol } = await seedUser(sqlite, 'carol@example.test', false)
+      const kit = mount(sqlite, { loginAddresses })
       const before = await kit.signIn('carol@example.test')
       const link = await kit.magicLink('carol@example.test')
       // Better Auth's magic link to an unverified User removes its password credential.
@@ -675,12 +683,12 @@ describe('verified login addresses on the Kit mount', () => {
         rows: userRows(sqlite).map((row) => ({ ...(row as object), id: undefined })),
       }
     }
-    expect(await journey(resolution)).toEqual(await journey({}))
+    expect(await journey(true)).toEqual(await journey(false))
   })
 
   it('refuses rather than creating a User when the address store cannot be read', async () => {
     const sqlite = storeWithoutLoginAddresses()
-    const ada = await seedUser(sqlite, primary)
+    const { id: ada } = await seedUser(sqlite, primary)
     const kit = mount(sqlite, { allowPublicSignup: true })
 
     expect((await kit.signUp('new@example.test')).status).toBe(500)
@@ -691,9 +699,9 @@ describe('verified login addresses on the Kit mount', () => {
     expect(await kit.reset(primary)).toEqual({ status: 200, mail: [] })
   })
 
-  it('leaves a single-address mount unchanged without the composition', async () => {
+  it('leaves a single-address mount unchanged without the opt-in', async () => {
     const { sqlite, ada } = await twoAddressStore()
-    const kit = mount(sqlite, { composition: {} })
+    const kit = mount(sqlite, { loginAddresses: false })
 
     expect(await kit.signIn(primary)).toMatchObject({ status: 200, userId: ada })
     expect((await kit.signIn(secondary)).status).toBe(401)
@@ -704,9 +712,9 @@ describe('verified login addresses on the Kit mount', () => {
 
   it('keeps every transport restriction on recovery mail', async () => {
     const sqlite = storeWithLoginAddresses()
-    const ada = await seedUser(sqlite, primary)
+    const { id: ada } = await seedUser(sqlite, primary)
     insertSecondary(sqlite, ada, 'ada@elsewhere.example')
-    const bob = await seedUser(sqlite, 'bob@elsewhere.example')
+    const { id: bob } = await seedUser(sqlite, 'bob@elsewhere.example')
     insertSecondary(sqlite, bob, 'bob@example.test')
     const transported: Parameters<SendEmailBinding['send']>[0][] = []
     const kit = mount(sqlite, {

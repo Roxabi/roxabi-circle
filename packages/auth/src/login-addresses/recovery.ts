@@ -7,8 +7,8 @@
  * reservation while the port has the mail, then deletes it. A
  * primary change that commits under {@link noRecoveryInFlight} is ordered against that write by
  * D1: either it commits first, so the reservation fails and nothing is sent, or it is refused
- * until no delivery is in flight. No Kit operation changes a primary yet; the change of
- * go-silex/unkillable-kit#726 must apply the guard for the order to hold.
+ * until no delivery is in flight. Promotion (`promotion.ts`) commits under it; a primary an App
+ * writes directly is not ordered against delivery.
  *
  * Each reservation is a `verification` row with its own random id, so releasing one never removes
  * another. It expires one reset token lifetime after the token's stored expiry: a mail still in

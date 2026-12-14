@@ -1,6 +1,6 @@
 /**
- * Sign-in and recovery through verified login addresses (ADR-0031 D7, D8, D10), composed only
- * through `KitComposition.loginAddressResolution`.
+ * Sign-in and recovery through verified login addresses (ADR-0031 D7, D8, D10), composed only by
+ * the `loginAddresses` opt-in with the rest of the lifecycle.
  *
  * The lookups of password sign-in and sign-up, magic-link verification and password reset read
  * the stored primary first, exactly as before. Only an address that lookup misses is read from

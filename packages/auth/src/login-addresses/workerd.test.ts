@@ -16,6 +16,9 @@ import {
   listUserLoginAddresses,
 } from '../repos/login-addresses'
 import { loginAddressesFile } from '../test/login-address-stores'
+import { resetPasswordIdentifier } from '../verification-identifier'
+import { promoteLoginAddress } from './promotion'
+import { releaseRecovery, reserveRecovery } from './recovery'
 import { completeLoginAddressProof, recordLoginAddressRequest } from './requests'
 import { loginAddress } from './schema'
 
@@ -256,6 +259,73 @@ describe('login_addresses on workerd D1', () => {
     expect(await prove('u-cy')).toEqual({ ok: false, reason: 'invalid' })
     // Only the losing secondary request is left.
     expect(await db.prepare('SELECT count(*) AS n FROM login_address_request').first('n')).toBe(1)
+  })
+
+  it('promotes on workerd D1 in one batch, under the recovery guard, all or nothing', async () => {
+    const { db } = await localD1(kitSchemaFiles())
+    await insertUser(db, 'u-ada', 'ada@example.test')
+    const secondaries = ['ada.home@example.test', 'ada.work@example.test']
+    for (const address of secondaries) {
+      await db
+        .prepare(
+          "INSERT INTO login_address (address, user_id, kind) VALUES (?, 'u-ada', 'secondary')",
+        )
+        .bind(address)
+        .run()
+    }
+    const tables = [
+      db.prepare('SELECT email, email_verified FROM "user"'),
+      db.prepare('SELECT address, kind FROM login_address ORDER BY address'),
+    ]
+    const state = async () => (await db.batch(tables)).map(({ results }) => results)
+    const promote = (address: string) =>
+      promoteLoginAddress(repo(db), { userId: 'u-ada', address, now: Date.now() })
+
+    // A reset handed to the primary holds it: the batch writes nothing.
+    const token = crypto.randomUUID()
+    await db
+      .prepare(
+        "INSERT INTO verification (id, identifier, value, expires_at, created_at, updated_at) VALUES ('t', ?, 'u-ada', ?, 0, 0)",
+      )
+      .bind(await resetPasswordIdentifier(token), Date.now() + 60_000)
+      .run()
+    const to = 'ada@example.test'
+    const reservation = await reserveRecovery(repo(db), {
+      userId: 'u-ada',
+      to,
+      token,
+      tokenLifetime: 60_000,
+    })
+    if (!reservation) throw new Error('reservation refused')
+    const before = await state()
+    expect(await promote('ada.work@example.test')).toEqual({
+      ok: false,
+      reason: 'recovery-in-progress',
+    })
+    expect(await state()).toEqual(before)
+    await releaseRecovery(repo(db), reservation.id)
+
+    // A switch that fails after the demotion leaves the demotion undone.
+    await db
+      .prepare(
+        'CREATE TRIGGER fail_primary_switch BEFORE UPDATE OF email ON "user" BEGIN SELECT RAISE(ABORT, \'primary switch failed\'); END',
+      )
+      .run()
+    await expect(promote('ada.work@example.test')).rejects.toThrow()
+    expect(await state()).toEqual(before)
+    await db.prepare('DROP TRIGGER fail_primary_switch').run()
+
+    // Competing promotions each commit whole: the last decides, one primary throughout.
+    const outcomes = await Promise.all(secondaries.map(promote))
+    expect(outcomes.every((outcome) => outcome.ok)).toBe(true)
+    const [[user], rows] = (await state()) as [
+      [{ email: string; email_verified: number }],
+      { address: string; kind: string }[],
+    ]
+    const primaries = rows.filter((row) => row.kind === 'primary')
+    expect(primaries).toEqual([{ address: user.email, kind: 'primary' }])
+    expect(user.email_verified).toBe(1)
+    expect(rows.map((row) => row.address)).toEqual([...secondaries, to].sort())
   })
 
   it('gives a held address to no other User under the conflict policies D1 runs', async () => {

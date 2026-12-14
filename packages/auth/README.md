@@ -595,8 +595,8 @@ following [Google's guidance on when Google is authoritative](https://developers
 Third-party email addresses without `hd` are refused. Invalid configuration
 throws at construction; omit `google` to leave the provider unconfigured.
 
-By default, only existing users can sign in. Accounts link by the same email. An unverified
-user who has never signed in (no linked account and no session) may link on first
+By default, only existing Users can sign in. First-time linking matches the primary only.
+An unverified User who has never signed in (no linked Account and no session) may link on first
 sign-in only when public sign-up is disabled; Google then verifies the local
 email. Otherwise the local email must already be verified. Linking is email-based,
 under the same ownership model as magic link. Inactive accounts cannot open a
@@ -623,8 +623,10 @@ for normal initial sign-in.
 The redirect flow supplies `error` codes: `unable_to_get_user_info` (invalid
 token or identity policy), `signup_disabled` (a new User was not admitted),
 `account_inactive` (disabled or unreadable account), `account_not_linked`
-(implicit linking refused), and `google_email_mismatch` (a linked identity's
-email changed). Better Auth may also return protocol errors such as
+(implicit linking refused), and `google_email_mismatch` (the Google email no
+longer matches the linked User). With [login addresses](#login-addresses-opt-in-schema-set)
+enabled, a verified secondary of that User still matches an existing link.
+Better Auth may also return protocol errors such as
 `invalid_code` or `state_not_found`. Direct Google ID-token sign-in and manual
 account linking are unsupported; direct routes return HTTP 400 with
 `GOOGLE_REDIRECT_ONLY`.
@@ -647,7 +649,9 @@ google: {
 
 The hook runs after Better Auth verifies the ID token and the Kit checks the
 Google mode, and only when the callback finds neither a linked Google Account
-nor a User with the same email. It receives `{ claims, request }`: the verified
+nor a User with the same email. With login addresses enabled, a secondary or a
+primary held under another spelling never reaches `admit`. The hook receives
+`{ claims, request }`: the verified
 `sub`, `email`, `email_verified: true`, optional `hd`, and the HTTP callback
 `Request`. No provider token is passed to the hook. Treat request headers and
 parameters as untrusted; do not log the request or claims.
@@ -667,13 +671,19 @@ Users, including pre-created unverified invitees, link their Accounts.
 
 ## Login addresses (opt-in schema set)
 
-[ADR-0031](../../docs/kit/architecture/adr/0031-verified-login-addresses.md) is the target. This
-release ships storage, read-only server checks and internally composed holder operations. There
-is no public factory opt-in, address resolution or promotion, and sign-in is unchanged.
+A User can verify several addresses, sign in through any of them and choose the primary that
+receives password resets. The User id and Organization access stay the same. The App supplies
+the settings and confirmation pages. See [ADR-0031](../../docs/kit/architecture/adr/0031-verified-login-addresses.md).
+
+[Adopt the set](#adopt-the-set) before enabling `loginAddresses: { enabled: true }` on
+`createBetterAuth` from `@kit/auth/factory`. This one option enables proof, sign-in, recovery
+and promotion together. It requires both `emailPort` and `emailConfig` at construction. Omit
+it for ordinary single-address behavior, even if the schema is present. `LoginAddressesOption`
+and `AddressProofRenderer` are available as types from the same entry point.
 
 The opt-in `login_addresses` schema set holds one row per held address: each User's primary,
-kept in step with `user.email` by database triggers, and verified secondaries, which only later
-Kit flows write. The normalized address is the key, so no writer can give a second User an
+kept in step with `user.email` by database triggers, and verified secondaries.
+The normalized address is the key, so no writer can give a second User an
 address that another User holds as primary or secondary. That covers sign-up, Google User
 creation, App provisioning, seeds and Workers still on the previous Kit version.
 
@@ -684,7 +694,8 @@ creation, App provisioning, seeds and Workers still on the previous Kit version.
   an upsert skips the proposed User. Exact duplicates can still be skipped by `OR IGNORE` or
   `DO NOTHING`, or update the holder's own row in an upsert. This is a per-claim guarantee:
   `OR FAIL` can keep earlier successful rows in a multi-row statement.
-- Changing `user.email` releases the former primary. Deleting a User releases all its addresses.
+- Use promotion to change the primary. Writing `user.email` directly releases the former
+  primary and does not coordinate with recovery. Deleting a User releases all its addresses.
 - Apps never write `login_address`, `login_address_guard` or `login_address_request`. The
   `login_address_requests` module stores pending requests, which never hold an address.
 
@@ -711,20 +722,16 @@ first:
 - Each throws when the store cannot be read, including before the set is applied. Never treat a
   failure as a free address. The error, `login address store unavailable`, names no address.
 
-### Holder operations (not yet activatable)
+### Holder operations
 
-The following operations exist only through internal composition, not the public
-`createBetterAuth` factory. Apps cannot activate them until the opt-in ships with the whole
-lifecycle in go-silex/unkillable-kit#726. Resolution at sign-in and promotion are not yet
-available.
-
-Routes are relative to the Better Auth `/api/auth` mount:
+With the option enabled, these routes are relative to the Better Auth `/api/auth` mount:
 
 | Operation | Route                           | Session           | Body                     | Success (200)                                                                                                   |
 | --------- | ------------------------------- | ----------------- | ------------------------ | --------------------------------------------------------------------------------------------------------------- |
 | List      | `GET /login-addresses`          | Holder            | —                        | `{ primary: { address, verified }, secondaries: [{ address }], pending: { address, kind, expiresAt } \| null }` |
 | Request   | `POST /login-addresses/request` | Fresh holder      | `{ email, callbackURL }` | `{ pending: { address, kind, expiresAt } }`                                                                     |
 | Prove     | `POST /login-addresses/prove`   | Requesting holder | `{ token }`              | `{ address, kind, verified: true }`                                                                             |
+| Promote   | `POST /login-addresses/promote` | Fresh holder      | `{ email }`              | `{ address, kind: 'primary', verified: true }`                                                                  |
 
 `kind` is `primary` or `secondary`. `pending` is the holder's own live request: unexpired and
 within the holder's own scope. A primary request is in scope while its address is the unverified
@@ -737,18 +744,31 @@ refused, as are Impersonation and Organization representation. The existing sess
 refuses disabled Users and stale credential generations. API keys, hosted MCP tokens and
 delegation cannot manage addresses.
 
-Request trims surrounding whitespace and accepts only a dot-atom address: a local part of at
-most 64 letters, digits and ``!#$%&'*+/=?^_`{|}~-``, with single dots between them, then `@` and
-a host of two or more letter, digit and hyphen labels, at most 254 characters in all. Quoted
-local parts and address literals are refused. It stores and sends the address lower-cased. While
-the primary is unverified, only a proof of that primary is accepted; once verified, a request
-adds a secondary. The response does not reveal whether another User holds the requested address.
+Request and promote take a new login address in one syntax. Surrounding whitespace is trimmed,
+then two checks run before lower-casing: the Kit's mail syntax, and the e-mail check of the
+Better Auth routes the option signs in through (password sign-in, magic link and reset). The mail
+syntax is a dot-atom local part of at most 64 characters with single dots, then `@` and a host of
+two or more letter, digit and hyphen labels, at most 254 characters in all; quoted local parts
+and address literals are refused. With the pinned Better Auth, the local part then uses only
+letters, digits, `_`, `'`, `+` and `-` and does not end with `'`, and the last host label has
+two or more letters only. Any other address returns `ADDRESS_INVALID` with no mail, request or
+change, so every address a holder adds or promotes also signs in, gets magic links and requests
+resets.
+
+An adopted primary keeps the D3 supported set instead: it stays held by its User even outside
+this syntax, and Better Auth's route checks apply to it as without the option. It cannot be
+proven or promoted; once demoted, it stays a held secondary.
+
+Request stores and sends the address lower-cased. While the primary is unverified, only a proof
+of that primary is accepted; once verified, a request adds a secondary. The response does not
+reveal whether another User holds the requested address.
 The request is recorded only after its mail is sent, and only if it is still in scope. A refused
 or failed send records nothing and keeps any earlier request. An address the holder verified
 during the send, by an earlier proof or a magic link, records nothing and answers
 `ADDRESS_ALREADY_HELD`. A User has at most one pending request, and a recorded request replaces
-the earlier one. Expired requests remain stored until replaced or the User is deleted. Without
-both modules of the `login_addresses` set, every operation fails before any send.
+the earlier one. Expired requests remain stored until replaced or the User is deleted.
+Holder operations require both modules of the `login_addresses` set. On an incomplete set,
+promotion returns a generic 500 and changes nothing. Check migration order before retrying.
 
 `callbackURL` identifies the App confirmation page, relative or absolute on a trusted origin.
 The Kit appends `token` and checks the resulting link against the token-link origin policy. The
@@ -763,35 +783,43 @@ two commit together; there is no transfer or merge. Proof grants no session, sig
 membership, invitation acceptance or primary change. Primary proof preserves Accounts, sessions
 and credential generation.
 
-| HTTP | Code                        | Refusal                                                   |
-| ---- | --------------------------- | --------------------------------------------------------- |
-| 400  | `ADDRESS_INVALID`           | Invalid mailbox address                                   |
-| 400  | `ADDRESS_PROOF_INVALID`     | Expired, consumed, superseded or mismatched proof         |
-| 401  | `UNAUTHORIZED`              | Missing session or an `Authorization` header              |
-| 403  | `HOLDER_SESSION_REQUIRED`   | Impersonation or Organization representation              |
-| 403  | `SESSION_NOT_FRESH`         | Request requires a fresh session                          |
-| 403  | `PRIMARY_NOT_VERIFIED`      | Another address requested while the primary is unverified |
-| 403  | `INVALID_CALLBACK_URL`      | Callback or token link fails origin policy                |
-| 409  | `ADDRESS_ALREADY_HELD`      | Holder already holds the requested verified address       |
-| 409  | `ADDRESS_UNAVAILABLE`       | Another User holds the address at completion              |
-| 424  | `ADDRESS_PROOF_SEND_FAILED` | Proof mail was refused or failed; nothing is recorded     |
-| 429  | `RATE_LIMITED`              | A budget is full; `Retry-After` gives the wait            |
+Promote accepts only the holder's verified secondary, in that syntax. The former primary becomes
+a verified secondary in the same operation. Failed changes leave both addresses intact. A fresh
+session is required for request and promote; sign in again on `SESSION_NOT_FRESH`. Promotion
+preserves Accounts, sessions, credential generation, memberships and Roles. The session and
+OpenID `email` claim reflect the new primary; key the User by id or `sub`, not email.
+
+| HTTP | Code                        | Refusal                                                  |
+| ---- | --------------------------- | -------------------------------------------------------- |
+| 400  | `ADDRESS_INVALID`           | Address outside the login address syntax                 |
+| 400  | `ADDRESS_PROOF_INVALID`     | Expired, consumed, superseded or mismatched proof        |
+| 401  | `UNAUTHORIZED`              | Missing session or an `Authorization` header             |
+| 403  | `HOLDER_SESSION_REQUIRED`   | Impersonation or Organization representation             |
+| 403  | `SESSION_NOT_FRESH`         | Request and promote require a fresh session              |
+| 403  | `PRIMARY_NOT_VERIFIED`      | Verify the primary before adding or promoting an address |
+| 403  | `INVALID_CALLBACK_URL`      | Callback or token link fails origin policy               |
+| 409  | `ADDRESS_ALREADY_HELD`      | Holder already holds the requested verified address      |
+| 409  | `ADDRESS_UNAVAILABLE`       | Another User holds the address at completion             |
+| 409  | `ADDRESS_NOT_SECONDARY`     | Not a verified secondary of this holder                  |
+| 409  | `RECOVERY_IN_PROGRESS`      | Reset handoff in progress; retry after delivery          |
+| 424  | `ADDRESS_PROOF_SEND_FAILED` | Proof mail was refused or failed; nothing is recorded    |
+| 429  | `RATE_LIMITED`              | A budget is full; `Retry-After` gives the wait           |
 
 A failed send answers 424, not a 5xx: the Kit mount replaces every 5xx body with its internal
 error, which would hide the code.
 
-Proof mail alone carries `purpose: 'address-proof'` on `EmailPort.send`; ordinary sends carry no
-purpose. The optional field also allows `recovery`, reserved for the later lifecycle. Transports
-ignore purpose and apply the same recipient allowlist, From pin, staging prefix and required
-staging allowlist, token-link origin policy and log redaction as for ordinary mail. An App port
-may apply a distinct proof recipient policy above, never instead of, those restrictions.
+`EmailPort.send` receives `purpose: 'address-proof'` for proof mail and `purpose: 'recovery'`
+for a reset to a verified primary. Ordinary sends carry no purpose. A purpose describes the
+mail; it does not authorize delivery. The App may apply a distinct recipient policy for these
+purposes, never in place of transport restrictions. Recipient allowlists, the From pin, staging
+prefix and required staging allowlist, token-link origins and log redaction still apply.
 
 `@kit/email` provides `buildAddressProofEmailText` in English and French. The dedicated
-`renderProof` renderer takes `{ kind: 'address-proof', to, url, locale, productName,
+`loginAddresses.renderProof` renderer takes `{ kind: 'address-proof', to, url, locale, productName,
 expiresInSec }`; `emailConfig.render` continues to receive only `magic-link` and
 `reset-password`. Recipient locale comes from `emailConfig.resolveRecipientLocale(address)`.
 
-All three routes spend the address and session front buckets (20 per 15 minutes each). After
+All four routes spend the address and session front buckets (20 per 15 minutes each). After
 validation, before recording or sending, request spends the per-holder proof budget (5 per 15
 minutes across addresses and sessions), then the e-mail bucket of the normalized requested
 address, shared with sign-in mail to it (20 per 15 minutes). Neither is repaid, even when the
@@ -823,8 +851,19 @@ send fails. See the [auth abuse runbook](../../docs/kit/auth-abuse-response.md).
    rolls the whole file back. Otherwise it reserves every primary for its User. It keeps every
    `emailVerified` value, adds no secondary and leaves Users, Accounts, memberships and sessions
    unchanged.
-3. **Deploy** the Kit version to every Worker that shares the auth D1, only after step 2: code
-   that calls the server checks fails until the set is applied.
+3. **Deploy with the option off** to every Worker sharing the auth D1. The server checks
+   require the set even when sign-in does not.
+4. **Verify routing.** Confirm that each Worker serves the new version before enabling any
+   mount. Otherwise a secondary may sign in on one Worker and fail on another.
+5. **Enable together.** Pass `loginAddresses: { enabled: true }` with `emailPort` and
+   `emailConfig` on every `createBetterAuth` mount, then expose the App UI. For an unverified
+   primary, offer primary proof first. Unlike magic-link verification of an unverified User,
+   it preserves existing credentials, provider links and sessions.
+
+To turn the feature off, remove the option on all mounts. Holder operations, secondary
+sign-in and purpose tags stop. Holders can use their primary. An existing Google link whose
+email is now a secondary gets `google_email_mismatch` until the option returns. Addresses
+remain reserved and the database still enforces uniqueness.
 
 The Example App carries the set in its migration journal and follows this order. Its
 provisioning treats any holder of the normalized address as taken. An invitation to a held
@@ -842,9 +881,7 @@ tables and triggers applied.
 
 ### Sign-in and recovery through a verified address
 
-This release contains the sign-in part of ADR-0031 but enables it on no mount: `createBetterAuth`
-composes it only once the opt-in ships with proof and promotion (D9). Until then every mount signs
-in and recovers through the primary only. Once enabled, every Better Auth mount behaves as follows:
+With `loginAddresses: { enabled: true }`:
 
 | Flow             | Through the primary  | Through a verified secondary              |
 | ---------------- | -------------------- | ----------------------------------------- |
@@ -852,8 +889,17 @@ in and recovers through the primary only. Once enabled, every Better Auth mount 
 | Magic link       | link to that address | link to the secondary, the same User      |
 | Password reset   | mail to the primary  | mail to the current verified primary only |
 | Password sign-up | refused as taken     | refused as taken                          |
+| Google, linked   | as before            | same User if the verified address matches |
+| Google, unlinked | as before            | `account_not_linked`, no new User         |
 
-- The stored primary is looked up first, as before. Only an address that lookup misses reads the
+- Google still checks the configured domains and verified identity. An existing Google link
+  survives promotion because its former primary stays verified. The primary matches a link as
+  before, by its stored spelling ignoring case: normalization adds no match, so an adopted
+  primary stored with surrounding whitespace still gets `google_email_mismatch`. A secondary
+  never qualifies for first-time linking, sign-up or a call to `google.admit`. If an adopted
+  primary is held under a spelling that the usual lookup misses, Google does not create or link
+  a second account by normalization. The callback returns `account_not_linked`.
+- For password and magic-link flows the stored primary is looked up first. A miss reads the
   set, which resolves it to its holder: a verified secondary, or a primary stored in another
   spelling, such as an adopted mixed-case one. A pending request resolves nothing and never hides
   the User holding the address.
@@ -867,28 +913,19 @@ in and recovers through the primary only. Once enabled, every Better Auth mount 
   until the port returns. After a primary change committed during the request, nothing is sent,
   to either address; a new request goes to the new primary. The reservation also needs the reset
   token stored for that User to be unexpired, and a handoff after that stored expiry sends nothing.
-- **Order with a primary change.** A primary change is ordered against delivery only if it
-  commits under the internal Kit guard, which refuses it while a reservation lives. No Kit
-  operation changes a primary yet: the promotion of go-silex/unkillable-kit#726 must apply the
-  guard. A primary an App writes directly is not ordered against delivery. A Worker interrupted
-  at the port leaves its reservation until it expires, one reset token lifetime after its token's
-  stored expiry; a mail still in flight then carries an expired link.
-- **Recovery mail.** A reset sent to the User's verified primary reaches the App's `EmailPort`
-  with `purpose: 'recovery'`. A reset to an unverified primary, magic links and every other send
-  carry no `purpose`. The Kit sets it, never the request. Transports, the recipient allowlist,
-  the From pin and the staging rules of `createEmailPort` never read it: a refused primary fails
-  the send, which never falls back to the address the request named. An App may apply a
-  distinct recipient policy to `recovery` above its configured port; a port that ignores
-  `purpose` treats the mail as ordinary. Sign-up, magic links and invitations never consult it.
+- **During recovery.** Promotion returns `RECOVERY_IN_PROGRESS` while the port holds a reset
+  for this User. Retry after the send finishes. If a Worker stops during the send, the
+  reservation expires one reset token lifetime after the token's stored expiry. A reset
+  handed off before promotion stays valid until it expires. Delivery can happen later.
+- **Recovery mail.** If the port refuses the primary, the Kit never falls back to the
+  address named in the request. A reset to an unverified primary carries no purpose.
 - **Budget.** A reset spends the e-mail budget of the address named, as before. Named through
   another address of the User, the recovery send also spends the primary's budget, so resets
   through every address share one budget toward the primary. A full budget sends nothing and
   the response stays the generic reset answer.
 
-**Prepare adoption.** There is nothing to enable yet. An App that wants a separate recovery
-policy can make its `EmailPort` read `purpose` now: no Kit send carries it before the opt-in.
-When the opt-in ships, follow ADR-0031 D9: apply the set, deploy to every Worker sharing the auth
-D1, then turn the opt-in on for every Better Auth mount together.
+Promotion does not remove a sign-in method. Anyone who controls a verified mailbox can still
+use its magic links. There is no address removal or transfer operation.
 
 ## Development
 

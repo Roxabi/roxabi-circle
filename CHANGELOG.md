@@ -6,10 +6,14 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 
 ### Authentication
 
-- The Kit's Better Auth composition contains sign-in and recovery through verified login
-  addresses (ADR-0031), enabled on no mount until the opt-in ships with proof and promotion. A
-  password reset to a verified primary will carry the `EmailPort.send` `purpose` `recovery`,
-  which transports ignore. Existing ports need no change.
+- **Product action:** To adopt verified login addresses, run the read-only compatibility
+  check, apply the `login_addresses` set (0036 and 0037) and deploy to every Worker sharing
+  the auth D1. Verify routing, then set `loginAddresses: { enabled: true }` on all Better Auth
+  mounts together. Products that leave the option off need no change.
+- A signed-in User can verify a second address and make it primary. Both addresses keep the
+  same User and sign-in methods, including an existing Google link. Password recovery goes
+  only to the current verified primary. Proof and recovery mail carry a `purpose` on
+  `EmailPort.send`; neither purpose permits a send or changes transport restrictions.
 
 ## unkillable-kit/v0.35.0 — 2026-12-14
 

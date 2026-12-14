@@ -25,7 +25,6 @@ import type { BetterAuthLike } from './better-auth-port'
 import type { BetterAuthTables } from './better-auth-schema'
 import { apiErrorOptions, authenticationLinkOrigins } from './better-auth-urls'
 import { authSchema, readCallOptions } from './construction/call-options'
-import type { KitComposition } from './construction/kit-composition'
 import { lazily, onFirstUse } from './construction/on-first-use'
 import { createSafeHandler } from './construction/safe-handler'
 import { sessionCookieName } from './cookie-name'
@@ -38,8 +37,11 @@ import {
   googleRedirectOnlyPlugins,
 } from './google/sign-in'
 import { logBetterAuthEvent } from './logging/better-auth-logger'
-import { loginAddressProofPlugin } from './login-addresses/plugin'
-import { createLoginAddressResolution } from './login-addresses/resolution'
+import {
+  composeLoginAddresses,
+  type LoginAddressesOption,
+  loginAddressesOptIn,
+} from './login-addresses/composition'
 import { type OidcProviderConfig, providerComposition } from './oidc/oidc-config'
 import { registerLogoutD1 } from './oidc/oidc-logout-planning'
 import { createKitOrganizationPlugin } from './org-plugin'
@@ -96,23 +98,15 @@ export type CreateBetterAuthOpts = {
   allowKitPlaceholderSecret?: boolean
   /** Opt-in provider composition, created by the separate @kit/auth/oidc-provider entry. */
   oidcProvider?: OidcProviderConfig
+  /**
+   * Verified login addresses (ADR-0031), on only with `enabled: true`: the whole lifecycle at once.
+   * Requires `emailPort`, `emailConfig` and the `login_addresses` schema set.
+   */
+  loginAddresses?: LoginAddressesOption
 } & AuthEmailOptions
 
 export function createBetterAuth(input: CreateBetterAuthOpts): KitBetterAuth {
-  return composeBetterAuth(input, {})
-}
-
-/** Internal: Kit code and tests only. */
-export function composeBetterAuth(
-  input: CreateBetterAuthOpts,
-  composition: KitComposition,
-): KitBetterAuth {
   const opts = readCallOptions(input)
-  const loginAddressResolution = composition.loginAddressResolution === true
-  // Read at the call, like every factory option: later edits to the object change nothing.
-  const loginAddressProofs = composition.loginAddressProofs && {
-    renderProof: composition.loginAddressProofs.renderProof,
-  }
   assertAuthSecret('BETTER_AUTH_SECRET', opts.secret, {
     allowKitPlaceholder: opts.allowKitPlaceholderSecret,
   })
@@ -128,12 +122,7 @@ export function composeBetterAuth(
   const publicSignup = opts.allowPublicSignup ?? false
   const { emailPort, emailConfig } = opts
   assertEmailConfig(emailPort, emailConfig)
-  if (loginAddressResolution && !(emailPort && emailConfig)) {
-    throw new Error('login address resolution requires emailPort and emailConfig')
-  }
-  if (loginAddressProofs && !(emailPort && emailConfig)) {
-    throw new Error('login address proofs require emailPort and emailConfig')
-  }
+  const loginAddresses = loginAddressesOptIn(opts.loginAddresses, emailPort, emailConfig)
   // Better Auth treats falsy overrides as unset when issuing tokens.
   const magicLinkExpiresIn = opts.magicLinkExpiresIn || MAGIC_LINK_EXPIRES_IN_SEC
   const resetPasswordTokenExpiresIn =
@@ -154,10 +143,12 @@ export function composeBetterAuth(
     schema,
     publicSignup,
     googleAdmission,
+    loginAddresses !== undefined,
   )
   const auth = onFirstUse((): KitBetterAuth => {
     const db = store()
-    const addresses = loginAddressResolution ? createLoginAddressResolution(db) : undefined
+    const addresses =
+      loginAddresses && composeLoginAddresses(loginAddresses, { db, tokenHref, google })
     const generation = createSessionGeneration(db, schema, google, addresses?.addressHolder)
     const provider = providerComposition(
       opts.oidcProvider,
@@ -225,10 +216,7 @@ export function composeBetterAuth(
         createKitOrganizationPlugin(),
         ...provider.plugins,
         ...googleRedirectOnlyPlugins(google),
-        ...(addresses ? [addresses.plugin] : []),
-        ...(loginAddressProofs && emailPort && emailConfig
-          ? [loginAddressProofPlugin(loginAddressProofs, { db, emailPort, emailConfig, tokenHref })]
-          : []),
+        ...(addresses?.plugins ?? []),
         ...(emailPort && emailConfig
           ? [
               magicLink({

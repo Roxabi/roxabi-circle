@@ -1,5 +1,6 @@
 import type { CreateBetterAuthOpts } from '../better-auth-factory'
 import { betterAuthDrizzleSchema, withBetterAuthRelations } from '../better-auth-schema'
+import { pinLoginAddresses } from '../login-addresses/composition'
 import type { OidcProviderConfig } from '../oidc/oidc-config'
 import { withOptionalOidcSchema } from '../oidc/oidc-provider-schema'
 
@@ -28,6 +29,7 @@ export function readCallOptions(input: CreateBetterAuthOpts): CreateBetterAuthOp
     resetPasswordTokenExpiresIn: input.resetPasswordTokenExpiresIn,
     allowKitPlaceholderSecret: input.allowKitPlaceholderSecret,
     oidcProvider: pinProvider(input.oidcProvider),
+    loginAddresses: pinLoginAddresses(input.loginAddresses),
     emailPort: input.emailPort,
     emailConfig: input.emailConfig,
   } satisfies Record<keyof CreateBetterAuthOpts, unknown>

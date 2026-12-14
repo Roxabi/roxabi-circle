@@ -9,7 +9,8 @@ export const googleJwk = {
   use: 'sig',
 }
 
-export function googleIdToken(emailVerified: boolean) {
+/** A Google ID token signed by {@link googleJwk}; `claims` replace the default identity. */
+export function googleIdToken(emailVerified: boolean, claims: Record<string, unknown> = {}) {
   const now = Math.floor(Date.now() / 1000)
   const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url')
   const payload = `${encode({ alg: 'RS256', kid: googleJwk.kid, typ: 'JWT' })}.${encode({
@@ -22,6 +23,7 @@ export function googleIdToken(emailVerified: boolean) {
     email: 'google@example.test',
     email_verified: emailVerified,
     hd: 'example.test',
+    ...claims,
   })}`
   return `${payload}.${sign('RSA-SHA256', Buffer.from(payload), privateKey).toString('base64url')}`
 }
