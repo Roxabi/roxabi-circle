@@ -48,6 +48,11 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
   only to the current verified primary. Proof and recovery mail carry a `purpose` on
   `EmailPort.send`; neither purpose permits a send or changes transport restrictions.
 
+### CI
+
+- The Kit temporarily runs Chromium journeys on manual dispatch only. The clean quickstart
+  still runs on pushes to `main`. Product workflows are unchanged.
+
 ## unkillable-kit/v0.35.0 — 2026-12-14
 
 ### Authentication

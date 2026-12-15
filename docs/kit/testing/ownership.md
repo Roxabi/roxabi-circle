@@ -118,7 +118,7 @@ Console-mock compatibility covers spies created on the captured console method. 
 
 - **Overlay smoke (API + web already up):** `bun run test:e2e:design-system`.
 - **Full Kit suite:** `bun run test:e2e:ci` uses Chromium, Vite preview and a freshly migrated and seeded local D1. Failed browser journeys retain traces and screenshots.
-- **Phase 1:** `e2e.yml` runs only in Kit mode on pushes to `main` and on manual dispatch. The suite stays out of pull-request CI and `validate:full`.
+- **Kit only:** Dispatch `Kit browser E2E` for Chromium and quickstart. Pushes to `main` run quickstart only. No PR or `validate:full` gate.
 
 ### When product lands
 
