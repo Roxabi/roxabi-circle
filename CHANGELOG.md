@@ -4,6 +4,8 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 
 ## Unreleased
 
+## unkillable-kit/v0.36.0 — 2026-12-15
+
 ### Dependencies
 
 - Update Better Auth to 1.7.30 (go-silex/unkillable-kit#579). Better Auth's cookie and
