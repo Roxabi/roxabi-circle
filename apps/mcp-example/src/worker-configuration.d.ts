@@ -1,5 +1,5 @@
 /* eslint-disable */
-// Runtime types generated with workerd@1.20261207.1 2026-07-01 global_fetch_strictly_public,nodejs_compat
+// Runtime types generated with workerd@1.20261208.1 2026-07-01 global_fetch_strictly_public,nodejs_compat
 // Begin runtime types
 /*! *****************************************************************************
 Copyright (c) Cloudflare. All rights reserved.
