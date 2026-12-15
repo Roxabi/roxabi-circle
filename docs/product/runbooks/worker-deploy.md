@@ -2,14 +2,14 @@
 
 ## Live
 
-| | |
-|---|---|
-| Worker | `roxabi-circle` |
-| URL | https://circle.roxabi.dev |
-| Health | `GET /health` |
-| Interactions | `POST /interactions` |
-| Account | Mickael@bouly.io (`b5e90be971920ce406f7b679c4f1cd33`) |
-| CF token BW | `cloudflare/roxabi-live-build-token` |
+|              |                                                       |
+| ------------ | ----------------------------------------------------- |
+| Worker       | `roxabi-circle`                                       |
+| URL          | https://circle.roxabi.dev                             |
+| Health       | `GET /health`                                         |
+| Interactions | `POST /interactions`                                  |
+| Account      | Mickael@bouly.io (`b5e90be971920ce406f7b679c4f1cd33`) |
+| CF token BW  | `cloudflare/roxabi-live-build-token`                  |
 
 ## Deploy
 

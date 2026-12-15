@@ -8,15 +8,15 @@ import {
   BOTH_ORGS,
   enableFlowsForOrgs,
   expectError,
+  flowSessionCookie,
   insertTeamPlanAndRun,
-  login,
   MEMBER_EMAIL,
   ORG_ACME,
   STAFF_EMAIL,
   SUPER_EMAIL,
   seedFlowsApp,
   seedOperatorWriteOnAcme,
-} from './test/flows-fixture'
+} from './test/flows-fixture.test-support'
 import { workflowInstanceStub } from './test/memory-env'
 
 afterEach(() => {
@@ -44,7 +44,7 @@ function cancelUrl(runId: string) {
 async function publishQueued() {
   const { app, env, db } = await seedFlowsApp()
   await enableFlowsForOrgs(db, BOTH_ORGS)
-  const cookie = await login(app, env, STAFF_EMAIL)
+  const cookie = await flowSessionCookie(env, STAFF_EMAIL)
   const headers = sessionHeaders(cookie, ORG_ACME)
   const created = await app.request(
     '/api/flows/plans',
@@ -134,7 +134,7 @@ describe('POST /api/flows/runs/:id/cancel', () => {
     const before = await db.select().from(flowRuns).where(eq(flowRuns.id, runId)).all()
     expect(before[0]?.status).toBe('queued')
 
-    const memberCookie = await login(app, env, MEMBER_EMAIL)
+    const memberCookie = await flowSessionCookie(env, MEMBER_EMAIL)
     const member = await app.request(
       cancelUrl(runId),
       { method: 'POST', headers: sessionHeaders(memberCookie, ORG_ACME), body: '{}' },
@@ -146,6 +146,7 @@ describe('POST /api/flows/runs/:id/cancel', () => {
     const minted = await mintApiKey(db, 'user_staff', {
       organizationId: ORG_ACME,
       name: 'flows-sk-cancel',
+      scopes: ['read', 'write', 'admin'],
     })
     const sk = await app.request(
       cancelUrl(runId),
@@ -244,11 +245,12 @@ describe('POST /api/flows/runs/:id/cancel', () => {
     expect(row[0]?.status).toBe('cancelled')
   })
 
-  it('terminate throw still leaves cancelled and returns 200', async () => {
+  it('logs allowlisted diagnostics when terminate throws and still returns 200 with a cancelled run', async () => {
     const { app, env, db, headers, runId, getInstance } = await publishQueued()
     getInstance().terminate = vi.fn(async () => {
       throw new Error('workflow terminate down')
     })
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
     const res = await app.request(cancelUrl(runId), { method: 'POST', headers, body: '{}' }, env)
     expect(res.status).toBe(200)
     const body = (await res.json()) as { run: { status: string } }
@@ -256,6 +258,15 @@ describe('POST /api/flows/runs/:id/cancel', () => {
     expect(env.FLOW_RUN.get).toHaveBeenCalledWith(runId)
     const row = await db.select().from(flowRuns).where(eq(flowRuns.id, runId)).all()
     expect(row[0]?.status).toBe('cancelled')
+    expect(log.mock.calls.map(([line]) => JSON.parse(line))).toContainEqual({
+      level: 'error',
+      msg: 'flow_run_terminate_failed',
+      time: expect.any(String),
+      service: 'example-api',
+      component: 'flows-cancel',
+      runId,
+      orgId: ORG_ACME,
+    })
   })
 
   it('denies super_admin who is only an operator member and does not terminate', async () => {
@@ -271,7 +282,7 @@ describe('POST /api/flows/runs/:id/cancel', () => {
         createdAt: new Date(),
       })
       .run()
-    const superCookie = await login(app, env, SUPER_EMAIL)
+    const superCookie = await flowSessionCookie(env, SUPER_EMAIL)
     const res = await app.request(
       cancelUrl(runId),
       { method: 'POST', headers: sessionHeaders(superCookie, ORG_ACME), body: '{}' },

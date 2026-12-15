@@ -2,9 +2,10 @@ import { assertRateLimit } from '@kit/auth/repos/rate-limit'
 import { baUser, baVerification } from '@kit/auth/schema'
 import { createDb } from '@kit/db'
 import { eq } from 'drizzle-orm'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { createApp } from './app'
 import { schema } from './db/schema'
+import { emailConfig } from './lib/email-config'
 import { DEMO_EMAIL } from './services/auth'
 import { createSeededDemoApi } from './test/api-fixture'
 import { captureMail, expectTokenAbsentFromVerification } from './test/mail-capture'
@@ -37,6 +38,28 @@ async function userCountByEmail(db: ReturnType<typeof createDb>, email: string):
 }
 
 describe('magic link (B-magic go-silex/silex-boilerplate#59)', () => {
+  afterEach(() => vi.useRealTimers())
+
+  it('uses the recipient locale for authentication mail, not the request language', async () => {
+    const { app, env } = await seedEnv()
+    const mail = captureMail()
+    const locale = vi.spyOn(emailConfig, 'resolveRecipientLocale').mockReturnValue('en')
+    onTestFinished(() => locale.mockRestore())
+    const res = await app.request(
+      '/api/auth/sign-in/magic-link',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', Origin: ORIGIN, 'Accept-Language': 'fr' },
+        body: JSON.stringify({ email: DEMO_EMAIL, callbackURL: `${ORIGIN}/app` }),
+      },
+      env,
+    )
+    expect(res.status).toBeLessThan(400)
+    expect(locale).toHaveBeenCalledWith(DEMO_EMAIL)
+    expect(mail.message(DEMO_EMAIL).subject).toBe('Sign in — Kit Kit')
+    expect(mail.message(DEMO_EMAIL).text).toContain('You requested')
+  })
+
   it('request for known email returns success and stores a verification row', async () => {
     const { app, env, db } = await seedEnv()
     const before = await verificationCount(db)
@@ -60,63 +83,74 @@ describe('magic link (B-magic go-silex/silex-boilerplate#59)', () => {
     expect(after).toBeGreaterThan(before)
   })
 
-  it('verify known-email token sets session cookie and /api/me works', async () => {
-    const { app, env, db } = await seedEnv()
-    const mail = captureMail()
-    const sent = await app.request(
-      '/api/auth/sign-in/magic-link',
-      {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', Origin: ORIGIN },
-        body: JSON.stringify({
-          email: DEMO_EMAIL,
-          callbackURL: `${ORIGIN}/app`,
-        }),
-      },
-      env,
-    )
-    expect(sent.status, await sent.clone().text()).toBeLessThan(400)
+  it.each([undefined, 'true'] as const)(
+    'magic link opens a session with password opt-out %s',
+    async (mode) => {
+      const { app, env, db } = await createSeededDemoApi({
+        env: { ...BA_ENV, DISABLE_PASSWORD_AUTH: mode },
+        seed: { notes: false, environment: 'test' },
+      })
+      const mail = captureMail()
+      const sent = await app.request(
+        '/api/auth/sign-in/magic-link',
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', Origin: ORIGIN },
+          body: JSON.stringify({
+            email: DEMO_EMAIL,
+            callbackURL: `${ORIGIN}/app`,
+          }),
+        },
+        env,
+      )
+      expect(sent.status, await sent.clone().text()).toBeLessThan(400)
 
-    const link = mail.link(DEMO_EMAIL, 'Sign-in link')
-    expect(link.pathname).toBe('/api/auth/magic-link/verify')
-    const token = link.searchParams.get('token')
-    expect(token).toBeTruthy()
-    await expectTokenAbsentFromVerification(db, token!)
-    const evilLink = new URL(link)
-    evilLink.searchParams.set('callbackURL', 'https://evil.example/')
-    const evil = await app.request(
-      `${evilLink.pathname}${evilLink.search}`,
-      { headers: { Origin: ORIGIN } },
-      env,
-    )
-    expect(evil.status).toBe(403)
-    expect(evil.headers.get('set-cookie')).toBeNull()
-    const verifyPath = `${link.pathname}${link.search}`
+      const link = mail.link(DEMO_EMAIL, 'Sign-in link')
+      expect(link.pathname).toBe('/api/auth/magic-link/verify')
+      const token = link.searchParams.get('token')
+      expect(token).toBeTruthy()
+      await expectTokenAbsentFromVerification(db, token!)
+      const evilLink = new URL(link)
+      evilLink.searchParams.set('callbackURL', 'https://evil.example/')
+      const evil = await app.request(
+        `${evilLink.pathname}${evilLink.search}`,
+        { headers: { Origin: ORIGIN } },
+        env,
+      )
+      expect(evil.status).toBe(403)
+      expect(evil.headers.get('set-cookie')).toBeNull()
+      const verifyPath = `${link.pathname}${link.search}`
 
-    const verify = await app.request(
-      verifyPath,
-      {
-        method: 'GET',
-        headers: { Origin: ORIGIN },
-      },
-      env,
-    )
-    const location = verify.headers.get('location')
-    expect({ status: verify.status, location }).toEqual({ status: 302, location: `${ORIGIN}/app` })
-    const cookie = verify.headers.get('set-cookie') ?? ''
-    expect(cookie.toLowerCase()).toMatch(/httponly/)
-    expect(cookie).toMatch(/Path=\//i)
-    expect(cookie).toMatch(/SameSite=Lax/i)
+      const verify = await app.request(
+        verifyPath,
+        {
+          method: 'GET',
+          headers: { Origin: ORIGIN },
+        },
+        env,
+      )
+      const location = verify.headers.get('location')
+      expect({ status: verify.status, location }).toEqual({
+        status: 302,
+        location: `${ORIGIN}/app`,
+      })
+      const cookie = verify.headers.get('set-cookie') ?? ''
+      expect(cookie.toLowerCase()).toMatch(/httponly/)
+      expect(cookie).toMatch(/Path=\//i)
+      expect(cookie).toMatch(/SameSite=Lax/i)
 
-    const me = await app.request('/api/me', { headers: { cookie, Origin: ORIGIN } }, env)
-    expect(me.status).toBe(200)
-    const meBody = (await me.json()) as { subject?: string }
-    expect(meBody.subject).toBeTruthy()
-    const replay = await app.request(verifyPath, { headers: { Origin: ORIGIN } }, env)
-    expect(replay.status).toBe(302)
-    expect(new URL(replay.headers.get('location')!).searchParams.get('error')).toBe('INVALID_TOKEN')
-    expect(replay.headers.get('set-cookie')).toBeNull()
-  })
+      const me = await app.request('/api/me', { headers: { cookie, Origin: ORIGIN } }, env)
+      expect(me.status).toBe(200)
+      const meBody = (await me.json()) as { subject?: string }
+      expect(meBody.subject).toBeTruthy()
+      const replay = await app.request(verifyPath, { headers: { Origin: ORIGIN } }, env)
+      expect(replay.status).toBe(302)
+      expect(new URL(replay.headers.get('location')!).searchParams.get('error')).toBe(
+        'INVALID_TOKEN',
+      )
+      expect(replay.headers.get('set-cookie')).toBeNull()
+    },
+  )
 
   it('request for unknown email does not create a user when signup disabled', async () => {
     const { app, env, db } = await seedEnv()
@@ -141,6 +175,9 @@ describe('magic link (B-magic go-silex/silex-boilerplate#59)', () => {
   })
 
   it('magic-link path is rate-limited by the kit BA throttle', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(Date.UTC(2026, 0, 1, 0, 1))
+
     const app = createApp()
     const env = createMemoryEnv(BA_ENV)
     const db = createDb(env.DB as unknown as D1Database, schema)
@@ -167,6 +204,9 @@ describe('magic link (B-magic go-silex/silex-boilerplate#59)', () => {
   })
 
   it('magic-link/verify path is rate-limited by the kit BA throttle', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(Date.UTC(2026, 0, 1, 0, 1))
+
     const app = createApp()
     const env = createMemoryEnv(BA_ENV)
     const db = createDb(env.DB as unknown as D1Database, schema)

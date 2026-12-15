@@ -3,25 +3,342 @@
 ## Always on (default)
 
 - **Structured logs** via `@kit/core` `createLogger` / `child({ requestId })`
-- Cloudflare Workers Logs: `[observability] enabled = true` + `head_sampling_rate = 1` (every invocation) in `apps/example-api/wrangler.toml` and `apps/mcp-example/wrangler.toml`; JSON lines from `createLogger` are indexed there
+- Cloudflare Workers Logs: `starter-api`, `example-api` and `mcp-example` enable them in Wrangler; JSON lines from `createLogger` are indexed there. `starter-api` also enables Cloudflare Workers traces.
 - `x-request-id` + body `requestId` on API errors
 - `createBetterAuth` leaves Better Auth's default `warn` threshold in place and emits fixed `library_event` severity events rather than library messages, arguments or errors: database errors can contain bound credentials. Its HTTP handler and `fetch` alias also emit fixed `handler_exception` or `server_error_response` events for failures.
 
-Better Auth 1.7.14's router otherwise forwards non-API errors to Better Call, which logs the raw error independently of the Better Auth logger. The factory requests propagation and converts non-API handler exceptions to an empty 500; this also converts exceptions before the router that previously propagated. API errors and returned responses retain their behavior. Diagnostic causes are intentionally lost.
+Better Auth 1.7.14's router otherwise forwards non-API errors to Better Call, which logs the raw error independently of the Better Auth logger.
+The factory requests propagation and converts non-API handler exceptions to an empty 500; this also converts exceptions before the router that previously propagated. API errors and returned responses retain their behavior. Diagnostic causes are intentionally lost.
 
 This protects only this factory's Better Auth logger and HTTP handler paths. It does not sanitize direct `auth.api` callers, other App or library sinks, HTTP response bodies, Cloudflare serialization or independently constructed Better Auth instances; each remains its owner's responsibility.
 
-`[observability]` is a non-inheritable wrangler key: `example-api` repeats it under `[env.production.observability]` (the deployed Worker). `mcp-example` has no `[env.*]`. `example-web` is a Pages project of static assets (`pages_build_output_dir`, no Worker code or Pages Functions): nothing runs server-side to log, so it carries no `[observability]`. Lower `head_sampling_rate` (0–1) per product if volume or cost requires it.
+## Starter Worker configuration
+
+[`apps/starter-api/wrangler.toml`](../../apps/starter-api/wrangler.toml) has only the top-level environment. It enables observability, Workers Logs and Workers traces explicitly, and sets `redact_query_string = true`.
+
+Wrangler inherits `[observability]` as a whole. A named environment without its own block uses the top-level block unchanged. A named environment with `[env.<name>.observability]` replaces the entire block, including `logs`, `traces` and `redact_query_string`; Wrangler does not merge fields.
+
+When adding a named environment to a Product copied from the starter, repeat the complete block in that environment. For example, for `staging`:
+
+```toml
+[env.staging.observability]
+enabled = true
+redact_query_string = true
+
+[env.staging.observability.logs]
+enabled = true
+
+[env.staging.observability.traces]
+enabled = true
+```
+
+Products may set `head_sampling_rate` (0–1) for logs and traces separately. `example-api` repeats its logs configuration under `[env.production.observability]`; `mcp-example` has no named environments. Static `example-web` has no Worker observability block.
+
+Keep `redact_query_string = true` in every deployed observability block that enables traces. This setting removes query strings from request URLs in Cloudflare logs and traces. It does not redact URL paths, headers, cookies, bodies, application log messages or custom span attributes.
+
+For Products using Kit password-reset emails, links sent before the Kit moved reset tokens from paths to queries can still expose a path token. Wait for those links to expire before enabling traces (one reset-token lifetime, one hour by default).
+
+## Verify D1 placement
+
+1. Identify the production D1 primary location, for example from a baseline D1 read span with
+   `served_by_primary = true`. A D1 creation location hint is not proof of the primary's location.
+   In the Product API's Wrangler config, set `[env.production.placement]` `region` (or
+   `[placement]` if deploying the top-level config) to the supported `provider:region` nearest
+   that primary. A [placement hint](https://developers.cloudflare.com/workers/configuration/placement/#specify-a-cloud-region)
+   targets a nearby Cloudflare data center; it does not move D1 or pin the Worker to an exact colo.
+2. After the change goes live, send an authorized request that makes a representative read
+   against the production D1 binding. Open the read span in [Workers traces](https://developers.cloudflare.com/workers/observability/traces/).
+   Check that `cloudflare.d1.response.served_by_primary` is `true` and
+   `cloudflare.d1.response.served_by_colo` matches the known primary colo. Compare it with
+   `cloudflare.colo` on the invocation span: the D1 value alone says where the query ran,
+   not where the Worker ran.
+3. If the exact colo is missing, record it as unverified. With `served_by_primary = true`, the
+   [documented `cloudflare.d1.response.served_by_region`](https://developers.cloudflare.com/workers/observability/traces/spans-and-attributes/#d1)
+   can corroborate the primary region, not exact colocation. Compare D1 span durations on
+   equivalent reads before and after to measure latency; SQL execution time excludes network
+   time. Do not rely on the `cf-placement` header.
+
+## Production alerts
+
+The [dedicated alerts Worker](./architecture/adr/0028-production-alerts-heartbeat.md) evaluates
+Cloudflare Analytics every 15 minutes when the Product enables its Cron Trigger. It is separate
+from the monitored API, application Notifications and [Deploy verify](./deploy-verify.md). It
+does not call target Workers or bind to a database. An external monitor detects missing
+successful evaluations even when the Worker cannot report its own failure.
+
+| Signal                 | Default trigger per target                                                                                                                                                                                                                           |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Worker HTTP errors     | At least 5 invocation responses with HTTP status 500–599, including normal returns of 503. The invocation outcome is not the HTTP status.                                                                                                            |
+| D1 overload or reset   | At least one retained Worker log containing a [documented D1 overload or reset](https://developers.cloudflare.com/d1/observability/debug-d1/#list-of-d1_errors), including the CPU and memory reset messages.                                        |
+| Expensive D1 statement | At least 100,000 rows read **or** 250 ms on average per statement in [D1 query analytics](https://developers.cloudflare.com/d1/observability/find-expensive-queries/). The two maxima are checked separately and can come from different statements. |
+
+The default window is 20 minutes, ending two minutes before the scheduled UTC time, even if the
+Worker starts late. The GitHub adapter uses its actual start time and only reads telemetry.
+In the Worker, multiple breaches produce one Slack post; no breach produces no post. A failed
+source does not suppress a confirmed breach from another read, but any failed read or
+unconfirmed Slack post fails the evaluation. Alerts and application errors omit account and
+database IDs, secrets, SQL, request URLs, log messages and raw provider responses.
+
+### Configure the Product
+
+1. In `config/product/production-alerts.json`, declare the production Worker names and database
+   IDs. The names and IDs below are fixtures; keep the account ID and credentials out of the
+   file. Both the Worker and GitHub use this one source of targets and thresholds.
+
+   ```json
+   {
+     "targets": {
+       "workers": [{ "name": "example-api-production", "label": "API" }],
+       "databases": [{ "id": "00000000-0000-0000-0000-000000000001", "label": "Primary database" }]
+     },
+     "thresholds": {
+       "http5xx": 5,
+       "d1RowsRead": 100000,
+       "d1DurationMs": 250,
+       "windowMinutes": 20
+     }
+   }
+   ```
+
+   Each target list must contain one to five distinct resources; use the actual deployed Worker
+   script name (including any environment suffix). Labels are short, non-sensitive Slack labels,
+   unique within a list: 1–40 ASCII letters, digits, spaces or hyphens, beginning with a letter.
+   Omit `thresholds` or any of its keys to use the defaults. Values are integers: `windowMinutes`
+   20–60, `http5xx` 1–1,000,000, `d1RowsRead` 1–JavaScript's maximum safe integer, and
+   `d1DurationMs` 1–60,000.
+2. Enroll a separate Product-owned `apps/<product>-alerts/` workspace with App tests, typecheck,
+   coverage and its own App-root Wrangler configuration. Point `main` at a local entry file:
+
+   ```ts
+   import { scheduled as runScheduled } from '@kit/production-alerts'
+
+   const scheduled: typeof runScheduled = (controller, env) => runScheduled(controller, env)
+   export default { scheduled }
+   ```
+
+   Do not depend on a Kit App. Do not configure HTTP routes, `workers.dev`, previews or app
+   bindings; set `workers_dev = false`, `preview_urls = false`, and keep outbound traces off.
+   Declare `SLACK_CHANNEL_BUGS_ALERT` as the non-production channel ID for commissioning.
+   Set `[triggers] crons = []` initially; the commissioned schedule is `["*/15 * * * *"]` (UTC).
+3. Use the Product's CI-gated build/deploy command, not the monitored App's deploy. From the
+   repository root, read the binding value with the Kit validator and stop on failure:
+
+   ```sh
+   config=$(bun --no-env-file --config=config/kit/bunfig.gates.toml --no-install \
+     scripts/kit/production-alerts-config.ts) || exit 1
+   ```
+
+   Pass `--var "PRODUCTION_ALERTS_CONFIG:$config"` as one argument to the installed Wrangler
+   `deploy` command for this App, together with the Product's usual config, environment and
+   version tag options. In CI, use `--dry-run` to bundle without deploying. Do not paste the JSON
+   into Wrangler config or store it as a secret. The helper validates the checked-in file; it
+   does not need runtime credentials.
+4. Provision the following secrets on **this Worker** for the selected Deployment. Do not
+   paste values into diagnostic output, source files, command arguments or public evidence.
+   - `PRODUCTION_ALERTS_CF_ACCOUNT_ID`, `PRODUCTION_ALERTS_CF_TOKEN`: one account and a
+     dedicated read-only Analytics token. `Account Analytics Read` is the documented grant
+     for D1. Qualify Workers Logs SQL with the same token; [Workers Metadata Read-Only](https://developers.cloudflare.com/workers/authorization/workers/)
+     is documented for observability, but the [SQL API prerequisites](https://developers.cloudflare.com/analytics/sql-api/get-started/#prerequisites)
+     do not specify a universal grant or plan for this dataset. Do not grant Observability Write,
+     Workers Editor, D1 write or general deploy access.
+   - `SLACK_FLINT_BOT_TOKEN`: for live Worker runs only; `chat:write` and access to the configured channel, no read scopes.
+   - `PRODUCTION_ALERTS_HEARTBEAT_URL`: HTTPS ingestion restricted to one monitor; some services
+     also allow start, fail or log pings via this URL. Do not use a project-wide key or management
+     URL. Keep the whole URL, including its path, out of logs and outbound traces.
+
+5. Configure the external monitor outside Cloudflare and GitHub. Give it the same UTC Cron
+   schedule, five minutes of grace, no missed-period tolerance and a notification channel
+   independent of Cloudflare, GitHub and this Slack bot.
+
+### Qualify and switch writers
+
+1. **Qualify.** Confirm the provider reads below with the read-only token. In a separate test
+   check, omit one ping between two on-time pings. The independent channel must report the
+   miss by the next scheduled tick, including the service's polling and notification delay.
+   Measure from the omitted UTC slot to receipt on the independent channel, not from the
+   last ping or the opening of the provider incident.
+   For a [last-receipt timer](https://healthchecks.io/docs/configuring_checks/#simple-schedules),
+   the observed overdue time is `last receipt + period + grace + detection delay`.
+   Passing the next-tick test does not make that timer UTC-aligned as required by D2; see
+   [go-silex/unkillable-kit#489](https://github.com/go-silex/unkillable-kit/issues/489).
+2. **Commission.** Use the intended monitor with no earlier pings and no other sender.
+   Before enabling Cron with the non-production Slack destination, record the
+   first expected UTC tick and its five-minute grace deadline. Allow for [Cron propagation](https://developers.cloudflare.com/workers/configuration/cron-triggers/#2-update-configuration).
+   Confirm that the monitor is `up` from the receipt for **that first tick** by the deadline.
+   A later ping, or only an HTTP success, does not pass enrollment. If the deadline is missed,
+   do not switch to this Worker. If a Product still inherits scheduled GitHub runs, leave
+   the legacy sender in place or restore it if it was already disabled. Observe two
+   consecutive successful evaluations and monitor receipts. Stop Cron with the monitor still
+   armed, allow for disable propagation, and verify an alert from the first observed missed
+   tick by its next scheduled tick. Restore Cron and verify recovery.
+   For each expected tick, correlate both Cloudflare invocation reads below with the external
+   monitor's state and receipt evidence. Attribute a receipt only when the controlled run
+   rules out other pings, including late arrivals from earlier ticks. If the receipt cannot
+   be attributed, commissioning is unverified; do not switch to this Worker.
+3. **Switch.** After commissioning, if the Product still inherits the legacy schedule, switch
+   **before** inheriting its removal: set the effective legacy `PRODUCTION_ALERTS_ENABLED` to
+   `false` (deleting a repository variable can expose an organization default of `true`) and
+   verify all pending, queued or running legacy workflow runs and jobs are terminal.
+   Then switch the Worker's Slack destination to production. Keep Cron and the monitor in place.
+   Verify the first production receipts and Slack posting using controlled evidence; a heartbeat
+   does not verify the Slack destination. Do not replay old scheduled runs. On a Product still
+   carrying the legacy schedule, stop and drain production Worker writes before re-enabling
+   the legacy sender during a pre-retirement rollback.
+4. **Retire.** The Kit removed the GitHub schedule after live verification, in a separate
+   change. Inheriting that change does not enroll a Worker. A Product that still relies on
+   the legacy sender will lose production alerts unless its Worker is in service before
+   it upgrades. Do not restore scheduled GitHub runs as an automatic fallback.
+
+### Upgrade from scheduled GitHub alerts
+
+If you still rely on the scheduled GitHub workflow, do not upgrade directly to the release
+that removes it. If your inherited version predates the dedicated Worker, first take the
+`unkillable-kit/v0.27.3` pin, which has both the Worker Package and the old sender.
+`kit-upgrade` follows `upstream/main` and cannot select a tag. On a clean Product upgrade
+branch that already shares the Kit history, fetch and verify the exact intermediate commit:
+
+```sh
+git fetch upstream refs/tags/unkillable-kit/v0.27.3 &&
+  tip=$(git rev-parse --verify 'FETCH_HEAD^{commit}') &&
+  test "$tip" = c1a25ffd5b0c7e3590a5ef34d08a4693ae836bfc
+```
+
+Stop if any command fails. Use that `$tip` in the
+[manual Kit merge procedure](./product-consumer-contract.md#pulling-kit-upgrades) instead of
+`upstream/main`: apply its credential-pin and ignored-file preflights, start the merge with
+`git -c rerere.enabled=false merge --no-ff --no-commit --no-overwrite-ignore "$tip"` (also pass
+`-X no-renames` if you declare omitted Kit Apps), and record `$tip` as `upstreamCommit` in
+`config/product/inheritance.json`. Follow the same procedure for omissions, the Product lockfile
+and `LICENSE`, validation, review and release. Do not repoint `upstream/main`.
+
+With the Worker Package available, [configure](#configure-the-product) and
+[commission the Worker and switch writers](#qualify-and-switch-writers). Only after the
+Worker is in service and the legacy writer is drained should you inherit the removal.
+Keep the effective legacy `PRODUCTION_ALERTS_ENABLED` permanently `false` or unset after
+the handoff; ensure no organization default sets it to `true`. GitHub allows
+[reruns at the original commit and ref for up to 30 days](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs).
+Removing the trigger does not rewrite those runs. When GitHub evaluates the old job's
+[`if` with the effective configuration variables](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#vars-context),
+it still checks the legacy gate, not the qualification gate. Do not replay old runs.
+
+### Run a manual qualification
+
+After confirming the inherited **Production alerts** workflow is dispatch-only, set the
+effective `PRODUCTION_ALERTS_QUALIFICATION_ENABLED` to `true` and dispatch it on the default
+branch. This variable gates only the new manual job and does not control the Worker. Provide
+separate, read-only qualification credentials as Actions secrets (`PRODUCTION_ALERTS_CF_ACCOUNT_ID`
+and `PRODUCTION_ALERTS_CF_TOKEN`). The dry run reads telemetry with no live input, Slack
+credentials, Slack post or heartbeat.
+
+### Disable production alerts
+
+After retirement, remove the Worker's Cron Trigger through the Product's normal release
+path (`[triggers] crons = []`). Allow disable propagation and confirm that no new
+invocations start and all in-flight invocations have ended. For an intentional pause,
+coordinate silencing the external monitor so it does not page on the planned gap;
+re-arm it and verify recovery on resumption. Set `PRODUCTION_ALERTS_QUALIFICATION_ENABLED`
+to `false` to disable manual GitHub qualification separately. Leave the legacy gate off.
+
+### Qualify the provider reads
+
+Use the intended account, plan and dedicated read-only token. Run the checks privately against
+known retained telemetry; do not generate an outage or include any raw response in a public
+record. A successful empty SQL response does not qualify a signal.
+
+1. **Worker HTTP status.** Inspect `logs.workersLogs` with
+   [dataset and attribute discovery](https://developers.cloudflare.com/analytics/sql-api/datasets/#discover-datasets).
+   In a bounded window, compare the SQL results with an independent record of known 2xx
+   and returned 5xx from the target Worker. Confirm SQL `logType` is `cf-worker-event`
+   and use the numeric flat key `attributes['$workers.event.response.status']`.
+   [Query Builder](https://developers.cloudflare.com/workers/observability/query-builder/#example-composing-a-query)
+   documents the status key and [Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/#invocation-logs)
+   documents the invocation marker; neither documents their exact SQL mapping.
+   Bound numeric status comparisons can return no rows. Use literal status bounds and confirm a
+   2xx-only control window counts zero 5xx responses. Discover the `requestId` column with SQL
+   introspection and verify its values on opt-in; `attributes['$metadata.requestId']` may be null.
+   [SQL aggregate `DISTINCT`](https://developers.cloudflare.com/analytics/sql-api/sql-reference/functions/#distinct-aggregates)
+   is not supported on adaptively sampled datasets other than Workers Analytics Engine.
+   On an unsampled Workers Logs result, group the same 5xx filter by `requestId` with `COUNT(*)`
+   and confirm a maximum of one row per request. Match each group to a separately confirmed
+   5xx. Run the evaluator's [per-Worker 5xx query](../../packages/production-alerts/src/workers.ts)
+   over that same window and compare its total with the independent record. Mark the count-once
+   check unverified for a sampled or truncated result, a missing ID or a mismatch.
+2. **D1 overload or reset.** Confirm the grouped `message` filter counts a retained D1
+   overload or reset when previous evidence is available. If there is none, mark that live
+   signal unverified; local fixtures cover the documented signatures. D1 metrics do not
+   record requests that fail before SQL starts.
+3. **D1 query analytics.** Observe when a known executed statement appears in `events.d1Queries`
+   for the target database. Measure ingestion lag and increase `thresholds.windowMinutes`
+   when it requires more overlap. A statement that never appears is unverified, not cheap or absent.
+4. **Cron invocations.** Use the [read-only Analytics token](https://developers.cloudflare.com/analytics/graphql-api/getting-started/authentication/api-token-auth/)
+   and [GraphQL schema discovery](https://developers.cloudflare.com/analytics/graphql-api/features/discovery/introspection/)
+   to check both [invocation datasets](https://developers.cloudflare.com/data-localization/metadata-boundary/graphql-datasets/).
+   Read `scheduledDatetime`, `scriptName` and `status` from `workersInvocationsScheduled`;
+   a new Worker can appear as `__unknown__` on its first ticks
+   ([qualification](https://github.com/go-silex/unkillable-kit/issues/490)).
+   Do not assign an unnamed row to the Worker by time alone.
+   In [`workersInvocationsAdaptive`](https://developers.cloudflare.com/analytics/graphql-api/tutorials/querying-workers-metrics/),
+   filter by the deployed `scriptName`, select Cron invocations (`eventType: "cron"`),
+   and read `status` by `datetimeMinute` and `scriptVersion` with `avg.sampleInterval`
+   for every returned group.
+   The [runtime waits](https://developers.cloudflare.com/workers/runtime-apis/handlers/scheduled/#methods)
+   for the promise returned by the App's `scheduled` handler.
+   For an invocation identified as running the Kit handler, `success` implies the heartbeat
+   endpoint returned `2xx` because [`postHeartbeat`](../../packages/production-alerts/src/index.ts)
+   rejects any non-`2xx`. A `2xx` does not prove a recorded receipt or slot attribution:
+   some providers [return `200` for ignored pings](https://healthchecks.io/docs/http_api/#success-uuid).
+
+If Workers Logs SQL returns 403 or does not expose a compatible schema, leave the monitor
+disabled until qualified. For an independent, read-only HTTP check, operators can configure a
+[zone analytics query](https://developers.cloudflare.com/analytics/graphql-api/tutorials/end-customer-analytics/)
+on `httpRequestsAdaptiveGroups` with `Zone Analytics Read`, filtering
+`edgeResponseStatus` to 500–599 and `clientRequestHTTPHost` to the Worker's custom host. This
+counts edge responses, not Worker invocations, and cannot diagnose D1 overload or resets.
+The evaluator does not silently substitute this weaker signal.
+
+### Cost and known limits
+
+- Each run uses two grouped Workers Logs queries and two small D1 analytics queries per
+  configured database (12 Cloudflare requests maximum, no application or binding requests)
+  and at most one Slack call. The SQL API's rate, scan and dataset limits vary. The Worker
+  sends one empty HTTPS `POST` only after a complete success (including a clean result with
+  no breaches), with no redirects or retries. It yields to the event loop, checks its observable
+  clock against the five-minute deadline, and stops waiting when that budget expires. Timeout,
+  failure and non-`2xx` are failed invocations. Dry runs and evaluation errors never send a heartbeat.
+- The monitor detects missing completion signals, not every missed telemetry record. It does
+  not backfill, identify the cause of an outage or assign delayed receipts to exact slots.
+  The Worker's clock can lag between I/O events, so the send check is not a hard wall-clock
+  guarantee. Stopping cannot retract a ping already in flight; a late receipt can hide a miss.
+  A slow external provider or channel can exceed the qualified reporting bound.
+- Even a low-volume [`workersInvocationsAdaptive` query can be sampled](https://developers.cloudflare.com/analytics/graphql-api/sampling/).
+  Its rows can be absent and `sum.requests` can be extrapolated; neither that dataset nor
+  `workersInvocationsScheduled` alone proves a missed tick, and the adaptive count is not
+  an exact invocation count.
+- GitHub uses runner minutes only for enabled manual qualifications, not on a recurring
+  schedule. The Worker can repeat a breach from overlapping windows. There is no stored
+  cursor, cooldown or delivery retry.
+- Logs can be sampled, truncated or absent, and catch paths can hide a D1 error. The HTTP
+  signal requires Workers Logs and invocation logs; full head sampling provides the most
+  coverage. Requests rejected before the Worker, and logs outside its retention, are not seen.
+- D1 analytics are separately sampled and can lag. A known executed statement can be absent
+  from a window; sampling, ingestion and filtering can each cause that. Averages can hide
+  outliers, and an overload can precede the early-warning post. SQL duration is not time spent
+  connecting to or waiting for D1. This monitor does not claim uptime or outage prevention.
+
+**Proof:** `bun run test:production-alerts` exercises the no-install CLI. Package tests cover
+the evaluator and scheduled heartbeat against controlled provider responses. `bun run kit:outer-proof`
+exercises a separate synthetic Product App with all Kit Apps absent. None of these proofs
+qualifies a live account, dataset, Cron schedule, Slack destination or external channel.
 
 ## Product options (env-guarded — not shipped by the kit)
 
 Status `option produit` in [`stack.md`](./standards/stack.md) § I: the kit ships no SDK, dependency or wiring for these.
 
-| Need | Tool | Notes |
-|------|------|--------|
-| Error tracking | Sentry (or GlitchTip) | Wire SDK only when `SENTRY_DSN` set |
-| Aggregated logs + uptime | Better Stack | Prod optional |
-| Product analytics | PostHog | Only if real product events |
+| Need                     | Tool                  | Notes                               |
+| ------------------------ | --------------------- | ----------------------------------- |
+| Error tracking           | Sentry (or GlitchTip) | Wire SDK only when `SENTRY_DSN` set |
+| Aggregated logs + uptime | Better Stack          | Prod optional                       |
+| Product analytics        | PostHog               | Only if real product events         |
 
 Web analytics (Plausible) is deferred: opt-in hub, no phone-home default; an env-gated snippet is allowed only if a public SPA enters the hub. See the [stack standard](./standards/stack.md) for deferred choices.
 

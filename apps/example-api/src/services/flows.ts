@@ -10,6 +10,7 @@ import {
   parseRunnerView,
   readRunRollup,
 } from '@kit/flows'
+import * as flowsRepo from '@kit/flows/repos'
 import type { DrizzleD1Database } from 'drizzle-orm/d1'
 import type { schema } from '../db/schema'
 import type { Env } from '../env'
@@ -19,7 +20,6 @@ import {
   setEnabledBodySchema,
 } from '../lib/flows-body-schemas'
 import { dogfoodToolRegistry } from '../lib/flows-dogfood'
-import * as flowsRepo from '../repos/flows'
 import { allowedModelsForPlan, mintGrantForOrg } from './flows-grant'
 import { insertOrMatchPlanVersion } from './flows-plan-version'
 
@@ -28,10 +28,6 @@ type PlanRow = typeof import('../db/schema').flowPlans.$inferSelect
 type RunRow = typeof import('../db/schema').flowRuns.$inferSelect
 
 const log = createLogger({ service: 'example-api', component: 'flows' })
-
-function errorMessage(err: unknown): string {
-  return err instanceof Error ? err.message : String(err)
-}
 
 function toPublicPlan(row: PlanRow) {
   return {
@@ -213,22 +209,15 @@ async function failWorkflowCreate(
   db: Db,
   runId: string,
   orgId: string,
-  err: unknown,
+  requestId: string,
 ): Promise<never> {
-  log.error('flow_run_create_failed', {
-    runId,
-    orgId,
-    error: errorMessage(err),
-  })
+  const diagnostics = { requestId, runId, orgId, code: 'WORKFLOW_CREATE_FAILED' }
+  log.error('flow_run_create_failed', diagnostics)
   let marked = false
   try {
     marked = await flowsRepo.markQueuedRunCreateFailed(db, { id: runId, orgId })
-  } catch (markErr) {
-    log.error('flow_run_mark_create_failed', {
-      runId,
-      orgId,
-      error: errorMessage(markErr),
-    })
+  } catch {
+    log.error('flow_run_mark_create_failed', diagnostics)
     throw AppError.internal()
   }
   if (!marked) {
@@ -246,6 +235,7 @@ export async function createRun(
   env: Pick<Env, 'FLOW_RUN' | 'FLOW_ALLOWED_MODELS'>,
   input: {
     orgId: string
+    requestId: string
     planId: string
     subject: string
     orgRole: string | null | undefined
@@ -292,8 +282,8 @@ export async function createRun(
   }
   try {
     await env.FLOW_RUN.create({ id: runId, params: { runId, orgId: input.orgId } })
-  } catch (err) {
-    await failWorkflowCreate(db, runId, input.orgId, err)
+  } catch {
+    await failWorkflowCreate(db, runId, input.orgId, input.requestId)
   }
   return { id: runId, status: 'queued' as const }
 }

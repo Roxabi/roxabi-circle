@@ -10,12 +10,18 @@ export type {
   DeliveryAdmissionWriteResult,
   RecordDeliveryAdmissionObservationInput,
 } from './repos/admission-types'
-export { admitNotifications } from './repos/admit'
+export type { AdmitPlan, AdmitStatementKind } from './repos/admit'
+export {
+  admitNotifications,
+  interpretAdmitResults,
+  planAdmitNotifications,
+} from './repos/admit'
 export {
   finishDelivery,
   loadDelivery,
   recordAttempt,
   recordRetryableFailure,
+  recordRetryDeadline,
 } from './repos/deliveries'
 export {
   createDestination,
@@ -23,6 +29,7 @@ export {
   listDestinations,
   updateDestinationSelector,
 } from './repos/destinations'
+export type { InboxReadSelection } from './repos/inbox'
 export { countUnread, hasInboxNotification, listInbox, markRead } from './repos/inbox'
 export { listDeliveryMetadata, listDeploymentFailures } from './repos/metadata'
 export { type ResolvePredicates, resolveNotifications } from './repos/resolve'

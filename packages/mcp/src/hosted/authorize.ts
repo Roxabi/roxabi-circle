@@ -5,27 +5,24 @@ import {
   CimdFetchError,
   type OAuthHelpers,
 } from '@cloudflare/workers-oauth-provider'
-import type { McpIdentity, McpIdentityPort } from '../identity'
-import {
-  clearConsentCookie,
-  consentHtml,
-  consentPageHeaders,
-  putConsent,
-  readConsent,
-  sameToken,
-} from './consent'
-import type { ConsentPolicy, ConsentPresentation, HostedMcpEnv } from './env'
+import type { AttestedMcpIdentity, McpIdentityPort } from '../identity'
+import { clearConsentCookie, consentResponse, putConsent, readConsent, sameToken } from './consent'
+import type { ConsentPolicy, HostedMcpEnv } from './env'
+import { waitForGrantWriteWindow } from './grant-write-window'
 import { grantedScope, isUrlClientId, shouldAutoApproveConsent } from './host-policy'
 import { grantMetadata, normalizeIdentity } from './identity-props'
+import type { ResolvedConsentPresentation } from './presentation'
 import { isProductRegistered } from './product-registered'
 
 export type AuthorizeEnv = HostedMcpEnv & { OAUTH_PROVIDER: OAuthHelpers }
 
 export type AuthorizeDeps = {
   identityPort: McpIdentityPort
+  /** `null` admits: the account is live and `credentialGeneration` is still its current one. */
+  accountAdmission: (userId: string, credentialGeneration: number) => Promise<Response | null>
   apiBaseUrl: string
   consent: ConsentPolicy
-  consentPresentation?: ConsentPresentation
+  consentPresentation?: ResolvedConsentPresentation
 }
 
 function authorizationErrorResponse(
@@ -61,7 +58,7 @@ async function completeAs(
   env: AuthorizeEnv,
   request: AuthRequest,
   scope: string[],
-  identity: McpIdentity,
+  identity: AttestedMcpIdentity,
   headers?: Record<string, string>,
 ): Promise<Response> {
   let redirectTo: string
@@ -77,10 +74,17 @@ async function completeAs(
     if (error instanceof AuthorizationError) return authorizationErrorResponse(error, headers)
     throw error
   }
+  // The provider has finished writing the grant. Leave a full KV write window
+  // before the client can exchange the code and update the same record.
+  await waitForGrantWriteWindow()
   return new Response(null, { status: 302, headers: { ...headers, location: redirectTo } })
 }
 
-async function handleConsentPost(request: Request, env: AuthorizeEnv): Promise<Response> {
+async function handleConsentPost(
+  request: Request,
+  env: AuthorizeEnv,
+  deps: AuthorizeDeps,
+): Promise<Response> {
   const consent = await readConsent(env.OAUTH_KV, request)
   if (!consent) {
     return new Response('Invalid or expired consent', { status: 401 })
@@ -89,6 +93,11 @@ async function handleConsentPost(request: Request, env: AuthorizeEnv): Promise<R
   if (!(form && sameToken(String(form.get('csrf') ?? ''), consent.csrf))) {
     return new Response('Invalid consent CSRF', { status: 400 })
   }
+  const refused = await deps.accountAdmission(
+    consent.identity.userId,
+    consent.identity.credentialGeneration,
+  )
+  if (refused) return refused
   // Best effort: KV has no atomic take, so a replay inside its visibility window
   // can complete again — for this same request, which only its PKCE holder redeems.
   await env.OAUTH_KV.delete(consent.key)
@@ -104,8 +113,8 @@ async function renderConsentPage(
   env: AuthorizeEnv,
   oauthRequest: AuthRequest,
   scope: string[],
-  identity: McpIdentity,
-  presentation?: ConsentPresentation,
+  identity: AttestedMcpIdentity,
+  presentation?: ResolvedConsentPresentation,
 ): Promise<Response> {
   const client = await env.OAUTH_PROVIDER.lookupClient(oauthRequest.clientId)
   const { csrf, cookie } = await putConsent(env.OAUTH_KV, new URL(request.url), {
@@ -113,7 +122,8 @@ async function renderConsentPage(
     request: oauthRequest,
     scope,
   })
-  const html = consentHtml({
+  return consentResponse({
+    cookie,
     clientName: client?.clientName ?? '',
     clientId: oauthRequest.clientId,
     redirectUri: oauthRequest.redirectUri,
@@ -121,7 +131,6 @@ async function renderConsentPage(
     csrf,
     ...(presentation ? { presentation } : {}),
   })
-  return new Response(html, { status: 200, headers: consentPageHeaders(cookie) })
 }
 
 /**
@@ -171,7 +180,7 @@ export async function handleAuthorize(
   env: AuthorizeEnv,
   deps: AuthorizeDeps,
 ): Promise<Response> {
-  if (request.method === 'POST') return handleConsentPost(request, env)
+  if (request.method === 'POST') return handleConsentPost(request, env, deps)
   if (request.method !== 'GET') {
     return new Response('Method not allowed', { status: 405, headers: { allow: 'GET, POST' } })
   }
@@ -181,8 +190,12 @@ export async function handleAuthorize(
   if (resolved instanceof Response) return resolved
   const identity = normalizeIdentity(resolved)
   if (!identity) {
-    return new Response('Identity port returned an unusable user id', { status: 500 })
+    return new Response('Identity port returned an unusable identity', { status: 500 })
   }
+  // The consent and the grant carry the generation the port attested with the session, and only
+  // while it is still current; the shell never substitutes a generation it reads itself.
+  const refused = await deps.accountAdmission(identity.userId, identity.credentialGeneration)
+  if (refused) return refused
   if (parsed instanceof AuthorizationError) return authorizationErrorResponse(parsed)
   const oauthRequest = parsed
   const scope = grantedScope(oauthRequest.scope)

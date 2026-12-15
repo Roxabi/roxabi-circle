@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { spawnSync } from 'node:child_process'
 /**
  * check-lock-ranges — workspace ranges vs the versions bun.lock actually resolved.
  * No network. Tree root: this repo. LOCK_RANGES_ROOT overrides it for the
@@ -6,7 +7,19 @@
  * --config=config/kit/bunfig.gates.toml`, so neither a tree `.env` nor a tree
  * `bunfig.toml` (`preload`, `define`) can set the override. That launch is the
  * guarantee: running this file with a bare `bun` gives no such protection.
- * A lock without the root workspace `""`, or a scan that checks no range, fails.
+ * Stability materializes the tracked candidate tree (HEAD, or the staged merge
+ * tree) as raw blobs via `ls-tree` + `cat-file --batch` (no checkout filters),
+ * then an ordinary offline install in a neutral child env using the same cache
+ * as `bun pm cache` (honours tree `.env`). A write-suppression canary follows.
+ * Shape checks (CR/BOM/comments, duplicate keys) read the candidate blob, not
+ * the working copy. Tracked symlinks must resolve inside the snapshot. Forced
+ * `--lockfile-only` is not the oracle. Offline verification may need the local
+ * Bun cache. A lock without root workspace `""`, or a blind scan, fails.
+ * A Product that omits Kit Apps (ADR-0027) keeps their inherited rows, which
+ * the install prunes: stability tolerates exactly that pruning of rows equal
+ * to the inherited Kit lock (lib/omitted-lock-rows.ts). The omitted Apps come
+ * from lib/kit-apps.ts, read without fetching; the probed candidate must hold
+ * the same zones, declaration and marker as the checkout that declared them.
  *
  * Scope: every `workspaces` entry in bun.lock, root `""` included. For each of
  * `dependencies`, `devDependencies` and `optionalDependencies`, the resolved
@@ -41,8 +54,13 @@
  * Bun.semver.satisfies returns true for non-ranges, which would hide the defect.
  * Its repair is a spec rewrite, which `bun update` cannot do.
  */
-import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { assertLockShape, parseJsoncStrict } from './lib/jsonc-strict.ts'
+import { loadKitApps } from './lib/kit-apps.ts'
+import { gitNoLazyEnv, materializeTree } from './lib/materialize-tree.ts'
+import { type LockOmission, omissionPruningMismatch } from './lib/omitted-lock-rows.ts'
 
 const SECTIONS = ['dependencies', 'devDependencies', 'optionalDependencies'] as const
 
@@ -331,9 +349,202 @@ function treeRoot(): string {
   }
 }
 
-function main(): void {
+function candidateTree(root: string): string {
+  const env = gitNoLazyEnv()
+  const merge = spawnSync('git', ['rev-parse', '--git-path', 'MERGE_HEAD'], { cwd: root, env })
+  if (merge.status !== 0) fail('cannot determine merge state')
+  if (!existsSync(resolve(root, merge.stdout.toString().trim()))) return 'HEAD'
+  const tree = spawnSync('git', ['write-tree'], { cwd: root, env })
+  if (tree.status !== 0) fail('cannot verify staged merge tree; resolve conflicts first')
+  return tree.stdout.toString().trim()
+}
+
+function resolveOperatorCache(root: string): string {
+  // Same resolution as a frozen install: honour tree `.env` (no --no-env-file) unless the invoker's
+  // own BUN_OPTIONS refuses it. Under the Root gate, BUN_OPTIONS also carries the gate's
+  // --no-env-file and ROOT_GATE_INVOKER_BUN_OPTIONS the invoker's own value (see gateEnv).
+  // So the tree may choose the cache. The cache changes which versions an install resolves and
+  // whether it succeeds, not whether it writes bun.lock: a re-resolution rewrites the bytes that
+  // the verdict compares, and assertLockWritesEnabled refuses a candidate whose Bun configuration
+  // suppresses that write. Stability covers the bun.lock bytes only, not the packages they name
+  // (go-silex/unkillable-kit#254).
+  const invoker = process.env.ROOT_GATE_INVOKER_BUN_OPTIONS
+  const result = spawnSync(process.execPath, ['pm', 'cache'], {
+    cwd: root,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      BUN_OPTIONS: invoker === undefined ? process.env.BUN_OPTIONS : invoker || undefined,
+    },
+  })
+  if (result.status !== 0 || !result.stdout.toString().trim()) {
+    throw new Error('cannot resolve Bun package cache; warm the Bun cache and retry')
+  }
+  return result.stdout.toString().trim()
+}
+
+function readCandidateLockBlob(root: string, tree: string): string {
+  const result = spawnSync('git', ['cat-file', 'blob', `${tree}:bun.lock`], {
+    cwd: root,
+    env: gitNoLazyEnv(),
+    maxBuffer: 64 * 1024 * 1024,
+  })
+  if (result.status !== 0) {
+    const detail = `${result.stderr || result.stdout || ''}`.toString().trim()
+    if (/lazy|partial|promisor|filter|not a valid object/i.test(detail)) {
+      fail(
+        detail
+          ? `cannot read candidate bun.lock without fetching (partial clone); ${detail}`
+          : 'cannot read candidate bun.lock without fetching (partial clone)',
+      )
+    }
+    fail('missing candidate bun.lock')
+  }
+  return Buffer.from(result.stdout).toString('utf8')
+}
+
+function runOfflineInstall(snapshot: string, cacheDir: string, home: string) {
+  return spawnSync(
+    process.execPath,
+    ['--no-env-file', 'install', '--offline', '--ignore-scripts', '--cache-dir', cacheDir],
+    {
+      cwd: snapshot,
+      env: {
+        PATH: process.env.PATH ?? '/usr/bin:/bin',
+        TMPDIR: home,
+        HOME: home,
+        XDG_CONFIG_HOME: home,
+      },
+    },
+  )
+}
+
+function probeOfflineInstall(
+  snapshot: string,
+  cacheDir: string,
+  home: string,
+  before: Buffer,
+  omission: LockOmission | undefined,
+): void {
+  if (runOfflineInstall(snapshot, cacheDir, home).status !== 0) {
+    throw new Error('cannot verify lock stability offline; warm the Bun cache and retry')
+  }
+  const after = readFileSync(join(snapshot, 'bun.lock'))
+  if (before.equals(after)) return
+  const mismatch =
+    omission && omissionPruningMismatch(before.toString('utf8'), after.toString('utf8'), omission)
+  if (omission && mismatch === undefined) {
+    console.log(
+      `check-lock-ranges: the install prunes only the inherited rows of omitted Kit Apps (${omission.paths.join(', ')}); tolerated`,
+    )
+    return
+  }
+  throw new Error(
+    `candidate bun.lock changes on install; regenerate and stage or commit it${mismatch ? ` (${mismatch})` : ''}`,
+  )
+}
+
+type CandidateOmission = LockOmission & {
+  /** The files the omission was validated from; the probed candidate must hold the same bytes. */
+  inputs: string[]
+}
+
+/** The omitted Kit Apps whose inherited rows the install may prune; undefined without any. */
+function lockOmission(root: string): CandidateOmission | undefined {
+  // Offline like the probe: a partial clone never fetches an inherited object here either.
+  const { omitted, inheritedCommit, inputs } = loadKitApps(root, gitNoLazyEnv())
+  if (inheritedCommit === undefined || inputs === undefined) return undefined
+  return {
+    paths: omitted.map((name) => `apps/${name}`),
+    inheritedLock: () => readCandidateLockBlob(root, inheritedCommit),
+    inputs,
+  }
+}
+
+function readOptional(path: string): Buffer | undefined {
+  return existsSync(path) ? readFileSync(path) : undefined
+}
+
+/** The checkout's omission authorizes a pruning of the candidate only when the two agree on it. */
+function assertCandidateOmission(root: string, snapshot: string, omission: CandidateOmission) {
+  for (const file of omission.inputs) {
+    const checkout = readOptional(join(root, file))
+    const candidate = readOptional(join(snapshot, file))
+    if (!(checkout && candidate?.equals(checkout)))
+      throw new Error(
+        `${file} differs between the checkout and the probed candidate; commit or stage it so the omission it declares applies to the candidate`,
+      )
+  }
+}
+
+const CANARY_SENTINEL = '__lock_ranges_canary__'
+
+/**
+ * Write-suppression canary: a bogus `trustedDependencies` entry. Bun rewrites
+ * that list from package.json without resolving the name, so a cache that only
+ * holds frozen-install tarballs (no `*.npm` manifests) still repairs it.
+ */
+function assertLockWritesEnabled(
+  snapshot: string,
+  cacheDir: string,
+  home: string,
+  original: Buffer,
+): void {
+  const lockPath = join(snapshot, 'bun.lock')
+  const parsed = parseJsoncStrict(original.toString('utf8')) as Record<string, unknown>
+  parsed.trustedDependencies = [CANARY_SENTINEL]
+  const perturbed = Buffer.from(`${JSON.stringify(parsed, null, 2)}\n`)
+  writeFileSync(lockPath, perturbed)
+  const child = runOfflineInstall(snapshot, cacheDir, home)
+  const after = readFileSync(lockPath)
+  if (child.status !== 0 || after.equals(perturbed) || after.includes(CANARY_SENTINEL)) {
+    throw new Error(
+      "the candidate's Bun configuration suppresses lock writes; the stability probe cannot run",
+    )
+  }
+  writeFileSync(lockPath, original)
+}
+
+async function checkStability(root: string, tree: string): Promise<void> {
+  const dir = mkdtempSync(join(tmpdir(), 'lock-stability-'))
+  const snapshot = join(dir, 'tree')
+  const home = join(dir, 'home')
+  try {
+    if (spawnSync('mkdir', ['-p', snapshot, home]).status !== 0) {
+      throw new Error('cannot prepare stability workspace')
+    }
+    const cacheDir = resolveOperatorCache(root)
+    const omission = lockOmission(root)
+    await materializeTree(root, tree, snapshot)
+    if (omission) assertCandidateOmission(root, snapshot, omission)
+    const manifest = JSON.parse(readFileSync(join(snapshot, 'package.json'), 'utf8')) as {
+      packageManager?: string
+    }
+    if (manifest.packageManager !== `bun@${Bun.version}`) {
+      throw new Error('cannot verify lock stability without the pinned Bun version')
+    }
+    // Shape already checked on the candidate blob in main; re-check snapshot bytes.
+    const lockText = readFileSync(join(snapshot, 'bun.lock'), 'utf8')
+    assertLockShape(lockText)
+    const before = Buffer.from(lockText)
+    probeOfflineInstall(snapshot, cacheDir, home, before, omission)
+    assertLockWritesEnabled(snapshot, cacheDir, home, before)
+  } catch (error) {
+    rmSync(dir, { recursive: true, force: true })
+    fail(error instanceof Error ? error.message : String(error))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+async function main(): Promise<void> {
   const root = treeRoot()
-  const lock = parseLock(readLock(root))
+  const tree = process.env.LOCK_RANGES_ROOT === undefined ? candidateTree(root) : undefined
+  // Range scan: staged blob during merge; working lock outside a merge (unchanged).
+  const lockText = tree && tree !== 'HEAD' ? readCandidateLockBlob(root, tree) : readLock(root)
+  // Shape checks always use the raw candidate blob when stability applies.
+  if (tree) assertLockShape(readCandidateLockBlob(root, tree))
+  const lock = parseLock(lockText)
   const tally: Tally = { checked: 0, skipped: 0, findings: [] }
   const keys = Object.keys(lock.workspaces).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
   for (const key of keys) {
@@ -345,9 +556,10 @@ function main(): void {
     console.error(`check-lock-ranges: FAIL (${tally.findings.length} finding(s))`)
     process.exit(1)
   }
+  if (tree) await checkStability(root, tree)
   console.log(
     `check-lock-ranges: OK (${keys.length} workspace(s), ${tally.checked} range(s) checked, ${tally.skipped} skipped)`,
   )
 }
 
-main()
+await main()

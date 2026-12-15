@@ -1,5 +1,5 @@
 import { and, eq, sql } from 'drizzle-orm'
-import { z } from 'zod'
+import * as z from 'zod'
 import { type DeliveryRef, deliveryRefSchema } from '../delivery-ref'
 import {
   kitNotifications as notifications,
@@ -29,6 +29,7 @@ type Receipt = {
   lastAdmissionCheckAt: number | null
   attemptCount: number
   lastAttemptAt: number | null
+  retryNotBefore: number | null
   errorCode: string | null
   createdAt: number
   finishedAt: number | null
@@ -133,6 +134,23 @@ export async function recordRetryableFailure(
   const rows = await db
     .update(t)
     .set({ errorCode: code, lastAttemptAt: now })
+    .where(and(eq(t.id, ref.id), eq(t.orgId, ref.orgId), eq(t.status, 'pending')))
+    .returning({ id: t.id })
+  return rows.length > 0
+}
+
+/** Stores the absolute instant before which a resumed send must not call the provider. */
+export async function recordRetryDeadline(
+  db: Db,
+  input: DeliveryRef,
+  inputAt: number,
+): Promise<boolean> {
+  const ref = parseRepositoryInput(deliveryRefSchema, input)
+  const at = parseRepositoryInput(epochMsSchema, inputAt)
+  const t = ref.kind === 'user' ? userDelivery : orgDelivery
+  const rows = await db
+    .update(t)
+    .set({ retryNotBefore: at })
     .where(and(eq(t.id, ref.id), eq(t.orgId, ref.orgId), eq(t.status, 'pending')))
     .returning({ id: t.id })
   return rows.length > 0

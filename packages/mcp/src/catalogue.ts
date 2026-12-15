@@ -1,4 +1,4 @@
-import type { z } from 'zod'
+import type * as z from 'zod'
 import { checkInputBudget } from './budget'
 import { PublicToolError, stableJsonWire, toPublicToolError } from './publicErrors'
 
@@ -12,6 +12,9 @@ export type ToolEffect = 'read' | 'write'
 
 /** Descriptive only — NEVER authorization; real auth stays in handler / API. */
 export type ToolAuthHint = 'none' | 'api_key'
+
+// Keep hosted wire metadata off FastMCP's stdio registration property of the same name.
+export const catalogueToolAnnotations = Symbol('catalogueToolAnnotations')
 
 export type ToolContext = {
   /** Reserved for app-supplied env-derived data; package does not log secrets. */
@@ -42,6 +45,14 @@ export type ToolDef = {
   output?: z.ZodTypeAny
   effect?: ToolEffect
   auth?: ToolAuthHint
+  /** Descriptive MCP hints published by the Kit's hosted shell, not authorization. */
+  annotations?: {
+    title?: string
+    readOnlyHint?: boolean
+    destructiveHint?: boolean
+    idempotentHint?: boolean
+    openWorldHint?: boolean
+  }
   /**
    * Handler body. Catalogue always passes Zod-parsed `input` (unknown after ZodTypeAny).
    * Return `toolRefusal(payload)` for an explicit domain refusal.
@@ -93,10 +104,9 @@ export function assertToolsMatchAllowlist(names: string[], allowlist: readonly s
 /**
  * MCP tool surface: executable tools (Zod input/output + `execute` + server registration).
  *
- * Forked from flows `createToolRegistry` **by decision**, not by drift — ADR-0005 D6 amendment
- * (2026-09-18): that factory owns an authority classification over declarations, this one owns
- * execution. If the fork is ever unified it is a promote that replaces both callers — never a
- * third factory or a helper sitting beside them (M-04).
+ * Flows `createToolRegistry` owns an authority classification over declarations; this factory
+ * owns execution. Unifying them requires a promotion that replaces both callers — never a
+ * third factory or an adjacent helper (M-04).
  */
 
 async function executeRegisteredTool(
@@ -189,10 +199,12 @@ export function createToolCatalogue(tools: readonly ToolDef[]): ToolCatalogue {
         void tool.effect
         void tool.auth
 
+        const { annotations } = tool
         server.addTool({
           name: tool.name,
           description: tool.description,
           parameters: tool.input,
+          ...(annotations === undefined ? {} : { [catalogueToolAnnotations]: annotations }),
           execute: async (args: unknown) => executeRegisteredTool(tool, args, ctx),
         })
       }

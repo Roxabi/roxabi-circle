@@ -14,10 +14,10 @@ You found the monorepo-only entry art.
 
 ## how to reveal (do it yourself — no decoder script)
 
-1. Decode SEED from **Ascii85 / base85** → bytes  
-2. For each byte `b` at index `i`: `b XOR KEY[i % len(KEY)]` (KEY as bytes, rotating)  
-3. **zlib-decompress** the result  
-4. UTF-8 text → full ASCII art  
+1. Decode SEED from **Ascii85 / base85** → bytes
+2. For each byte `b` at index `i`: `b XOR KEY[i % len(KEY)]` (KEY as bytes, rotating)
+3. **zlib-decompress** the result
+4. UTF-8 text → full ASCII art
 
 ## how to claim the bonus
 

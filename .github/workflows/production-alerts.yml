@@ -1,0 +1,39 @@
+name: Production alerts
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-alerts
+  cancel-in-progress: false
+
+jobs:
+  monitor:
+    # Opt in to manual qualification on the default branch only.
+    if: vars.PRODUCTION_ALERTS_QUALIFICATION_ENABLED == 'true' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-slim
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /package.json
+            /config/kit/bunfig.gates.toml
+            /config/product/production-alerts.json
+            /scripts/kit/production-alerts.ts
+            /scripts/kit/production-alerts-config.ts
+            /packages/production-alerts/src/
+          sparse-checkout-cone-mode: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+          no-cache: true
+      - name: Evaluate production telemetry
+        env:
+          PRODUCTION_ALERTS_CF_ACCOUNT_ID: ${{ secrets.PRODUCTION_ALERTS_CF_ACCOUNT_ID }}
+          PRODUCTION_ALERTS_CF_TOKEN: ${{ secrets.PRODUCTION_ALERTS_CF_TOKEN }}
+        run: bun --no-env-file --config=config/kit/bunfig.gates.toml --no-install scripts/kit/production-alerts.ts

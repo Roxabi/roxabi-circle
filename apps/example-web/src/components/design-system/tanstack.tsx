@@ -18,26 +18,19 @@ import {
   TableRow,
 } from '@kit/ui'
 import { useForm } from '@tanstack/react-form'
-import {
-  createColumnHelper,
-  flexRender,
-  getCoreRowModel,
-  getFilteredRowModel,
-  getSortedRowModel,
-  type SortingState,
-  useReactTable,
-} from '@tanstack/react-table'
+import { createColumnHelper, FlexRender, useTable } from '@tanstack/react-table'
 import { useMemo, useState } from 'react'
 import { toast } from 'sonner'
-import { z } from 'zod'
+import * as z from 'zod'
 import { useLocale } from '../../lib/locale'
+import { type ListTableFeatures, listTableFeatures } from '../list-table'
 import { SafeMarkdown } from '../safe-markdown'
 import { SortableTableHead } from '../sortable-table-head'
 import { DemoBox, Section } from './section'
 
 type DemoRow = { id: string; name: string; status: 'ok' | 'pending' }
 
-const demoCol = createColumnHelper<DemoRow>()
+const demoCol = createColumnHelper<ListTableFeatures, DemoRow>()
 
 const DEMO_ROWS: DemoRow[] = [
   { id: '1', name: 'hello kit', status: 'ok' },
@@ -75,31 +68,31 @@ export function TanstackSection() {
     },
   })
 
-  const [tsSorting, setTsSorting] = useState<SortingState>([])
   const [tsSearch, setTsSearch] = useState('')
   const [tsStatus, setTsStatus] = useState<'all' | 'ok' | 'pending'>('all')
 
   const tsColumns = useMemo(
-    () => [
-      demoCol.accessor('name', {
-        header: 'Name',
-        enableSorting: true,
-        cell: (info) => <span className="font-medium">{info.getValue()}</span>,
-      }),
-      demoCol.accessor('status', {
-        header: 'Status',
-        enableSorting: true,
-        filterFn: (row, _id, value: string) => {
-          if (!value || value === 'all') return true
-          return row.getValue('status') === value
-        },
-        cell: (info) => (
-          <Badge variant={info.getValue() === 'ok' ? 'secondary' : 'outline'}>
-            {info.getValue()}
-          </Badge>
-        ),
-      }),
-    ],
+    () =>
+      demoCol.columns([
+        demoCol.accessor('name', {
+          header: 'Name',
+          enableSorting: true,
+          cell: (info) => <span className="font-medium">{info.getValue()}</span>,
+        }),
+        demoCol.accessor('status', {
+          header: 'Status',
+          enableSorting: true,
+          filterFn: (row, _id, value: string) => {
+            if (!value || value === 'all') return true
+            return row.getValue('status') === value
+          },
+          cell: (info) => (
+            <Badge variant={info.getValue() === 'ok' ? 'secondary' : 'outline'}>
+              {info.getValue()}
+            </Badge>
+          ),
+        }),
+      ]),
     [],
   )
   const tsStatusItems = useMemo(
@@ -110,26 +103,23 @@ export function TanstackSection() {
     ],
     [m.tableFilterAll],
   )
-  const tsTable = useReactTable({
+  // Sorting stays table-owned; search owns the global filter, status derives the column filter.
+  const tsTable = useTable({
+    features: listTableFeatures,
     data: DEMO_ROWS,
     columns: tsColumns,
     state: {
-      sorting: tsSorting,
       globalFilter: tsSearch,
       columnFilters: tsStatus === 'all' ? [] : [{ id: 'status', value: tsStatus }],
     },
-    onSortingChange: setTsSorting,
     onGlobalFilterChange: setTsSearch,
-    getCoreRowModel: getCoreRowModel(),
-    getSortedRowModel: getSortedRowModel(),
-    getFilteredRowModel: getFilteredRowModel(),
     globalFilterFn: 'includesString',
   })
 
   return (
     <Section id="tanstack" title={m.dsTanstack} description={m.dsTanstackDesc}>
       <div className="grid gap-4">
-        <DemoBox title="@tanstack/react-form + Zod">
+        <DemoBox title={m.dsFormExample}>
           <form
             className="flex max-w-md flex-col gap-3"
             onSubmit={(e) => {
@@ -161,12 +151,10 @@ export function TanstackSection() {
               {m.submit}
             </Button>
           </form>
-          <p className="mt-2 text-xs text-muted-foreground">
-            Live forms also on /login and /app/notes.
-          </p>
+          <p className="mt-2 text-xs text-muted-foreground">{m.dsFormExampleHint}</p>
         </DemoBox>
 
-        <DemoBox title="@tanstack/react-table + UI Table">
+        <DemoBox title={m.dsTableExample}>
           <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:items-center">
             <Input
               value={tsSearch}
@@ -216,9 +204,9 @@ export function TanstackSection() {
               ) : (
                 tsTable.getRowModel().rows.map((row) => (
                   <TableRow key={row.id}>
-                    {row.getVisibleCells().map((cell) => (
+                    {row.getAllCells().map((cell) => (
                       <TableCell key={cell.id}>
-                        {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                        <FlexRender cell={cell} />
                       </TableCell>
                     ))}
                   </TableRow>
@@ -226,12 +214,10 @@ export function TanstackSection() {
               )}
             </TableBody>
           </Table>
-          <p className="mt-2 text-xs text-muted-foreground">
-            Product list dogfood: /app/notes (sort + search + filter).
-          </p>
+          <p className="mt-2 text-xs text-muted-foreground">{m.dsTableExampleHint}</p>
         </DemoBox>
 
-        <DemoBox title="@tanstack/markdown/react">
+        <DemoBox title={m.dsMarkdownExample}>
           <div className="prose prose-sm dark:prose-invert max-w-none rounded-lg border border-border p-4">
             <SafeMarkdown>{mdSample}</SafeMarkdown>
           </div>

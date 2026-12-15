@@ -3,23 +3,24 @@
  * Bare issue/PR references (`#N`) are ambiguous across the two repositories that number their
  * issues independently. Tracked Markdown and the comments and messages of code and config must write
  * `owner/repo#N` or a full URL. `bun run doc:check` runs this next to check-doc-hygiene.ts; the
- * detector (scripts/kit/lib/bare-issue-ref.cjs) is the one commitlint.config.cjs uses for commits.
+ * detector (scripts/kit/lib/bare-issue-ref.ts) is the one commitlint.config.ts uses for commits.
  *
  * Scope: tracked + untracked-not-ignored files. Out of scope: applied D1 migrations (any .sql
- * under a migrations directory): their bytes are sha256-pinned by the kit-schema catalog, so a
- * comment edit would break every product that synced them.
+ * under a migrations directory) and the catalogued Kit SQL source files (ADR-0027 D9): their bytes
+ * are sha256-pinned by the kit-schema catalog, so a comment edit would break every product that
+ * synced them. An uncatalogued file under the source stays scanned.
  * A line carrying `qualified-refs:ignore` is data (a fixture), not a reference.
  */
 
-import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import { extname, join, resolve } from 'node:path'
-
-// CommonJS on purpose: commitlint.config.cjs requires the same file.
-const { findBareRefs } = createRequire(import.meta.url)('./lib/bare-issue-ref.cjs') as {
-  findBareRefs: (text: string, options?: { markdown?: boolean }) => { index: number; ref: string }[]
-}
+import { extname, join, relative, resolve } from 'node:path'
+import { findBareRefs } from './lib/bare-issue-ref.ts'
+import {
+  type CheckoutEntry,
+  checkoutInventory,
+  isLiveRegularFile,
+} from './lib/checkout-ls-files.ts'
+import { KIT_SCHEMA_SOURCE, readCatalog } from './lib/kit-schema-input.ts'
 
 const ROOT = realpathSync(
   resolve(process.env.QUALIFIED_REFS_ROOT ?? join(import.meta.dirname, '../..')),
@@ -45,34 +46,49 @@ const SCANNED: Record<string, true> = {
 }
 const APPLIED_MIGRATION = /(?:^|\/)migrations\/[^/]+\.sql$/
 const IGNORE_MARKER = 'qualified-refs:ignore'
+const CATALOG = 'config/kit/kit-schema-modules.json'
 
-function listFiles(): string[] {
-  const result = spawnSync(
-    'git',
-    ['ls-files', '-z', '--cached', '--others', '--exclude-standard'],
-    {
-      cwd: ROOT,
-      encoding: 'utf8',
-      maxBuffer: 64 * 1024 * 1024,
-    },
-  )
-  if (result.status !== 0) {
-    console.error(`check-qualified-refs: git ls-files failed in ${ROOT}: ${result.stderr.trim()}`)
+/** The catalogued files of the Kit SQL source (ADR-0027 D9); none without a catalog. */
+function cataloguedSource(): Set<string> {
+  const path = join(ROOT, CATALOG)
+  if (!existsSync(path)) return new Set()
+  try {
+    const { sourceRoot, modules } = readCatalog(path)
+    // Any other source_root is scanned like other SQL; migrations-contract refuses it.
+    if (relative(ROOT, join(ROOT, sourceRoot)) !== KIT_SCHEMA_SOURCE) return new Set()
+    return new Set(modules.map((m) => join(KIT_SCHEMA_SOURCE, m.file)))
+  } catch (error) {
+    console.error(`check-qualified-refs: ${CATALOG}: ${(error as Error).message.split('\n')[0]}`)
     process.exit(2)
   }
-  return result.stdout
-    .split('\0')
-    .filter((file) => file !== '' && SCANNED[extname(file)] === true)
-    .filter((file) => !APPLIED_MIGRATION.test(file))
+}
+
+async function listFiles(): Promise<string[]> {
+  const pinned = cataloguedSource()
+  let entries: CheckoutEntry[]
+  try {
+    entries = await checkoutInventory(ROOT, {
+      untracked: true,
+      include: (path) =>
+        SCANNED[extname(path)] === true && !APPLIED_MIGRATION.test(path) && !pinned.has(path),
+    })
+  } catch (error) {
+    console.error(
+      `check-qualified-refs: git ls-files failed in ${ROOT}: ${(error as Error).message}`,
+    )
+    process.exit(2)
+  }
+  return entries
+    .filter((entry) => isLiveRegularFile(ROOT, entry))
+    .map((entry) => entry.path)
     .sort()
 }
 
-function main(): void {
+async function main(): Promise<void> {
   const violations: string[] = []
   let scanned = 0
-  for (const file of listFiles()) {
+  for (const file of await listFiles()) {
     const path = join(ROOT, file)
-    if (!existsSync(path)) continue // tracked but deleted in the working tree
     scanned += 1
     const markdown = file.endsWith('.md')
     const lines = readFileSync(path, 'utf8').split(/\r?\n/)
@@ -94,4 +110,4 @@ function main(): void {
   console.log(`check-qualified-refs: OK (${scanned} files, 0 bare references)`)
 }
 
-main()
+await main()

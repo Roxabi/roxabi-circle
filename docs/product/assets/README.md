@@ -2,10 +2,10 @@
 
 ## Discord server icon (logo)
 
-| File | Role |
-|---|---|
-| `discord-server-icon.png` | Live guild icon (512×512) |
-| `discord-server-icon-source.jpg` | Source Imagine concept |
+| File                             | Role                      |
+| -------------------------------- | ------------------------- |
+| `discord-server-icon.png`        | Live guild icon (512×512) |
+| `discord-server-icon-source.jpg` | Source Imagine concept    |
 
 ### Chosen concept
 
@@ -29,35 +29,35 @@ white-on-white. No text. Readable at 32px.
 
 ### Not chosen
 
-| File | Look |
-|---|---|
-| `images/1.jpg` | Purple network seal on black (poor dark-mode contrast) |
+| File           | Look                                                     |
+| -------------- | -------------------------------------------------------- |
+| `images/1.jpg` | Purple network seal on black (poor dark-mode contrast)   |
 | `images/2.jpg` | Orbit / cyan signal on navy (applied by mistake earlier) |
-| `images/3.jpg` | Fine constellation |
-| `images/5.jpg` | Open ring + cyan dot on slate |
+| `images/3.jpg` | Fine constellation                                       |
+| `images/5.jpg` | Open ring + cyan dot on slate                            |
 
 ### Lyra bot avatar
 
-| File | Role |
-|---|---|
+| File                      | Role            |
+| ------------------------- | --------------- |
 | `lyra-discord-avatar.png` | Bot user avatar |
 
 Source: `~/.roxabi/forge/lyra/avatar/concepts/avatar-v2/027-hair-tousled.png`
 
 ## Editorial line (bip)
 
-| File | Role |
-|---|---|
-| `visual-line-bip.txt` | Discord poll copy |
-| `bip-A.png` | A Édito premium |
-| `bip-B.png` | B Ligne claire |
-| `bip-C.png` | C Atelier papier |
-| `bip-D.png` | D Collage conceptuel |
-| `bip-E.png` | E Organique vivant |
-| `bip-F.png` | F Gravure atelier |
+| File                  | Role                 |
+| --------------------- | -------------------- |
+| `visual-line-bip.txt` | Discord poll copy    |
+| `bip-A.png`           | A Édito premium      |
+| `bip-B.png`           | B Ligne claire       |
+| `bip-C.png`           | C Atelier papier     |
+| `bip-D.png`           | D Collage conceptuel |
+| `bip-E.png`           | E Organique vivant   |
+| `bip-F.png`           | F Gravure atelier    |
 
 ## Circle on Cloudflare (REX)
 
-| File | Role |
-|---|---|
+| File                      | Role                                                       |
+| ------------------------- | ---------------------------------------------------------- |
 | `circle-lyra-couloir.png` | Companion visual for `docs/product/circle-lyra-cf-rex.txt` |

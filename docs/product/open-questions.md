@@ -7,12 +7,12 @@ D8 âge compte = **retiré**.
 
 ## Encore ouvertes
 
-| # | Question | Notes |
-|---|---|---|
-| O1 | Seuil / poids finaux | Calibration avec vrais profils (post-D11) |
-| O2 | Contenu exact `#règles` / `#intros` | après ouverture Discord |
-| O3 | Parrainage P2P (v2) | post-MVP si volume |
-| O4 | Domaine exact | `circle.roxabi.dev` proposé |
-| O5 | ~~License~~ | **AGPL-3.0** (D4) |
-| O6 | Repo d’entrée + template PR (D11) | nom repo, labels, bot merge vs human, format preuve |
-| O7 | Liste `BANNED_REPO_TERMS` (ops) | secret org ; rebrand template progressif |
+| #   | Question                            | Notes                                               |
+| --- | ----------------------------------- | --------------------------------------------------- |
+| O1  | Seuil / poids finaux                | Calibration avec vrais profils (post-D11)           |
+| O2  | Contenu exact `#règles` / `#intros` | après ouverture Discord                             |
+| O3  | Parrainage P2P (v2)                 | post-MVP si volume                                  |
+| O4  | Domaine exact                       | `circle.roxabi.dev` proposé                         |
+| O5  | ~~License~~                         | **AGPL-3.0** (D4)                                   |
+| O6  | Repo d’entrée + template PR (D11)   | nom repo, labels, bot merge vs human, format preuve |
+| O7  | Liste `BANNED_REPO_TERMS` (ops)     | secret org ; rebrand template progressif            |

@@ -31,11 +31,11 @@ Un Worker Cloudflare qui :
 
 ## HTTP vs Gateway (live)
 
-| Interactions HTTP | Gateway (Durable Object) |
-|---|---|
-| scale-to-zero, CF natif | WS sortant Discord (always-on DO + cron) |
-| `/apply`, appeal tickets | `#github-to-watch` / `#news-actu` MESSAGE_CREATE · `@Lyra` → Grok webhook · repo URL → digest webhook |
-| 3s ACK + deferred follow-up | modération liens + threads |
+| Interactions HTTP           | Gateway (Durable Object)                                                                              |
+| --------------------------- | ----------------------------------------------------------------------------------------------------- |
+| scale-to-zero, CF natif     | WS sortant Discord (always-on DO + cron)                                                              |
+| `/apply`, appeal tickets    | `#github-to-watch` / `#news-actu` MESSAGE_CREATE · `@Lyra` → Grok webhook · repo URL → digest webhook |
+| 3s ACK + deferred follow-up | modération liens + threads                                                                            |
 
 Live = **Interactions + Gateway DO** (pas un process Node long-lived). Host: `https://circle.roxabi.dev`.
 
@@ -61,15 +61,15 @@ Live = **Interactions + Gateway DO** (pas un process Node long-lived). Host: `ht
 
 Sans clone. Sources API :
 
-| Signal | Endpoint(s) |
-|---|---|
-| Profil | `GET /user`, `GET /users/{login}` |
-| Repos | `GET /user/repos?type=public&affiliation=owner,collaborator,organization_member` |
-| Langues | `GET /repos/{o}/{r}/languages` (échantillon top N repos) |
-| Contrib volume | `GET /repos/{o}/{r}/stats/contributors` (additions/deletions pour l’auteur) |
-| Activité | `GET /users/{login}/events/public`, commit dates via search ou events |
-| Structure | `GET /repos/{o}/{r}/git/trees/{default_branch}?recursive=1` (échantillon) |
-| OSS externe | `GET /search/issues?q=author:LOGIN+is:pr+is:merged` (sample), org memberships public |
+| Signal         | Endpoint(s)                                                                          |
+| -------------- | ------------------------------------------------------------------------------------ |
+| Profil         | `GET /user`, `GET /users/{login}`                                                    |
+| Repos          | `GET /user/repos?type=public&affiliation=owner,collaborator,organization_member`     |
+| Langues        | `GET /repos/{o}/{r}/languages` (échantillon top N repos)                             |
+| Contrib volume | `GET /repos/{o}/{r}/stats/contributors` (additions/deletions pour l’auteur)          |
+| Activité       | `GET /users/{login}/events/public`, commit dates via search ou events                |
+| Structure      | `GET /repos/{o}/{r}/git/trees/{default_branch}?recursive=1` (échantillon)            |
+| OSS externe    | `GET /search/issues?q=author:LOGIN+is:pr+is:merged` (sample), org memberships public |
 
 **Caps** : max N repos scannés (ex. 25 plus récents non-fork), timeout total, cache D1 7j par github_id.
 
@@ -79,13 +79,13 @@ Voir `scoring.md`. Fonctions pures, input = `ProfileSignals`, output = `ScoreRep
 
 ### E. Décision
 
-| Score | Action |
-|---|---|
-| ≥ accept_threshold (65) | `Add Guild Member Role` + DM bienvenue (**score only**) |
-| < accept_threshold | DM refus : **score only**, zéro critère, + policy re-apply |
-| fort mais 0 public | score bas → reject + pointer `#appeal` (D6 soft) |
-| D11 non satisfait | **pas de score** — consignes PR d’entrée |
-| erreur technique | status=`error`, DM « réessaie » + log |
+| Score                   | Action                                                     |
+| ----------------------- | ---------------------------------------------------------- |
+| ≥ accept_threshold (65) | `Add Guild Member Role` + DM bienvenue (**score only**)    |
+| < accept_threshold      | DM refus : **score only**, zéro critère, + policy re-apply |
+| fort mais 0 public      | score bas → reject + pointer `#appeal` (D6 soft)           |
+| D11 non satisfait       | **pas de score** — consignes PR d’entrée                   |
+| erreur technique        | status=`error`, DM « réessaie » + log                      |
 
 **Exposé au candidat** : `total` uniquement.  
 **Jamais exposé** : axes, weights, evidence, keywords, notes.
@@ -93,9 +93,9 @@ Voir `scoring.md`. Fonctions pures, input = `ProfileSignals`, output = `ScoreRep
 ### F. Re-apply
 
 | # refus antérieurs (décidés reject) | Cooldown avant nouvelle tentative |
-|---|---|
-| 0 → après 1er reject | **48 heures** |
-| ≥ 1 → après reject suivants | **15 jours** |
+| ----------------------------------- | --------------------------------- |
+| 0 → après 1er reject                | **48 heures**                     |
+| ≥ 1 → après reject suivants         | **15 jours**                      |
 
 Annoncé dans le DM de refus. Enforce côté D1 (`applications` count + `decided_at`).
 
@@ -122,25 +122,25 @@ config (
 
 ## Secrets
 
-| Secret | Usage |
-|---|---|
-| `DISCORD_PUBLIC_KEY` | verify interactions |
-| `DISCORD_BOT_TOKEN` | roles + DM |
-| `DISCORD_APPLICATION_ID` | commands |
-| `DISCORD_GUILD_ID` | target server |
-| `DISCORD_MEMBER_ROLE_ID` | role on accept |
-| `GITHUB_CLIENT_ID` / `SECRET` | OAuth |
-| `SESSION_SECRET` | state HMAC |
+| Secret                        | Usage               |
+| ----------------------------- | ------------------- |
+| `DISCORD_PUBLIC_KEY`          | verify interactions |
+| `DISCORD_BOT_TOKEN`           | roles + DM          |
+| `DISCORD_APPLICATION_ID`      | commands            |
+| `DISCORD_GUILD_ID`            | target server       |
+| `DISCORD_MEMBER_ROLE_ID`      | role on accept      |
+| `GITHUB_CLIENT_ID` / `SECRET` | OAuth               |
+| `SESSION_SECRET`              | state HMAC          |
 
 ## Limites & mitigations
 
-| Risque | Mitigation |
-|---|---|
-| GitHub rate limit | OAuth user token + cache + sample N repos |
-| CF CPU time | scoring pure + collect capped ; `waitUntil` pour follow-up Discord |
-| Stats API 202 (computing) | retry / skip repo / score partial flag |
-| Faux positifs (templates massifs) | pénalité forks, ignore vendor/node_modules paths dans tree |
-| Faux négatifs (fort mais privé) | hard reject + canal `#appeal` manuel |
+| Risque                            | Mitigation                                                         |
+| --------------------------------- | ------------------------------------------------------------------ |
+| GitHub rate limit                 | OAuth user token + cache + sample N repos                          |
+| CF CPU time                       | scoring pure + collect capped ; `waitUntil` pour follow-up Discord |
+| Stats API 202 (computing)         | retry / skip repo / score partial flag                             |
+| Faux positifs (templates massifs) | pénalité forks, ignore vendor/node_modules paths dans tree         |
+| Faux négatifs (fort mais privé)   | hard reject + canal `#appeal` manuel                               |
 
 ## Domaine
 

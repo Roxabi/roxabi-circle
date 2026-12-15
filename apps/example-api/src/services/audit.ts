@@ -1,12 +1,7 @@
-import {
-  AppError,
-  clampListLimit,
-  decodeListCursor,
-  isRepresentableEpochMs,
-  takeListPage,
-} from '@kit/core'
+import * as auditRepo from '@kit/auth/repos/audit'
+import { clampListLimit, takeListPage } from '@kit/core'
 import type { KitDb } from '../lib/db-type'
-import * as auditRepo from '../repos/audit'
+import { parseCreatedAtIdKeyset } from './list-cursor'
 
 const AUDIT_ACTIONS = [
   'user.created',
@@ -14,6 +9,7 @@ const AUDIT_ACTIONS = [
   'membership.add',
   'first_login',
   'invite.accept',
+  'api_key.create',
   'task.create',
   'task.update',
   'task.delete',
@@ -34,6 +30,7 @@ const META_ALLOW: Record<string, Record<string, true>> = {
   'platform_role.set': { role: true },
   'membership.add': { role: true },
   first_login: { method: true },
+  'api_key.create': { scopes: true, surfaces: true },
   'invite.accept': { invitationId: true },
   'task.create': { boardKey: true, stageId: true },
   'task.update': { boardKey: true, stageId: true },
@@ -161,7 +158,7 @@ export async function appendAudit(db: KitDb, input: AppendAuditInput): Promise<b
       metaJson: cleanMeta ? JSON.stringify(cleanMeta) : null,
     })
     return true
-  } catch (err) {
+  } catch {
     const rid = input.requestId ?? 'unknown'
     console.error(
       JSON.stringify({
@@ -169,7 +166,6 @@ export async function appendAudit(db: KitDb, input: AppendAuditInput): Promise<b
         msg: 'audit_append_failed',
         action: input.action,
         requestId: rid,
-        error: err instanceof Error ? err.message : String(err),
       }),
     )
     return false
@@ -197,7 +193,7 @@ export async function tryFirstLogin(
       ip: opts.ip,
       metaJson: meta ? JSON.stringify(meta) : null,
     })
-  } catch (err) {
+  } catch {
     const rid = opts.requestId ?? 'unknown'
     console.error(
       JSON.stringify({
@@ -205,7 +201,6 @@ export async function tryFirstLogin(
         msg: 'audit_append_failed',
         action: 'first_login',
         requestId: rid,
-        error: err instanceof Error ? err.message : String(err),
       }),
     )
   }
@@ -221,23 +216,6 @@ export type ListedAuditEvent = {
   orgId?: string | null
   ip?: string | null
   meta?: Record<string, unknown>
-}
-
-function parseCreatedAtIdKeyset(cursor: string): { createdAt: number; id: string } {
-  const decoded = decodeListCursor(cursor)
-  const keys = Object.keys(decoded)
-  if (keys.length !== 2 || !keys.includes('createdAt') || !keys.includes('id')) {
-    throw AppError.validation('Invalid cursor')
-  }
-  const createdAt = decoded.createdAt
-  const id = decoded.id
-  if (typeof createdAt !== 'number' || !isRepresentableEpochMs(createdAt)) {
-    throw AppError.validation('Invalid cursor')
-  }
-  if (typeof id !== 'string' || id.length === 0) {
-    throw AppError.validation('Invalid cursor')
-  }
-  return { createdAt, id }
 }
 
 export async function listRecentAuditEvents(

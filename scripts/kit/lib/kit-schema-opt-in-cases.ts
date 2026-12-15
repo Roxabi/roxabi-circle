@@ -1,0 +1,123 @@
+import { Database } from 'bun:sqlite'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { getManifest, type SchemaFixtures, sqlNames } from './kit-schema-self-test'
+import type { SelfTestSuite } from './self-test'
+
+/** Opt-in sets appended to a fresh default (`core,audit`) Product: `oidc_provider`, `login_addresses`, `instructions`. */
+export function testOptInSets(
+  suite: SelfTestSuite,
+  fx: SchemaFixtures,
+  defaultApp: string,
+  defaultSeed: string,
+) {
+  const { copy, inventory, invoke } = fx
+  const seed = (dir: string, ...args: string[]) => {
+    const result = invoke(dir, args)
+    assert.equal(result.code, 0, result.stdout)
+  }
+
+  const oidc = copy(defaultApp, 'case2-oidc')
+  suite.test('2o OIDC password evidence omitted by default', () =>
+    assert.equal(getManifest(oidc).modules.better_auth_oidc_fresh_login?.productFile, undefined),
+  )
+  suite.test('2o OIDC opt-in appends provider and password evidence in order', () => {
+    seed(oidc, '--modules', 'core,audit,oidc_provider')
+    const { modules: rows } = getManifest(oidc)
+    const provider = rows.better_auth_oidc_provider?.productFile
+    const evidence = rows.better_auth_oidc_fresh_login?.productFile
+    assert.ok(provider && evidence && provider < evidence)
+    inventory(oidc, defaultSeed, 'core,audit,oidc_provider')
+  })
+
+  const instructions = copy(defaultApp, 'case2-instructions')
+  suite.test('2i instruction history omitted without opt-in', () => {
+    seed(instructions)
+    assert.equal(getManifest(instructions).modules.instruction_history, undefined)
+    assert.equal(getManifest(instructions).modules.instruction_trials, undefined)
+    assert.equal(getManifest(instructions).modules.instruction_selection, undefined)
+  })
+  suite.test('2i instructions opt-in appends its modules', () => {
+    const db = new Database(':memory:')
+    try {
+      const applied = sqlNames(join(instructions, 'migrations'))
+      for (const file of applied)
+        db.exec(readFileSync(join(instructions, 'migrations', file), 'utf8'))
+      seed(instructions, '--modules', 'core,audit,instructions')
+      const added = sqlNames(join(instructions, 'migrations')).filter(
+        (file) => !applied.includes(file),
+      )
+      assert.equal(added.length, 3)
+      const files = added.map((file) => join('migrations', file))
+      const { modules } = getManifest(instructions)
+      assert.deepEqual(
+        [
+          modules.instruction_history?.productFile,
+          modules.instruction_trials?.productFile,
+          modules.instruction_selection?.productFile,
+        ],
+        files,
+      )
+      for (const file of files) db.exec(readFileSync(join(instructions, file), 'utf8'))
+      assert.deepEqual(db.query('SELECT count(*) AS n FROM kit_instruction_revisions').get(), {
+        n: 0,
+      })
+      assert.deepEqual(db.query('SELECT count(*) AS n FROM kit_instruction_trials').get(), {
+        n: 0,
+      })
+      assert.deepEqual(db.query('SELECT count(*) AS n FROM kit_instruction_selections').get(), {
+        n: 0,
+      })
+      assert.deepEqual(db.query('SELECT count(*) AS n FROM kit_instruction_defaults').get(), {
+        n: 0,
+      })
+      assert.deepEqual(db.query('SELECT count(*) AS n FROM kit_instruction_pins').get(), {
+        n: 0,
+      })
+      inventory(instructions, defaultSeed, 'core,audit,instructions')
+    } finally {
+      db.close()
+    }
+  })
+
+  const addresses = copy(defaultApp, 'case2-login-addresses')
+  suite.test('2l login addresses omitted without opt-in', () => {
+    seed(addresses)
+    assert.equal(getManifest(addresses).modules.login_addresses, undefined)
+  })
+  suite.test(
+    '2l login addresses opt-in appends its two files, reserving existing primaries',
+    () => {
+      const db = new Database(':memory:')
+      try {
+        const applied = sqlNames(join(addresses, 'migrations'))
+        for (const file of applied)
+          db.exec(readFileSync(join(addresses, 'migrations', file), 'utf8'))
+        db.exec(
+          "INSERT INTO \"user\" (id, name, email, created_at, updated_at) VALUES ('u-1', 'One', ' One@Example.test', 0, 0)",
+        )
+        seed(addresses, '--modules', 'core,audit,login_addresses')
+        const added = sqlNames(join(addresses, 'migrations')).filter(
+          (file) => !applied.includes(file),
+        )
+        assert.equal(added.length, 2)
+        const [ownership, requests] = added.map((file) => join('migrations', file))
+        const { modules: rows } = getManifest(addresses)
+        assert.equal(rows.login_addresses?.productFile, ownership)
+        assert.equal(rows.login_address_requests?.productFile, requests)
+        for (const file of [ownership!, requests!])
+          db.exec(readFileSync(join(addresses, file), 'utf8'))
+        assert.deepEqual(db.query('SELECT address, user_id, kind FROM login_address').all(), [
+          { address: 'one@example.test', user_id: 'u-1', kind: 'primary' },
+        ])
+        assert.deepEqual(db.query('SELECT count(*) AS n FROM login_address_request').get(), {
+          n: 0,
+        })
+        inventory(addresses, defaultSeed, 'core,audit,login_addresses')
+      } finally {
+        db.close()
+      }
+    },
+  )
+}

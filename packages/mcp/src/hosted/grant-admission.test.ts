@@ -1,205 +1,19 @@
-import { getOAuthApi, OAuthError } from '@cloudflare/workers-oauth-provider'
-import { describe, expect, it } from 'vitest'
-import { createHostedMcpWorker, type HostedMcpWorkerOptions } from './create-worker'
-import type { HostedMcpEnv } from './env'
+import { OAuthError } from '@cloudflare/workers-oauth-provider'
+import { describe, expect, it, vi } from 'vitest'
+import { type Admission, fixture, USER } from './oauth-fixture.test-support'
 
-const ORIGIN = 'http://127.0.0.1:8788'
-const REDIRECT = 'http://127.0.0.1:9999/cb'
-const USER = 'user_demo'
+vi.mock('./grant-write-window', () => ({ waitForGrantWriteWindow: async () => {} }))
 
-type Admission = NonNullable<HostedMcpWorkerOptions<HostedMcpEnv>['grantAdmission']>
-type AuthorizationCode = { clientId: string; verifier: string; code: string }
-
-class MemoryKv {
-  private readonly data = new Map<string, { value: string; exp?: number }>()
-
-  async get(key: string, opts?: { type?: string } | string) {
-    const row = this.data.get(key)
-    if (!row || (row.exp !== undefined && Date.now() > row.exp)) return null
-    return (typeof opts === 'string' ? opts : opts?.type) === 'json'
-      ? JSON.parse(row.value)
-      : row.value
-  }
-
-  async put(key: string, value: string, opts?: { expirationTtl?: number; expiration?: number }) {
-    const exp =
-      opts?.expiration !== undefined
-        ? opts.expiration * 1000
-        : opts?.expirationTtl !== undefined
-          ? Date.now() + opts.expirationTtl * 1000
-          : undefined
-    this.data.set(key, { value, exp })
-  }
-
-  async delete(key: string) {
-    this.data.delete(key)
-  }
-  async list(opts?: { prefix?: string }) {
-    const keys = [...this.data.keys()].filter((key) => key.startsWith(opts?.prefix ?? '')).sort()
-    return { keys: keys.map((name) => ({ name })), list_complete: true as const }
-  }
-}
-
-function fixture(admission?: Admission) {
-  const kv = new MemoryKv()
-  const env: HostedMcpEnv = { OAUTH_KV: kv as unknown as KVNamespace }
-  const ctx = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext
-  let registered = 0
-  let executed = 0
-  const options: HostedMcpWorkerOptions<HostedMcpEnv> = {
-    name: 'admission-test',
-    identityPort: { resolve: async () => ({ userId: USER, email: 'demo@kit.local' }) },
-    apiBaseUrl: () => 'http://127.0.0.1:8787',
-    consent: { mode: 'demo-loopback', email: 'demo@kit.local' },
-    register(server) {
-      registered++
-      server.addTool({
-        name: 'who',
-        description: 'test tool',
-        execute: async () => {
-          executed++
-          return USER
-        },
-      })
-    },
-    ...(admission !== undefined ? { grantAdmission: admission } : {}),
-  }
-  const hosted = createHostedMcpWorker(options)
-  const fetch = (request: Request) => hosted.fetch(request, env, ctx)
-  const unused = { fetch: async () => new Response(null, { status: 404 }) }
-  const helpers = getOAuthApi(
-    {
-      apiRoute: '/mcp',
-      apiHandler: unused,
-      defaultHandler: unused,
-      authorizeEndpoint: '/authorize',
-      tokenEndpoint: '/token',
-      resourceMetadata: { resource: `${ORIGIN}/mcp` },
-    },
-    env,
+function denyFixture() {
+  const denials = new Set<string>()
+  const key = (userId: string, grantId: string, clientId: string) =>
+    JSON.stringify([userId, grantId, clientId])
+  const f = fixture(
+    async ({ userId, grantId, clientId }) => !denials.has(key(userId, grantId, clientId)),
   )
-
-  async function code(mismatchedIdentity = false) {
-    const registration = await fetch(
-      new Request(`${ORIGIN}/register`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          redirect_uris: [REDIRECT],
-          token_endpoint_auth_method: 'none',
-          grant_types: ['authorization_code', 'refresh_token'],
-          response_types: ['code'],
-          client_name: 'test',
-        }),
-      }),
-    )
-    expect(registration.status).toBe(201)
-    const { client_id: clientId } = (await registration.json()) as { client_id: string }
-    const verifier = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~'
-    const hash = new Uint8Array(
-      await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)),
-    )
-    const challenge = btoa(String.fromCharCode(...hash))
-      .replaceAll('+', '-')
-      .replaceAll('/', '_')
-      .replaceAll('=', '')
-    const url = new URL(`${ORIGIN}/authorize`)
-    for (const [key, value] of Object.entries({
-      response_type: 'code',
-      client_id: clientId,
-      redirect_uri: REDIRECT,
-      code_challenge: challenge,
-      code_challenge_method: 'S256',
-      resource: `${ORIGIN}/mcp`,
-    }))
-      url.searchParams.set(key, value)
-    let location: string
-    if (mismatchedIdentity) {
-      const request = await helpers.parseAuthRequest(new Request(url))
-      const result = await helpers.completeAuthorization({
-        request,
-        userId: USER,
-        scope: ['mcp'],
-        metadata: {},
-        props: { userId: 'different_user' },
-      })
-      location = result.redirectTo
-    } else {
-      const response = await fetch(new Request(url))
-      expect(response.status).toBe(302)
-      location = response.headers.get('location') ?? ''
-    }
-    const authorizationCode = new URL(location).searchParams.get('code')
-    expect(authorizationCode).toBeTruthy()
-    return { clientId, verifier, code: authorizationCode ?? '' }
-  }
-
-  function token(params: Record<string, string>) {
-    return fetch(
-      new Request(`${ORIGIN}/token`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams(params),
-      }),
-    )
-  }
-  function exchange(c: AuthorizationCode, verifier = c.verifier) {
-    return token({
-      grant_type: 'authorization_code',
-      code: c.code,
-      client_id: c.clientId,
-      redirect_uri: REDIRECT,
-      code_verifier: verifier,
-      resource: `${ORIGIN}/mcp`,
-    })
-  }
-  function refresh(clientId: string, refreshToken: string) {
-    return token({
-      grant_type: 'refresh_token',
-      client_id: clientId,
-      refresh_token: refreshToken,
-      resource: `${ORIGIN}/mcp`,
-    })
-  }
-  async function issue() {
-    const c = await code()
-    const response = await exchange(c)
-    expect(response.status).toBe(200)
-    const body = (await response.json()) as { access_token: string; refresh_token: string }
-    expect(body.access_token).toBeTruthy()
-    expect(body.refresh_token).toBeTruthy()
-    const summary = await helpers.unwrapToken(body.access_token)
-    expect(summary).not.toBeNull()
-    return { ...c, ...body, summary: summary! }
-  }
-  function call(accessToken: string, extraHeaders: Record<string, string> = {}) {
-    return fetch(
-      new Request(`${ORIGIN}/mcp`, {
-        method: 'POST',
-        headers: {
-          authorization: `Bearer ${accessToken}`,
-          'content-type': 'application/json',
-          accept: 'application/json',
-          ...extraHeaders,
-        },
-        body: JSON.stringify({
-          jsonrpc: '2.0',
-          id: 1,
-          method: 'tools/call',
-          params: { name: 'who', arguments: {} },
-        }),
-      }),
-    )
-  }
   return {
-    code,
-    exchange,
-    refresh,
-    issue,
-    call,
-    helpers,
-    options,
-    counts: () => ({ registered, executed }),
+    ...f,
+    deny: (grantId: string, clientId: string) => denials.add(key(USER, grantId, clientId)),
   }
 }
 
@@ -209,14 +23,56 @@ async function expectUnavailable(response: Response) {
 }
 
 describe('hosted OAuth grant admission', () => {
+  it.each(['disabled', 'missing', 'unavailable'] as const)(
+    'checks live account state without optional admission: %s',
+    async (state) => {
+      const f = fixture()
+      const grant = await f.issue()
+      expect((await f.call(grant.access_token)).status).toBe(200)
+      const before = f.auth.budget.count
+      f.setAccountState(state)
+      expect((await f.call(grant.access_token)).status).toBe(state === 'unavailable' ? 503 : 401)
+      expect(f.auth.budget.count - before).toBe(1)
+      expect(f.counts()).toEqual({ registered: 1, executed: 1 })
+      expect(await f.helpers.unwrapToken(grant.access_token)).not.toBeNull()
+      const response = await f.refresh(grant.clientId, grant.refresh_token)
+      expect(response.status).toBe(state === 'unavailable' ? 503 : 400)
+      expect(await response.json()).not.toHaveProperty('access_token')
+      expect(await f.helpers.unwrapToken(grant.access_token)).toEqual(
+        state === 'unavailable' ? expect.objectContaining({ userId: USER }) : null,
+      )
+    },
+  )
+
+  it('denies refresh after the account is disabled without optional admission', async () => {
+    const f = fixture()
+    const grant = await f.issue()
+    f.setAccountState('disabled')
+    const response = await f.refresh(grant.clientId, grant.refresh_token)
+    expect(response.status).toBe(400)
+    expect(await response.json()).toMatchObject({ error: 'invalid_grant' })
+  })
+
+  it('denies code exchange after the account is disabled without optional admission', async () => {
+    const f = fixture()
+    const code = await f.code()
+    f.setAccountState('disabled')
+    const response = await f.exchange(code)
+    expect(response.status).toBe(400)
+    expect(await response.json()).toMatchObject({ error: 'invalid_grant' })
+  })
+
   it('preserves existing issuance and tool access when omitted', async () => {
     const f = fixture()
     const grant = await f.issue()
+    const before = f.auth.budget.count
     const response = await f.call(grant.access_token)
     expect(response.status).toBe(200)
+    expect(f.auth.budget.count - before).toBe(1)
     expect(await response.text()).toContain(USER)
     expect(f.counts()).toEqual({ registered: 1, executed: 1 })
     expect((await f.refresh(grant.clientId, grant.refresh_token)).status).toBe(200)
+    expect(f.auth.budget.count - before).toBe(2)
   })
 
   it('rejects a falsy non-function admission option at construction', () => {
@@ -252,6 +108,20 @@ describe('hosted OAuth grant admission', () => {
     expect((await f.helpers.listUserGrants(USER)).items).toEqual(
       expect.arrayContaining([expect.objectContaining({ id: grant.summary.grantId })]),
     )
+    expect(await f.helpers.unwrapToken(grant.access_token)).not.toBeNull()
+  })
+
+  it('does not run grant policy or register tools on an unreadable account batch', async () => {
+    const admission = vi.fn<Admission>(async () => true)
+    const f = fixture(admission)
+    const grant = await f.issue()
+    admission.mockClear()
+    f.auth.setUnreadable(true)
+    const response = await f.call(grant.access_token, { 'X-Org-Id': 'ignored' })
+    await expectUnavailable(response)
+    expect(await response.text()).toBe('Service unavailable')
+    expect(admission).not.toHaveBeenCalled()
+    expect(f.counts()).toEqual({ registered: 0, executed: 0 })
     expect(await f.helpers.unwrapToken(grant.access_token)).not.toBeNull()
   })
 
@@ -353,14 +223,17 @@ describe('hosted OAuth grant admission', () => {
     expect((await f.call(grant.access_token)).status).toBe(200)
   })
 
-  it('treats a nonboolean admission result as unavailable, without consuming the code', async () => {
-    let valid = false
-    const f = fixture(async () => (valid ? true : (undefined as unknown as boolean)))
-    const c = await f.code()
-    await expectUnavailable(await f.exchange(c))
-    valid = true
-    expect((await f.exchange(c)).status).toBe(200)
-  })
+  it.each([undefined, 'allow'])(
+    'treats a nonboolean admission result %s as unavailable, without consuming the code',
+    async (invalid) => {
+      let valid = false
+      const f = fixture(async () => (valid ? true : (invalid as unknown as boolean)))
+      const c = await f.code()
+      await expectUnavailable(await f.exchange(c))
+      valid = true
+      expect((await f.exchange(c)).status).toBe(200)
+    },
+  )
 
   it('binds admission to the provider-verified tuple rather than caller headers', async () => {
     let target = ''
@@ -396,11 +269,76 @@ describe('hosted OAuth grant admission', () => {
 
   it('rejects a provider grant whose token identity disagrees with the verified user', async () => {
     const f = fixture(async () => true)
-    const c = await f.code(true)
-    const exchange = await f.exchange(c)
+    const c = await f.code({ userId: 'different_user', credentialGeneration: 0 })
+    const exchange = await f.exchange(c, c.verifier, true)
     expect(exchange.status).toBe(200)
     const body = (await exchange.json()) as { access_token: string }
+    const before = f.auth.budget.count
     expect((await f.call(body.access_token)).status).toBe(401)
+    expect(f.auth.budget.count - before).toBe(0)
     expect(f.counts()).toEqual({ registered: 0, executed: 0 })
+  })
+})
+
+describe('hosted grant policy barriers', () => {
+  it('denies only the matching OAuth grant without revoking on a resource refusal', async () => {
+    const f = denyFixture()
+    const first = await f.issue()
+    const second = await f.issue()
+    f.deny(first.summary.grantId, second.clientId)
+    expect((await f.call(first.access_token)).status).toBe(200)
+    f.deny(first.summary.grantId, first.clientId)
+
+    const before = f.auth.budget.count
+    expect((await f.call(first.access_token)).status).toBe(401)
+    expect(f.auth.budget.count - before).toBe(1)
+    expect(await f.helpers.unwrapToken(first.access_token)).not.toBeNull()
+
+    const refused = await f.refresh(first.clientId, first.refresh_token)
+    expect(refused.status).toBe(400)
+    expect(await refused.json()).toEqual(expect.objectContaining({ error: 'invalid_grant' }))
+    expect(f.auth.budget.count - before).toBe(2)
+    expect(await f.helpers.unwrapToken(first.access_token)).toBeNull()
+    expect((await f.call(second.access_token)).status).toBe(200)
+  })
+
+  it('checks grant policy on code exchange and revokes just that grant', async () => {
+    const f = denyFixture()
+    const other = await f.issue()
+    const code = await f.code()
+    const target = (await f.helpers.listUserGrants(USER)).items.find(
+      ({ clientId }) => clientId === code.clientId,
+    )
+    expect(target).toBeDefined()
+    f.deny(target!.id, code.clientId)
+    const before = f.auth.budget.count
+    const response = await f.exchange(code)
+    expect(response.status).toBe(400)
+    expect(await response.json()).toMatchObject({ error: 'invalid_grant' })
+    expect(f.auth.budget.count - before).toBe(1)
+    expect((await f.helpers.listUserGrants(USER)).items.map(({ id }) => id)).toEqual([
+      other.summary.grantId,
+    ])
+  })
+
+  it('keeps codes and refresh tokens retryable on unavailable D1 admission', async () => {
+    const f = denyFixture()
+    const grant = await f.issue()
+    const code = await f.code()
+    f.setAccountState('unavailable')
+    for (const exchange of [
+      () => f.exchange(code),
+      () => f.refresh(grant.clientId, grant.refresh_token),
+    ]) {
+      const before = f.auth.budget.count
+      const response = await exchange()
+      await expectUnavailable(response)
+      expect(await response.json()).toMatchObject({ error: 'temporarily_unavailable' })
+      expect(f.auth.budget.count - before).toBe(1)
+    }
+    expect(await f.helpers.unwrapToken(grant.access_token)).not.toBeNull()
+    f.setAccountState('active')
+    expect((await f.exchange(code)).status).toBe(200)
+    expect((await f.refresh(grant.clientId, grant.refresh_token)).status).toBe(200)
   })
 })

@@ -1,71 +1,29 @@
+import * as orgRoles from '@kit/auth/repos/org-roles'
+import { upsertOrgModule, upsertPlatformModule } from '@kit/auth/repos/platform-modules'
 import { baMember } from '@kit/auth/schema'
+import { countD1RoundTrips } from '@kit/db/testing'
 import { kitNotifications } from '@kit/notifications/schema'
 import { eq } from 'drizzle-orm'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import * as orgRoles from '../../repos/org-roles'
-import { upsertOrgModule } from '../../repos/platform-modules'
-import { createNotificationFixture, type NotificationFixture } from './fixture'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  inboxBase as base,
+  createInboxFixture,
+  type InboxFixture,
+  type InboxPage,
+} from './fixture.test-support'
 
-type InboxItem = {
-  id: string
-  type: string
-  source: { kind: string; id: string }
-  content: { title: string; body: string; href: string }
-  readAt: number | null
-  resolvedAt: number | null
-}
-type Page = { items: InboxItem[]; nextCursor: string | null; requestId: string }
-
-const base = '/api/orgs/org_acme/notifications'
-let f: NotificationFixture
-
-async function insert(id: string, overrides: Partial<typeof kitNotifications.$inferInsert> = {}) {
-  await f.db.insert(kitNotifications).values({
-    id,
-    orgId: 'org_acme',
-    userId: 'user_staff',
-    typeKey: 'tasks.assigned',
-    sourceKind: 'task',
-    sourceId: id,
-    paramsJson: JSON.stringify({ taskTitle: 'Café 東京' }),
-    moduleId: 'tasks',
-    createdAt: 100,
-    ...overrides,
-  })
-}
-
-async function request(path: string, init: RequestInit = {}) {
-  return f.app.request(
-    path,
-    { ...init, headers: { ...(await f.headersFor('user_staff', 'org_acme')), ...init.headers } },
-    f.env,
-  )
-}
-async function page(path = base): Promise<Page> {
-  const response = await request(path)
-  expect(response.status).toBe(200)
-  return response.json() as Promise<Page>
-}
-async function count() {
-  const response = await request(`${base}/unread-count`)
-  expect(response.status).toBe(200)
-  const body: unknown = await response.json()
-  expect(body).toMatchObject({ unreadCount: expect.any(Number) })
-  if (
-    !body ||
-    typeof body !== 'object' ||
-    !('unreadCount' in body) ||
-    typeof body.unreadCount !== 'number'
-  )
-    throw new Error('Invalid unread count')
-  return body.unreadCount
-}
+let f: InboxFixture
+let insert: typeof f.insert
+let request: typeof f.request
+let page: typeof f.page
+let count: typeof f.count
 async function read(path: string, body = '{}') {
   return request(path, { method: 'POST', body })
 }
 
 beforeEach(async () => {
-  f = await createNotificationFixture()
+  f = await createInboxFixture()
+  ;({ insert, request, page, count } = f)
 })
 afterEach(() => {
   f.env.close()
@@ -114,6 +72,10 @@ describe('notification inbox HTTP behavior', () => {
     })
     expect((await page()).items.map((item) => item.id)).toEqual(['visible'])
     expect(await count()).toBe(1)
+    await upsertPlatformModule(f.db, { moduleId: 'tasks', available: false, updatedAt: Date.now() })
+    expect((await page()).items).toEqual([])
+    expect(await count()).toBe(0)
+    await upsertPlatformModule(f.db, { moduleId: 'tasks', available: true, updatedAt: Date.now() })
     const all = await read(`${base}/read-all`)
     expect(all.status).toBe(200)
     expect((await all.json()) as object).toMatchObject({ ok: true, updated: 1 })
@@ -122,6 +84,21 @@ describe('notification inbox HTTP behavior', () => {
       (await f.db.select().from(kitNotifications).where(eq(kitNotifications.id, 'other_user')))[0]!
         .readAt,
     ).toBeNull()
+  })
+
+  it('does not read or mark notifications when Module policy is unreadable', async () => {
+    await insert('unread')
+    await f.env.DB.prepare(
+      "UPDATE organization_modules SET enabled = 2 WHERE module_id = 'tasks'",
+    ).run()
+    expect((await request(base)).status).toBe(503)
+    const failed = await read(`${base}/read-all`)
+    expect(failed.status).toBe(503)
+    expect(await failed.json()).toMatchObject({
+      error: { code: 'INTERNAL_ERROR', message: 'Internal error' },
+    })
+    const rows = await f.db.select().from(kitNotifications).where(eq(kitNotifications.id, 'unread'))
+    expect(rows[0]?.readAt).toBeNull()
   })
 
   it('returns field errors for an out-of-range limit without exposing private input', async () => {
@@ -166,7 +143,7 @@ describe('notification inbox HTTP behavior', () => {
     }
   })
 
-  it('uses live custom-role grants before list, count, and read mutations', async () => {
+  it('captures current custom-role grants with visibility, then observes changes on the next request', async () => {
     await insert('custom', { userId: 'user_team_owner' })
     const created = await request('/api/orgs/org_acme/roles', {
       method: 'POST',
@@ -177,8 +154,8 @@ describe('notification inbox HTTP behavior', () => {
       }),
     })
     expect(created.status).toBe(201)
-    const role = await orgRoles.findRoleByKey(f.db, 'org_acme', 'inbox_viewer')
-    expect(role).toBeTruthy()
+    const role = (await orgRoles.findRoleByKey(f.db, 'org_acme', 'inbox_viewer'))!
+    expect(role).toBeDefined()
     await f.db
       .update(baMember)
       .set({ role: 'inbox_viewer' })
@@ -186,13 +163,26 @@ describe('notification inbox HTTP behavior', () => {
     const headers = await f.headersFor('user_team_owner', 'org_acme')
     const call = (path: string, init: RequestInit = {}) =>
       f.app.request(path, { ...init, headers }, f.env)
-    const visible = await call(base)
+    const measured = countD1RoundTrips(f.env.DB)
+    const batch = vi.fn(async (statements: unknown[]) => {
+      const result = await measured.db.batch(statements)
+      // Revoke after authorization has read, but before the handler consumes its scope.
+      expect(await orgRoles.deleteGrant(f.db, 'org_acme', role.id, 'tasks')).toBe(true)
+      return result
+    })
+    const instrumented = new Proxy(measured.db, {
+      get(target, key, receiver) {
+        return key === 'batch' ? batch : Reflect.get(target, key, receiver)
+      },
+    })
+    const visible = await f.app.request(base, { headers }, { ...f.env, DB: instrumented })
+    expect(batch).toHaveBeenCalledTimes(1)
+    expect(measured.count).toBe(2)
     expect(visible.status).toBe(200)
-    const visiblePage = (await visible.json()) as Page
+    const visiblePage = (await visible.json()) as InboxPage
     expect(visiblePage.items.map((item) => item.id)).toEqual(['custom'])
-    await orgRoles.deleteGrant(f.db, 'org_acme', role!.id, 'tasks')
     const hidden = await call(base)
-    const hiddenPage = (await hidden.json()) as Page
+    const hiddenPage = (await hidden.json()) as InboxPage
     expect(hidden.status).toBe(200)
     expect(hiddenPage.items).toEqual([])
     const hiddenCount = await call(`${base}/unread-count`)
@@ -202,7 +192,7 @@ describe('notification inbox HTTP behavior', () => {
     expect(await all.json()).toMatchObject({ updated: 0 })
     await orgRoles.upsertGrant(f.db, {
       organizationId: 'org_acme',
-      roleId: role!.id,
+      roleId: role.id,
       moduleId: 'tasks',
       access: 'read',
     })

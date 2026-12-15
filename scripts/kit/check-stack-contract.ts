@@ -7,8 +7,7 @@ import { checkStackDocStatus } from './lib/stack-doc-status'
 
 /**
  * Key-level contract for product-owned `.dev/stack.yml` (Roxabi/roxabi-boilerplate-cf#260).
- * Kit mode (no inheritance marker): shape, plus `docs/kit/standards/stack.md` row status vs
- * `bun.lock` (lib/stack-doc-status.ts).
+ * Kit mode (no inheritance marker): shape and stack documentation status vocabulary.
  * Product mode diffs HEAD against `git show <upstreamCommit>:.dev/stack.yml`.
  * An API-only product may replace the whole `frontend` block with the canonical null scalar
  * `frontend: null` (Roxabi/roxabi-boilerplate-cf#591). That recognition is product mode only and
@@ -261,6 +260,9 @@ function compareProduct(head: unknown, upstream: unknown, headDocument: StackYam
   }
   mustDiffer(head, upstream, ['name'], 'name')
   mustDiffer(head, upstream, ['release', 'component'], 'release.component')
+  if (scalar(head, ['release', 'component']) === 'roxabi-boilerplate-cf') {
+    report('release.component must not reuse the legacy Kit component roxabi-boilerplate-cf')
+  }
   mustDiffer(head, upstream, ['backend', 'path'], 'backend.path')
   if (!explicitNoFrontend(headDocument)) {
     mustDiffer(head, upstream, ['frontend', 'path'], 'frontend.path')
@@ -294,7 +296,7 @@ function readYaml(
 /**
  * The commit that introduced the marker anywhere in the base's ancestry, if any. The base must be an
  * inherited kit/mirror tip: a product commit — even one whose own tree lost the marker (the delete and
- * re-add launder) — descends from the commit that introduced it. Same rule as check-zero-edit-zones.sh
+ * re-add launder) — descends from the commit that introduced it. Same rule as check-zero-edit-zones.ts
  * (ADR-0009 D4 threat model); a shallow clone cannot answer it, so it counts as a hit.
  */
 function markerIntroducedInAncestry(sha: string): string {

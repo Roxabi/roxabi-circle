@@ -1,15 +1,29 @@
 {
   "version": 1,
-  "description": "ADR-0009 + ADR-0013: the apps/<name>/ entries of protected_prefixes are the kit-app list (Roxabi/roxabi-boilerplate-cf#318) \u2014 every other app is a product app, and zero-edit refuses any other apps/ entry shape; kit paths under {config,scripts,docs}/kit; product under */product; root and .github/workflows kit surfaces stay on the explicit protected_files list per ADR-0013; workflows are classified by the product- filename prefix or by being listed; under {config,scripts,docs} only tool_mandated_paths (exact paths an external tool fixes, each also in protected_files) are classified outside */kit and */product (ADR-0009 D1 amendment, Roxabi/roxabi-boilerplate-cf#259); bun.lock is intentionally not protected (product workspace co-ownership \u2014 see Roxabi/roxabi-boilerplate-cf#114); .dev/stack.yml is product-owned after inheritance (Roxabi/roxabi-boilerplate-cf#260) and is not on protected_files.",
+  "description": "ADR-0009: the apps/<name>/ entries of protected_prefixes are the kit-app list (Roxabi/roxabi-boilerplate-cf#318) \u2014 every other app is a product app, and zero-edit refuses any other apps/ entry shape; kit paths under {config,scripts,docs}/kit; product under */product; root and .github/workflows kit surfaces stay on the explicit protected_files list (ADR-0009 D3); workflows are classified by the product- filename prefix or by being listed; under {config,scripts,docs} only tool_mandated_paths (exact paths an external tool fixes, each also in protected_files) are classified outside */kit and */product (ADR-0009 D1 amendment, Roxabi/roxabi-boilerplate-cf#259); bun.lock is intentionally not protected (product workspace co-ownership \u2014 see Roxabi/roxabi-boilerplate-cf#114); .dev/stack.yml is product-owned after inheritance (Roxabi/roxabi-boilerplate-cf#260) and is not on protected_files.",
   "protected_prefixes": [
     "packages/",
+    "apps/example-alerts/",
     "apps/example-api/",
     "apps/example-web/",
+    "apps/starter-api/",
+    "apps/starter-web/",
+    "apps/starter-web-shell/",
     "apps/mcp-example/",
     "config/kit/",
     "scripts/kit/",
     "docs/kit/",
+    ".lefthook/",
     "tooling/"
+  ],
+  "omittable_apps": [
+    "example-alerts",
+    "example-api",
+    "example-web",
+    "starter-api",
+    "starter-web",
+    "starter-web-shell",
+    "mcp-example"
   ],
   "protected_files": [
     "lefthook.yml",
@@ -40,15 +54,23 @@
     ".github/ISSUE_TEMPLATE/bug.yml",
     ".github/ISSUE_TEMPLATE/feature.yml",
     ".github/dependabot.yml",
+    ".github/dependabot.yaml",
     ".github/workflows/ci.yml",
+    ".github/workflows/e2e.yml",
+    ".github/workflows/coverage-app.yml",
+    ".github/workflows/coverage-app-proof.yml",
     ".github/workflows/deploy-main.yml",
     ".github/workflows/secret-scan.yml",
     ".github/workflows/merge-on-green.yml",
+    ".github/workflows/release-prepare.yml",
     ".github/workflows/pr-title.yml",
     ".github/workflows/dependabot-automerge.yml",
     ".github/workflows/dependabot-alert-slack.yml",
     ".github/workflows/close-linked-issues.yml",
-    ".github/workflows/deploy-gate.yml"
+    ".github/workflows/deploy-gate.yml",
+    ".github/workflows/staging-pin.yml",
+    ".github/workflows/deploy-verify.yml",
+    ".github/workflows/production-alerts.yml"
   ],
   "tool_mandated_paths": ["docs/agents/issue-tracker.md"],
   "namespaced_trees": ["config", "scripts", "docs"],
@@ -75,7 +97,7 @@
       {
         "id": "css-token-override",
         "where": "apps/<product>-web/src/**/*.css (typically index.css + theme/*.css)",
-        "how": "Keep @import \"@kit/ui/styles.css\" then redeclare CSS variables on :root / .dark (primary, radius, fonts, sidebar, charts). Tokens are the kit extension surface."
+        "how": "Import @kit/ui/styles.css for Geist or @kit/ui/base.css for a custom font. With the base, import App fonts before App tokens. Redeclare CSS tokens on :root / .dark."
       },
       {
         "id": "compose-wrap-components",

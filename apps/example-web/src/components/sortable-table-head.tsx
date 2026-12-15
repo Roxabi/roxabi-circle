@@ -1,62 +1,39 @@
-import { TableHead } from '@kit/ui'
-import { flexRender, type Header } from '@tanstack/react-table'
-import { ArrowDown, ArrowUp, ArrowUpDown } from 'lucide-react'
+import { SortableTableHead as KitSortableTableHead, TableHead } from '@kit/ui'
+import { FlexRender, type Header, type RowData } from '@tanstack/react-table'
+import { useLocale } from '../lib/locale'
+import type { ListTableFeatures } from './list-table'
 
-function sortAria(
-  canSort: boolean,
-  sorted: false | 'asc' | 'desc',
-): 'ascending' | 'descending' | 'none' | undefined {
-  if (!canSort) return undefined
-  if (sorted === 'asc') return 'ascending'
-  if (sorted === 'desc') return 'descending'
-  return 'none'
-}
-
-function SortIcon({ sorted }: { sorted: false | 'asc' | 'desc' }) {
-  if (sorted === 'asc') return <ArrowUp className="size-3.5 opacity-70" aria-hidden />
-  if (sorted === 'desc') return <ArrowDown className="size-3.5 opacity-70" aria-hidden />
-  return <ArrowUpDown className="size-3.5 opacity-40" aria-hidden />
-}
-
-type SortableHeadProps<T> = {
-  header: Header<T, unknown>
+type SortableHeadProps<T extends RowData> = {
+  header: Header<ListTableFeatures, T>
   sortHint: string
   className?: string
-  withAriaSort?: boolean
 }
 
-/** Shared sortable table head — keeps list callbacks under the complexity cap. */
-export function SortableTableHead<T>({
+export function SortableTableHead<T extends RowData>({
   header,
   sortHint,
   className,
-  withAriaSort = false,
 }: SortableHeadProps<T>) {
-  const canSort = header.column.getCanSort()
+  const { m } = useLocale()
+  if (header.isPlaceholder) return <TableHead className={className} />
+  const label = <FlexRender header={header} />
+  if (!header.column.getCanSort()) return <TableHead className={className}>{label}</TableHead>
   const sorted = header.column.getIsSorted()
-  const label = flexRender(header.column.columnDef.header, header.getContext())
+  const direction = sorted === 'asc' ? 'ascending' : sorted === 'desc' ? 'descending' : 'none'
+  const index = header.column.getSortIndex()
+  const priority = sorted ? m.tableSortPriority.replace('{priority}', String(index + 1)) : ''
+  const announcement = `${String(header.column.columnDef.header)}: ${sorted === 'asc' ? m.tableSortAscending : sorted === 'desc' ? m.tableSortDescending : m.tableSortNone}${priority ? ` — ${priority}` : ''}`
   return (
-    <TableHead
-      key={header.id}
+    <KitSortableTableHead
       className={className}
-      aria-sort={withAriaSort ? sortAria(canSort, sorted) : undefined}
+      direction={direction}
+      primary={index === 0}
+      onSort={(event) => header.column.getToggleSortingHandler()?.(event)}
+      sortHint={sortHint}
+      label={`${String(header.column.columnDef.header)} — ${sortHint}${sorted ? ` — ${announcement}` : ''}`}
+      announcement={announcement}
     >
-      {header.isPlaceholder ? null : canSort ? (
-        <button
-          type="button"
-          className="inline-flex items-center gap-1 font-medium hover:text-foreground"
-          onClick={header.column.getToggleSortingHandler()}
-          title={sortHint}
-          aria-label={
-            withAriaSort ? `${String(header.column.columnDef.header)} — ${sortHint}` : undefined
-          }
-        >
-          {label}
-          <SortIcon sorted={sorted} />
-        </button>
-      ) : (
-        label
-      )}
-    </TableHead>
+      {label}
+    </KitSortableTableHead>
   )
 }

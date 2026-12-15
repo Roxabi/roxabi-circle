@@ -1,7 +1,16 @@
 #!/usr/bin/env bun
 /** Documentation SSoT and local Markdown-link hygiene. No network access. */
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import {
+  existsSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
+import { isUnderKitApp, type KitApps, loadKitApps } from './lib/kit-apps.ts'
 
 const ROOT = realpathSync(
   resolve(process.env.DOC_HYGIENE_ROOT ?? join(import.meta.dirname, '../..')),
@@ -9,6 +18,14 @@ const ROOT = realpathSync(
 const STACK = '.dev/stack.yml'
 const INDEX = 'docs/kit/README.md'
 const REQUIRED_MARKDOWN = ['AGENTS.md', 'README.md']
+
+const BASELINE = 'config/kit/doc-hygiene-baseline.json'
+const LINE_LIMIT = 400
+const FILE_LIMIT = 60_000
+const REGENERATE =
+  'bun --no-env-file --config=config/kit/bunfig.gates.toml --no-install run scripts/kit/check-doc-hygiene.ts --regenerate-baseline'
+type Metrics = { overLimitLines: number; maxLineBytes: number; fileBytes: number }
+type Baseline = Record<string, Metrics>
 
 type Issue = { file: string; line: number; message: string }
 type Link = { line: number; raw: string; target: string }
@@ -201,28 +218,56 @@ function ignoredLink(link: Link): boolean {
   return link.raw.startsWith('<') && !/[/.]/.test(target)
 }
 
-function resolveLink(source: string, link: Link, diagnose: boolean): string | null {
+type InheritedLinkCheck = (path: string) => boolean | undefined
+
+// Only called for the Kit-owned Markdown collected below, never for Product docs.
+function inheritedLinkCheck({ omitted, inheritedCommit }: KitApps): InheritedLinkCheck | undefined {
+  if (!inheritedCommit) return
+  const announced = new Set<string>()
+  return (path) => {
+    const app = omitted.find((name) => isUnderKitApp(path, name))
+    if (!app) return
+    const result = spawnSync('git', ['cat-file', '-t', `${inheritedCommit}:${path}`], {
+      cwd: ROOT,
+      encoding: 'utf8',
+    })
+    if (result.status !== 0 || !/^(?:blob|tree)\n$/.test(result.stdout)) return false
+    if (!announced.has(app)) {
+      console.log(`doc:check: resolved links for omitted Kit App ${app} at the inherited commit`)
+      announced.add(app)
+    }
+    return true
+  }
+}
+
+function resolveLink(
+  source: string,
+  link: Link,
+  inherited: InheritedLinkCheck | undefined,
+): string | null {
   if (ignoredLink(link)) return null
   const pathPart = link.target.split('#', 1)[0].split('?', 1)[0]
   let decoded: string
   try {
     decoded = decodeURIComponent(pathPart)
   } catch {
-    if (diagnose) report(rel(source), link.line, `invalid URL encoding in link: ${link.target}`)
+    report(rel(source), link.line, `invalid URL encoding in link: ${link.target}`)
     return null
   }
   const absolute = resolve(dirname(source), decoded)
   if (!isInside(absolute)) {
-    if (diagnose) report(rel(source), link.line, `link escapes repository: ${link.target}`)
+    report(rel(source), link.line, `link escapes repository: ${link.target}`)
     return null
   }
-  if (!existsSync(absolute)) {
-    if (diagnose) report(rel(source), link.line, `broken internal link: ${link.target}`)
+  const inheritedTarget = inherited?.(rel(absolute))
+  if (!(inheritedTarget ?? existsSync(absolute))) {
+    report(rel(source), link.line, `broken internal link: ${link.target}`)
     return absolute
   }
+  if (inheritedTarget) return absolute
   const actual = realpathSync(absolute)
   if (!isInside(actual)) {
-    if (diagnose) report(rel(source), link.line, `link resolves outside repository: ${link.target}`)
+    report(rel(source), link.line, `link resolves outside repository: ${link.target}`)
     return null
   }
   return actual
@@ -238,35 +283,157 @@ function collectMarkdownFiles(): string[] {
   markdown.sort((a, b) => compareText(rel(a), rel(b)))
   return markdown
 }
-
-function checkAllLinks(markdown: string[]): {
-  linksByFile: Map<string, Link[]>
-  checkedLinks: number
-} {
-  const linksByFile = new Map<string, Link[]>()
-  let checkedLinks = 0
+function measureMarkdown(markdown: string[]): Baseline {
+  const result: Baseline = {}
   for (const file of markdown) {
-    const links = markdownLinks(file)
-    linksByFile.set(file, links)
-    for (const link of links) {
-      if (!ignoredLink(link)) checkedLinks += 1
-      resolveLink(file, link, true)
+    const bytes = readFileSync(file)
+    let overLimitLines = 0
+    let maxLineBytes = 0
+    let lineBytes = 0
+    for (const byte of bytes) {
+      if (byte === 10) {
+        if (lineBytes > LINE_LIMIT) overLimitLines += 1
+        maxLineBytes = Math.max(maxLineBytes, lineBytes)
+        lineBytes = 0
+      } else {
+        lineBytes += 1
+      }
     }
+    if (lineBytes > LINE_LIMIT) overLimitLines += 1
+    maxLineBytes = Math.max(maxLineBytes, lineBytes)
+    const metrics = { overLimitLines, maxLineBytes, fileBytes: bytes.length }
+    result[rel(file)] = metrics
   }
-  return { linksByFile, checkedLinks }
+  return result
 }
 
-function checkIndexCoverage(markdown: string[], linksByFile: Map<string, Link[]>): void {
+function loadBaseline(): Baseline | null {
+  try {
+    const value: unknown = JSON.parse(readFileSync(join(ROOT, BASELINE), 'utf8'))
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      throw new Error('expected an object')
+    }
+    for (const [file, entry] of Object.entries(value)) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+        throw new Error(`invalid entry: ${file}`)
+      }
+      const metrics = entry as Record<string, unknown>
+      if (
+        Object.keys(metrics).length !== 3 ||
+        !['overLimitLines', 'maxLineBytes', 'fileBytes'].every(
+          (key) => Number.isSafeInteger(metrics[key]) && (metrics[key] as number) >= 0,
+        )
+      ) {
+        throw new Error(`invalid metrics: ${file}`)
+      }
+    }
+    return value as Baseline
+  } catch (error) {
+    report(
+      BASELINE,
+      1,
+      `cannot read baseline: ${error instanceof Error ? error.message : String(error)}`,
+    )
+    return null
+  }
+}
+
+function compareBudget(file: string, before: Metrics, after: Metrics, mode: string): boolean {
+  let improved = false
+  for (const metric of ['overLimitLines', 'maxLineBytes', 'fileBytes'] as const) {
+    if (after[metric] > before[metric]) {
+      report(
+        file,
+        1,
+        `documentation budget worsened: ${metric} ${before[metric]} -> ${after[metric]}`,
+      )
+    } else if (after[metric] < before[metric]) {
+      improved = true
+      if (mode !== '--regenerate-baseline') {
+        report(
+          file,
+          1,
+          `stale documentation budget baseline: ${metric} ${before[metric]} -> ${after[metric]}; run ${REGENERATE}`,
+        )
+      }
+    }
+  }
+  return improved
+}
+
+function compareBaseline(
+  baseline: Baseline,
+  measured: Baseline,
+  current: Baseline,
+  mode: string,
+): boolean {
+  let improved = false
+  for (const file of new Set([...Object.keys(baseline), ...Object.keys(current)])) {
+    const before = baseline[file]
+    const after = measured[file]
+    if (!before) {
+      report(file, 1, 'new documentation budget violation')
+      continue
+    }
+    if (!current[file]) {
+      improved = true
+      if (mode !== '--regenerate-baseline') {
+        report(file, 1, `stale documentation budget baseline: violation removed; run ${REGENERATE}`)
+      }
+      continue
+    }
+    if (after && compareBudget(file, before, after, mode)) improved = true
+  }
+  return improved
+}
+
+function checkBudget(markdown: string[], mode: string): void {
+  const measured = measureMarkdown(markdown)
+  const current = Object.fromEntries(
+    Object.entries(measured).filter(
+      ([, metrics]) => metrics.overLimitLines > 0 || metrics.fileBytes > FILE_LIMIT,
+    ),
+  )
+  const baselinePath = join(ROOT, BASELINE)
+  if (mode === '--init-baseline') {
+    if (existsSync(baselinePath)) report(BASELINE, 1, 'initial baseline already exists')
+    else if (issues.length === 0) {
+      writeFileSync(baselinePath, `${JSON.stringify(current, null, 2)}\n`)
+      console.log(
+        `check-doc-hygiene: initialized ${BASELINE} (${Object.keys(current).length} files)`,
+      )
+    }
+    return
+  }
+  const baseline = loadBaseline()
+  if (!baseline) return
+  const improved = compareBaseline(baseline, measured, current, mode)
+  if (mode === '--regenerate-baseline' && issues.length === 0 && improved) {
+    writeFileSync(baselinePath, `${JSON.stringify(current, null, 2)}\n`)
+    console.log(`check-doc-hygiene: regenerated ${BASELINE} (${Object.keys(current).length} files)`)
+  }
+}
+
+function checkAllLinks(markdown: string[], inherited: InheritedLinkCheck | undefined) {
+  const indexPath = join(ROOT, INDEX)
+  const indexed = new Set<string>()
+  let checkedLinks = 0
+  for (const file of markdown) {
+    for (const link of markdownLinks(file)) {
+      if (!ignoredLink(link)) checkedLinks += 1
+      const target = resolveLink(file, link, inherited)
+      if (file === indexPath && target !== null) indexed.add(target)
+    }
+  }
+  return { indexed, checkedLinks }
+}
+
+function checkIndexCoverage(markdown: string[], indexed: Set<string>): void {
   const indexPath = join(ROOT, INDEX)
   if (!existsSync(indexPath)) {
     report(INDEX, 1, 'central documentation index is missing')
     return
   }
-  const indexed = new Set(
-    (linksByFile.get(indexPath) ?? markdownLinks(indexPath))
-      .map((link) => resolveLink(indexPath, link, false))
-      .filter((path): path is string => path !== null),
-  )
   for (const file of markdown) {
     if (
       rel(file).startsWith('docs/kit/') &&
@@ -294,10 +461,18 @@ function finishDocHygiene(standards: number, markdown: number, checkedLinks: num
 }
 
 function main(): void {
+  const mode = process.argv[2] ?? ''
+  if (!['', '--init-baseline', '--regenerate-baseline'].includes(mode) || process.argv.length > 3) {
+    console.error('Usage: check-doc-hygiene.ts [--init-baseline | --regenerate-baseline]')
+    process.exitCode = 1
+    return
+  }
+  const apps = loadKitApps(ROOT, process.env)
   const standards = parseStack()
   const markdown = collectMarkdownFiles()
-  const { linksByFile, checkedLinks } = checkAllLinks(markdown)
-  checkIndexCoverage(markdown, linksByFile)
+  const { indexed, checkedLinks } = checkAllLinks(markdown, inheritedLinkCheck(apps))
+  checkIndexCoverage(markdown, indexed)
+  checkBudget(markdown, mode)
   finishDocHygiene(standards.length, markdown.length, checkedLinks)
 }
 

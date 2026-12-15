@@ -20,6 +20,17 @@ export type ImpersonationMessages = {
   impersonationRole: string
   impersonationSave: string
   impersonationSaved: string
+  impersonationConflict: string
+  impersonationReload: string
+  representationTitle: string
+  representationConfirm: string
+  representationCancel: string
+  representationApp: string
+  representationSubjectId: string
+  representationJournal: string
+  representationJournalEmpty: string
+  representationJournalNext: string
+  representationJournalPrevious: string
 }
 
 export const impersonationFr: ImpersonationMessages = {
@@ -46,6 +57,17 @@ export const impersonationFr: ImpersonationMessages = {
   impersonationRole: 'Rôle',
   impersonationSave: 'Enregistrer',
   impersonationSaved: 'Autorisations enregistrées',
+  impersonationConflict: 'Ces autorisations ont changé. Rechargez-les avant de les enregistrer.',
+  impersonationReload: 'Recharger',
+  representationTitle: 'Représentation en lecture seule',
+  representationConfirm: 'Confirmer et représenter',
+  representationCancel: 'Annuler',
+  representationApp: 'Application',
+  representationSubjectId: 'Identifiant utilisateur',
+  representationJournal: 'Journal de représentation',
+  representationJournalEmpty: 'Aucune représentation enregistrée.',
+  representationJournalNext: 'Suivant',
+  representationJournalPrevious: 'Précédent',
 }
 
 export const impersonationEn: ImpersonationMessages = {
@@ -72,4 +94,15 @@ export const impersonationEn: ImpersonationMessages = {
   impersonationRole: 'Role',
   impersonationSave: 'Save',
   impersonationSaved: 'Permissions saved',
+  impersonationConflict: 'These permissions changed. Reload them before saving.',
+  impersonationReload: 'Reload',
+  representationTitle: 'Read-only representation',
+  representationConfirm: 'Confirm and represent',
+  representationCancel: 'Cancel',
+  representationApp: 'App',
+  representationSubjectId: 'User ID',
+  representationJournal: 'Representation journal',
+  representationJournalEmpty: 'No representations recorded.',
+  representationJournalNext: 'Next',
+  representationJournalPrevious: 'Previous',
 }

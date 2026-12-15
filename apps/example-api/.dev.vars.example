@@ -4,11 +4,23 @@ ENVIRONMENT=development
 # Better Auth (live session stack — ADR-0002 BA-only; min 32 chars; no kit placeholders in prod)
 BETTER_AUTH_SECRET=dev-better-auth-secret-change-me-32c!!
 BETTER_AUTH_URL=http://localhost:8787
+# Slack (ADR-0021). Placeholders only. Redirect URIs are built from this HTTPS origin.
+# SLACK_PUBLIC_ORIGIN=https://localhost:8443
+# SLACK_CLIENT_ID=replace-me
+# SLACK_CLIENT_SECRET=replace-me
+# SLACK_APP_ID=replace-me
+# SLACK_DEPLOYMENT_ID=example-api
+# SLACK_KEY_ID=current
+# SLACK_KEY=replace-me
+# SLACK_KEY_PREVIOUS_ID=previous
+# SLACK_KEY_PREVIOUS=replace-me
 # SESSION_COOKIE_NAME=kit_session
 # Public email sign-up (SPA /sign-up + BA). Unset / false = invite + admin only.
 # Product forks: leave off unless you want open registration.
-# Kit showcase prod already sets true in wrangler [env.production].
+# The Example App leaves signup closed in every environment.
 # ALLOW_PUBLIC_SIGNUP=true
+# Opt out of native Better Auth password routes (the Example UI still uses passwords).
+# DISABLE_PASSWORD_AUTH=true
 CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
 # Prefer tenancy BA users after seed (staff@ / solo@ …) — see README / tenancy-data.ts
 DEMO_USER_EMAIL=staff@kit.local
@@ -27,6 +39,10 @@ EMAIL_TRANSPORT=log
 # Integrations (optional modules) → D1 platform_modules.config_json — configure in admin UI.
 # Flows infer model allowlist (ADR-0005 D2). Comma-separated ids. Unset = empty = infer plans fail check.
 FLOW_ALLOWED_MODELS=kit-infer
+# AI Gateway inference (ADR-0029). Workers AI binding and gateway id only. Not a provider key.
+# Profile names are the model ids in FLOW_ALLOWED_MODELS. A :nolog suffix skips gateway log collection.
+# AI_GATEWAY_ID=gateway-1
+# AI_INFER_PROFILES=kit-infer
 # Maintenance retention in days: positive integers; defaults are 90 and 30 respectively.
 # NOTIFICATIONS_RETENTION_DAYS=90
 # NOTIFICATION_DELIVERIES_RETENTION_DAYS=30

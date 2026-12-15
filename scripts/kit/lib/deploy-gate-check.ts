@@ -29,9 +29,10 @@
  * jobs are judged by the same job rules in the caller's push context (a called workflow's
  * `github` context is the caller's).
  */
+import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import { INHERITANCE_MARKER, PRODUCT_CONFIG, parseDeclaration } from './product-declaration.cjs'
+import { INHERITANCE_MARKER, PRODUCT_CONFIG, parseDeclaration } from './product-declaration.ts'
 
 export const KIT_WORKFLOWS = [
   '.github/workflows/ci.yml',
@@ -341,7 +342,7 @@ function wrapsInParens(text: string): boolean | null {
 
 function stripOuterParens(operand: string): string | null {
   let text = operand.trim()
-  for (;;) {
+  while (true) {
     const wraps = wrapsInParens(text)
     if (wraps === null) return null
     if (!wraps) return text
@@ -365,6 +366,60 @@ function pushIfHolds(value: unknown): boolean {
   if (typeof value !== 'string') return false
   const expr = unwrapExpression(value)
   return expr !== null && pushExpressionHolds(expr)
+}
+
+// Only the Kit CI's three producer conditions may skip on Product pushes.
+const KIT_LIGHT_PUSH_CONDITIONS: Record<string, string> = {
+  coverage:
+    "(github.event_name != 'push' || needs.coverage-plan.outputs.outer-proof-role != 'product') && (github.event_name != 'pull_request' || (!github.event.pull_request.draft && needs.coverage-plan.outputs.groups != '[]'))",
+  'coverage-partitions':
+    "needs.coverage-plan.outputs.parts != '[]' && (github.event_name != 'push' || needs.coverage-plan.outputs.outer-proof-role != 'product') && (github.event_name != 'pull_request' || !github.event.pull_request.draft)",
+  tooling:
+    "(github.event_name != 'push' || needs.coverage-plan.outputs.outer-proof-role != 'product') && (github.event_name != 'pull_request' || needs.coverage-plan.outputs.tooling == 'true' || needs.coverage-plan.outputs.outer-proof == 'true')",
+}
+
+function isKitLightPushCondition(chain: readonly string[], id: string, value: unknown): boolean {
+  return (
+    chain.length === 1 &&
+    chain[0] === './.github/workflows/ci.yml' &&
+    typeof value === 'string' &&
+    unwrapExpression(value)?.replaceAll(/\s+/g, ' ') === KIT_LIGHT_PUSH_CONDITIONS[id]
+  )
+}
+
+function kitLightPushGraph(jobs: Record<string, unknown>): boolean {
+  const mapping = (value: unknown): Record<string, unknown> | null =>
+    value !== null && typeof value === 'object' && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : null
+  const plan = mapping(jobs['coverage-plan'])
+  const quality = mapping(jobs.quality)
+  const ci = mapping(jobs.ci)
+  const outputs = mapping(plan?.outputs)
+  const needs = ci?.needs
+  if (!ci) return false
+  // Pin the complete join job; deliberate changes update the digest with its negative fixtures.
+  const joinDigest = createHash('sha256').update(JSON.stringify(ci)).digest('hex')
+  return (
+    Object.keys(jobs).sort().join(',') ===
+      'ci,coverage,coverage-partitions,coverage-plan,quality,tooling' &&
+    outputs?.['outer-proof-role'] === `\${{ steps.plan.outputs.outer-proof-role }}` &&
+    outputs['outer-proof'] === `\${{ steps.plan.outputs.outer-proof }}` &&
+    plan?.name === 'Coverage plan' &&
+    quality?.name === 'Root core' &&
+    joinDigest === '1dbfb16208347e0e98827866ae9f52a1cdfc567d638567730b3a1e0baab20cc6' &&
+    mapping(jobs['coverage-partitions'])?.uses === './.github/workflows/coverage-app.yml' &&
+    quality?.needs === 'coverage-plan' &&
+    Array.isArray(needs) &&
+    [...needs].sort().join(',') === 'coverage,coverage-partitions,coverage-plan,quality,tooling' &&
+    Object.entries(KIT_LIGHT_PUSH_CONDITIONS).every(([id]) => {
+      const job = mapping(jobs[id])
+      return (
+        job?.needs === 'coverage-plan' &&
+        isKitLightPushCondition(['./.github/workflows/ci.yml'], id, job.if)
+      )
+    })
+  )
 }
 
 const LOCAL_CALLEE = /^\.\/\.github\/workflows\/[\w.-]+\.ya?ml$/
@@ -464,7 +519,7 @@ function oneJobFindings(
   }
   const map = job as Record<string, unknown>
   const findings = needsFindings(id, map.needs, ids)
-  if ('if' in map && !pushIfHolds(map.if)) {
+  if ('if' in map && !pushIfHolds(map.if) && !isKitLightPushCondition(chain, id, map.if)) {
     findings.push(`job '${id}' has a job-level if the check cannot prove true on push`)
   }
   if ('continue-on-error' in map) {
@@ -486,6 +541,16 @@ function jobFindings(
   if (jobs === null || typeof jobs !== 'object' || Array.isArray(jobs)) return ['zero jobs']
   const map = jobs as Record<string, unknown>
   const ids = Object.keys(map)
+  if (
+    chain.length === 1 &&
+    chain[0] === './.github/workflows/ci.yml' &&
+    Object.entries(map).some(([id, value]) => {
+      const job = value as Record<string, unknown> | null
+      return job !== null && typeof job === 'object' && isKitLightPushCondition(chain, id, job.if)
+    }) &&
+    !kitLightPushGraph(map)
+  )
+    return ['Kit light-push producer conditions require the complete CI graph']
   if (ids.length === 0) return ['zero jobs']
   return ids.sort().flatMap((id) => oneJobFindings(root, id, map[id], ids, chain, files))
 }
@@ -503,6 +568,8 @@ function workflowFindings(
     const name = nameFinding(doc)
     if (name) findings.push(name)
   }
+  if (rel === '.github/workflows/ci.yml' && doc.name !== 'CI')
+    findings.push("workflow name must be 'CI'")
   const event = pushEvent(triggerValue(doc))
   if (!event.present) findings.push('no push trigger')
   else findings.push(...pushMapFindings(event.push, branch))
@@ -560,6 +627,7 @@ export function checkDeployGate(
     for (const file of inspected.files) syntaxFiles.add(file)
   }
   for (const rel of KIT_WORKFLOWS) inspect(rel, false)
+  inspect('docs/kit/templates/product-ci.example.yml', true)
   for (const rel of loaded.product) inspect(rel, true)
   for (const rel of retained) inspect(rel, true)
   return { count: loaded.product.length, findings, syntaxFiles: [...syntaxFiles] }

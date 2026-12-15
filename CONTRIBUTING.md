@@ -10,13 +10,13 @@ Kit-owned work is under the [MIT License](docs/kit/licenses/MIT.txt), copyright 
 
 Anyone may fork or clone the public Kit and may push branches on a fork they control.
 
-| Action | Who |
-|---|---|
-| Open a public issue on the canonical repository | Anyone, while Issues stay enabled. An outsider stays limited to issues until a maintainer explicitly grants trusted write |
-| Open a pull request against the canonical repository | Write, maintain, or admin, after a maintainer sets **Collaborators only** |
-| Push or merge a canonical branch | That same write, maintain, or admin grant, or merge automation, subject to protections the repository actually enforces |
+| Action                                               | Who                                                                                                                       |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| Open a public issue on the canonical repository      | Anyone, while Issues stay enabled. An outsider stays limited to issues until a maintainer explicitly grants trusted write |
+| Open a pull request against the canonical repository | Write, maintain, or admin, after a maintainer sets **Collaborators only**                                                 |
+| Push or merge a canonical branch                     | That same write, maintain, or admin grant, or merge automation, subject to protections the repository actually enforces   |
 
-The pull-request limit is a GitHub repository setting, not a rule this file can apply: **Settings → General → Features → Pull requests → Collaborators only**. In an organization repository, a collaborator is a user with the write, maintain, or admin role. There is no pull-request-only collaborator role. Granting write so someone can open a pull request also grants canonical branch push and merge, except where a protection the repository actually enforces withholds them. The pull-request tab stays visible. Issues stay enabled. This file does not turn the setting on, and a missing or later change of that setting leaves GitHub's own default in force. This file does not create branch protection or a ruleset. Write access can still bypass an unenforced process; see [testing.md](docs/kit/testing.md) § *Merge residual*.
+The pull-request limit is a GitHub repository setting, not a rule this file can apply: **Settings → General → Features → Pull requests → Collaborators only**. In an organization repository, a collaborator is a user with the write, maintain, or admin role. There is no pull-request-only collaborator role. Granting write so someone can open a pull request also grants canonical branch push and merge, except where a protection the repository actually enforces withholds them. The pull-request tab stays visible. Issues stay enabled. This file does not turn the setting on, and a missing or later change of that setting leaves GitHub's own default in force. This file does not create branch protection or a ruleset. Write access can still bypass an unenforced process; see [testing.md](docs/kit/testing/ops-model.md#merge-residual-github-free-private) § _Merge residual_.
 
 Merge automation follows a current exact-head authorization receipt. Labels, including `reviewed` and `deps-automerge`, are hints, not authorization. External issue or pull-request authorship does not grant merge authority. Receipts, withdrawal, and the shared-App owner exception stay in [CI App setup](docs/kit/ci-app-setup.md). Do not copy operational inventory into a public write.
 
@@ -90,12 +90,12 @@ test ! -e "$fresh/.git/objects/info/alternates"
 (
   cd "$fresh"
   bun install --frozen-lockfile --minimum-release-age 0
-  node scripts/kit/resolve-tree-identity.mjs
+  bun --no-env-file --config=config/kit/bunfig.gates.toml scripts/kit/resolve-tree-identity.ts
   bun run validate:full
 )
 ```
 
-Then follow the [Product onboarding](docs/kit/playbooks/start-product.md) in a throwaway Product with a fictitious origin, without its remote creation, push or `gh repo set-default` steps. Run the Product's own checks, not only the Kit gate. Exercise origin-only full-history consumption and the refusal of unknown identity, invalid marker, shallow ancestry and protected edits. The existing [continuity fixtures](docs/kit/testing.md#commands) cover synthetic legacy transitions; they do not replace the real reader journey.
+Exercise the [Product onboarding](docs/kit/playbooks/start-product.md) in a separate throwaway fresh clone. Use the candidate as transport, then set its sole `origin` to the intended Kit identity as in the reader clone above. From that clone's root, run `bun --no-env-file --config=config/kit/bunfig.gates.toml --no-install scripts/kit/create-product.ts sample --origin example/sample-product --accept-parent-origin --commit --skip-gh-default`. The fictitious Product repository is not created or pushed, and the `gh` default is **not configured**; this fixture does not prove the authenticated default-repository path. Run the Product's own checks, not only the Kit gate. Exercise origin-only full-history consumption and the refusal of unknown identity, invalid marker, shallow ancestry and protected edits. The existing [continuity fixtures](docs/kit/testing/ops-model.md#commands) cover synthetic legacy transitions; they do not replace the real reader journey.
 
 This local transport proof attests neither hosted settings nor public availability. Audit the candidate content and every intended ref, obtain independent review, and refresh affected evidence after any source or candidate change. Remote bootstrap, credentials and final visibility require their own authorized operations; anonymous clone and the same reader journey must verify the final public tip.
 
@@ -107,7 +107,7 @@ A public-safe payload:
 
 - states the defect or change in Kit terms
 - includes only a minimal sanitized reproduction
-- omits raw logs, client data, and secret values
+- omits raw logs, client data, and secret values. Client data includes the names of private Products and their clients, and any reference to a private Product repository: its `owner/repo`, a qualified issue or pull-request reference, or a link. Describe the change in Kit terms without identifying them
 - may include an App or User identifier; those identifiers are not automatically secrets
 
 Initial vulnerability reports go only to the email in [SECURITY.md](SECURITY.md). A later public mention follows that file.
@@ -135,3 +135,17 @@ Qualified issue and pull-request references follow [AGENTS.md](AGENTS.md).
 ## Development
 
 Read [AGENTS.md](AGENTS.md) before changing Kit-owned paths. The development and review procedure is [dev-process.md](docs/kit/processes/dev-process.md). The root gate is the `validate:full` script in the root `package.json`; [testing.md](docs/kit/testing.md) owns the testing doctrine. Do not copy the gate's step list into a pull request or an issue.
+
+## Preparing a Kit release
+
+After `CI` and `Secret scan` pass on the same push to `main`, **Release preparation** opens or refreshes `release/unkillable-kit` with the dated CHANGELOG section. The workflow uses the [CI App](docs/kit/ci-app-setup.md). Reconciliation is eventual: `main` can advance after the tip check, and a stale manual dispatch can displace a pending run. Dispatch on `main` without `sha` to reconcile the latest tip.
+
+The release heading date is the UTC committer date of the source commit on `main`, not the date the workflow runs.
+
+Review the version and Product actions in the PR. UI-only title and body edits are overwritten while the branch is bot-only. Push a commit to keep a correction; a maintainer commit stops automated refreshes, so bring that branch up to date yourself if needed. The lease protects the branch update, not the subsequent title and body write. Rephrase issue-closing references in CHANGELOG notes before preparation.
+
+`doc:check` enforces the Kit CHANGELOG format: `# Changelog`, blank lines, exactly one `## Unreleased` as the first `##` heading, canonical `## <component>/vMAJOR.MINOR.PATCH — YYYY-MM-DD` headings using `.dev/stack.yml`'s release component, ASCII digits, and exactly the spaces shown, then strictly descending release versions. It allows column-zero `###` subheadings, `- ` items with adjacent two-space plain continuations, and plain paragraphs separated from lists by a blank line; no plain or continuation text starting with `[`, punctuation-only block delimiters, fenced code, HTML blocks, comments or character references, quotes, or tables. Write `- **Product action:** ` with text on the same line. Preparation waits if any Kit release section is still untagged.
+
+`doc:check` also compares each release section with its text at its own `<component>/vX.Y.Z` tag, or, when that tag does not carry it, at the oldest tag that does; only tags merged into `HEAD` count, and a tag whose CHANGELOG fails today's format is skipped and listed. A released section that changes or disappears fails, and so does a section that no tag publishes below a released one. Merging `main` into a branch opened before a release can move that branch's `## Unreleased` entries into the new release section without a conflict. The check then names the section; move those entries back under `## Unreleased`. It reads local tags and fetches nothing: CI checks out the full history with its tags, while a clone without tags or a shallow clone prints that the sections were not compared. A release section is not compared until its tag is pushed, so after merging `main` between a release merge and its tag, check by hand that your entries stayed under `## Unreleased`. Pull-request CI checks the branch merged with `main` as it was when CI ran; when `main` gains a release after that run, the push CI on `main` checks the merged result. A section without its own tag follows the oldest merged tag that carries it, so merging an older parallel release line can change its reference. Product CHANGELOGs follow the same rule with their own tags (`--check-changelog --product`), and a Product CHANGELOG that a merged tag publishes cannot be removed.
+
+Publication stays manual. After merging, delete `release/<component>`; cleanup is required after a squash or rebase of a maintainer-edited proposal. Wait for both push checks on the merge commit. Before tagging, fetch `origin`, fast-forward the checkout to that commit (`git merge --ff-only <merge commit>`) and check that `git rev-parse HEAD` prints it; if the checkout is already past it, tag and push from a worktree detached at that commit. The pre-push hook refuses a pushed ref whose commit is not the checked-out one, so a tag can only publish a commit its lanes checked. Create the annotated tag on that commit and push it. A tag push runs no CI, so then run `bun run doc:check` on the current `origin/main` with the new tag: it is the first check of a branch merged between the release merge and the tag, and a failure names the section to restore in a pull request. Then publish the GitHub Release from the new section with Product actions first. Never move an existing tag.

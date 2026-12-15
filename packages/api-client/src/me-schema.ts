@@ -12,7 +12,7 @@
  * whose `fetch` transport needs the DOM `RequestCredentials`/`credentials`
  * surface, into their program. Keep this module zod-only.
  */
-import { z } from 'zod'
+import * as z from 'zod'
 
 /** Descriptive org fields match the Worker DTO (`z.string()`); gate-critical fields stay enum. */
 export const meOrgSchema = z.object({
@@ -52,6 +52,19 @@ export const impersonationInfoSchema = z.object({
   active: z.boolean(),
 })
 
+export const organizationRepresentationSessionSchema = impersonationInfoSchema.extend({
+  mode: z.literal('read'),
+  appId: z.string().min(1),
+  expiresAt: z.number().int().nonnegative(),
+})
+
+export const organizationRepresentationSchema = z.object({
+  enabled: z.boolean(),
+  session: organizationRepresentationSessionSchema.nullable(),
+})
+
+export type OrganizationRepresentation = z.infer<typeof organizationRepresentationSchema>
+
 export type ImpersonationMode = z.infer<typeof impersonationModeSchema>
 export type ImpersonationPermissions = z.infer<typeof impersonationPermissionsSchema>
 export type ImpersonationRolePermission = z.infer<typeof impersonationRolePermissionSchema>
@@ -66,6 +79,7 @@ export const meResponseSchema = z.object({
   orgs: z.array(meOrgSchema),
   impersonation: impersonationInfoSchema.nullable(),
   impersonationPermissions: impersonationPermissionsSchema,
+  organizationRepresentation: organizationRepresentationSchema.optional(),
   requestId: z.string(),
 })
 
@@ -82,3 +96,36 @@ export const createOrgResponseSchema = z.object({
   org: meOrgSchema.extend({ bypass: z.boolean().optional() }),
   requestId: z.string(),
 })
+
+/** API key scopes are independent; none implies another. */
+export type ApiKeyScope = 'read' | 'write' | 'admin'
+export type ApiKeySurface = 'rest' | 'mcp'
+
+export type MintApiKeyRequest = {
+  name?: string
+  organizationId?: string
+  scopes: ApiKeyScope[]
+  surfaces?: ApiKeySurface[]
+}
+
+export type ApiKeyMeta = {
+  id: string
+  subject: string
+  keyPrefix: string
+  organizationId: string
+  name: string | null
+  scopes: ApiKeyScope[]
+  surfaces: ApiKeySurface[]
+  createdAt: number
+  expiresAt: number | null
+  revokedAt: number | null
+}
+
+export type ListApiKeysResponse = { keys: ApiKeyMeta[]; requestId: string }
+export type MintApiKeyResponse = {
+  id: string
+  key: string
+  keyPrefix: string
+  organizationId: string
+  requestId: string
+}

@@ -4,13 +4,13 @@ R2 helpers for Chemin A kit apps: safe keys, prefix-enforced client, light **PUT
 
 ## Surfaces
 
-| Export | Role |
-|--------|------|
-| `joinObjectKey` / `assertObjectKey` | Path join; reject empty / `.` / `..` (no silent elision) |
-| `StorageClient` | Prefix-enforced put/get/delete/head/list/**presign** — **product path** |
-| `StorageClient.presign(signer, { parts, … })` | Preferred product presign (prefix-safe key + sign) |
-| `createPresignedUrl(signer, input)` | Low-level: key **must** sit under required `prefix` |
-| `createMockPresignSigner` | Local/CI mock (no CF account / secrets) |
+| Export                                        | Role                                                                    |
+| --------------------------------------------- | ----------------------------------------------------------------------- |
+| `joinObjectKey` / `assertObjectKey`           | Path join; reject empty / `.` / `..` (no silent elision)                |
+| `StorageClient`                               | Prefix-enforced put/get/delete/head/list/**presign** — **product path** |
+| `StorageClient.presign(signer, { parts, … })` | Preferred product presign (prefix-safe key + sign)                      |
+| `createPresignedUrl(signer, input)`           | Low-level: key **must** sit under required `prefix`                     |
+| `createMockPresignSigner`                     | Local/CI mock (no CF account / secrets)                                 |
 
 There are **no** free `putObject` / `getObject` / `deleteObject` helpers. Product object I/O
 goes through `StorageClient` so keys stay under constructor `basePrefix`.
@@ -24,6 +24,13 @@ config, not request input. Prefer `StorageClient.presign`.
 directly to `Response` to stream the bytes without buffering them with `text()`;
 `text()` remains available when the caller actually needs text. The optional
 `httpMetadata.contentType` can populate the response's content type.
+
+For a partial download, pass `get(parts, { range: { offset, length } })`
+(with `length` optional) or `get(parts, { range: { suffix } })`. Offsets and
+lengths are in bytes. `head(parts)` returns the object's key and, when supplied
+by the binding, its full `size` and quoted `httpEtag`; it returns `null` if
+the object is absent. The app interprets HTTP range headers and sets the
+response status and headers.
 
 ```ts
 import { StorageClient, type KitR2Bucket } from '@kit/storage'

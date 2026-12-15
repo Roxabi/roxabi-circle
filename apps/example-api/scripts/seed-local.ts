@@ -14,17 +14,29 @@ import { Database, type SQLQueryBindings } from 'bun:sqlite'
 import { mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { organizationRepresentationApps } from '@kit/auth/schema'
 import { createDb, type KitD1Database, type KitD1Statement } from '@kit/db'
 import { schema } from '../src/db/schema'
+import { EXAMPLE_APP_ID } from '../src/lib/app-id'
 import { SEED_NOTES, SEED_USERS } from '../src/seed/demo-data'
+import { seedSampleBoard } from '../src/seed/sample-board'
 import { seedDemoDatabase } from '../src/seed/seed-db'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const API_ROOT = join(__dirname, '..')
 const MIGRATIONS_DIR = join(API_ROOT, 'migrations')
-const D1_DIR = join(API_ROOT, '.wrangler/state/v3/d1/miniflare-D1DatabaseObject')
-
 const args = new Set(process.argv.slice(2))
+const persistIndex = process.argv.indexOf('--persist-to')
+if (
+  persistIndex !== -1 &&
+  (!process.argv[persistIndex + 1] || process.argv[persistIndex + 1].startsWith('--'))
+) {
+  throw new Error('--persist-to requires a directory')
+}
+const D1_DIR = join(
+  persistIndex === -1 ? join(API_ROOT, '.wrangler/state') : process.argv[persistIndex + 1],
+  'v3/d1/miniflare-D1DatabaseObject',
+)
 const RESET = args.has('--reset')
 const JSON_OUT = args.has('--json')
 
@@ -128,6 +140,12 @@ async function main() {
   try {
     const db = createDb(d1, schema)
     const result = await seedDemoDatabase(db, { reset: RESET, environment: 'development' })
+    await seedSampleBoard(db, Date.now())
+    // Local demo opt-in only; preserve an explicit disablement when reseeding.
+    await db
+      .insert(organizationRepresentationApps)
+      .values({ id: EXAMPLE_APP_ID, enabled: true })
+      .onConflictDoNothing()
 
     if (JSON_OUT) {
       console.log(JSON.stringify({ ok: true, db: path, ...result }, null, 2))
@@ -153,7 +171,7 @@ async function main() {
     console.log('')
     console.log(`Seed notes defined: ${SEED_NOTES.length}`)
     console.log('')
-    console.log('Modules (kit_modules):')
+    console.log('Modules (platform_modules):')
     for (const mod of result.modules) {
       const flag = mod.created ? '+ created' : '= exists'
       console.log(`  ${flag}  ${mod.id}  enabled=${mod.enabled}  configured=${mod.configured}`)

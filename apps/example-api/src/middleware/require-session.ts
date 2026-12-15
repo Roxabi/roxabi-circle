@@ -1,11 +1,7 @@
-import { AppError } from '@kit/core'
-import type { MiddlewareHandler } from 'hono'
+import type { RequestAuthorization } from '@kit/auth/hono'
 import type { AppEnv } from '../types'
+import { authorization } from './authorization'
 
-/** Fail-closed: session cookie only — missing or `api_key` is 403. */
-export const requireSession: MiddlewareHandler<AppEnv> = async (c, next) => {
-  if (c.get('authMethod') !== 'session') {
-    throw AppError.forbidden('This route requires a session cookie')
-  }
-  await next()
-}
+// An explicit type keeps this export nameable through `@kit/auth/hono` (TS2883 under TS 7.1).
+export const requireSession: RequestAuthorization<AppEnv>['requireSession'] =
+  authorization.requireSession

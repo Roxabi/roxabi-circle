@@ -13,11 +13,11 @@ Créer un **cercle fermé** de gens **très tech côté IA**, avec une ADN **ope
 
 ## Proposition de valeur
 
-| Pour le membre | Pour le cercle |
-|---|---|
-| pair-group de haut niveau, gratuit | densité de conversation élevée |
-| lives 1–2 sem, sujets techniques durs | moins de noise / tourists |
-| confrontation de croyances, stack, harness | bar d’entrée crédible (OSS) |
+| Pour le membre                             | Pour le cercle                 |
+| ------------------------------------------ | ------------------------------ |
+| pair-group de haut niveau, gratuit         | densité de conversation élevée |
+| lives 1–2 sem, sujets techniques durs      | moins de noise / tourists      |
+| confrontation de croyances, stack, harness | bar d’entrée crédible (OSS)    |
 
 ## Positionnement
 

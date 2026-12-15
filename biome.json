@@ -1,5 +1,5 @@
 {
-  "$schema": "https://biomejs.dev/schemas/2.5.15/schema.json",
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
   "vcs": {
     "enabled": true,
     "clientKind": "git",
@@ -39,6 +39,10 @@
       },
       "complexity": {
         "preset": "all",
+        "noPlaywrightUselessAwait": {
+          "level": "info",
+          "fix": "none"
+        },
         "noExcessiveCognitiveComplexity": {
           "level": "error",
           "options": {
@@ -60,6 +64,14 @@
       "quoteStyle": "single",
       "semicolons": "asNeeded",
       "trailingCommas": "all"
+    }
+  },
+  "markdown": {
+    "parser": {
+      "frontmatter": true
+    },
+    "formatter": {
+      "formatEmbeds": false
     }
   },
   "css": {
@@ -96,6 +108,30 @@
         "rules": {
           "suspicious": {
             "noUndeclaredEnvVars": "off"
+          }
+        }
+      }
+    },
+    {
+      "includes": ["packages/**", "apps/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "zod": {
+                    "importNames": ["z", "default"],
+                    "message": "Use `import * as z from 'zod'`: the `z` re-export keeps every Zod locale in the bundle."
+                  },
+                  "@hono/zod-openapi": {
+                    "importNames": ["z"],
+                    "message": "Use `import * as z from 'zod'`: this `z` is the Zod namespace object, which keeps every Zod locale in the bundle. A module that calls `.openapi()` and has no other import from '@hono/zod-openapi' keeps `import '@hono/zod-openapi'`."
+                  }
+                }
+              }
+            }
           }
         }
       }

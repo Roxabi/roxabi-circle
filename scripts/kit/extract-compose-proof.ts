@@ -1,54 +1,39 @@
 #!/usr/bin/env bun
 /**
- * CP-EXTRACT compose proof — temp @kit/* app, migrations, tsc, org-scoped Hono 200/404.
+ * CP-EXTRACT compose proof — temp @kit/* app, migrations, tsc, credential-bound Hono routes.
  *
  * Env: EXTRACT_ROOT — monorepo root.
  * Exit: 0 pass · 1 fail
  */
-import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import { command, ExitStatus, lifecycleMain } from './lib/extract-process'
+import { readCatalog } from './lib/kit-schema-input'
 
 const ROOT = resolve(process.env.EXTRACT_ROOT ?? join(import.meta.dirname, '../..'))
-const MIG_DIR = join(ROOT, 'apps/example-api/migrations')
-const API_PKG = join(ROOT, 'apps/example-api/package.json')
-const requireApi = createRequire(API_PKG)
+const bunFlags = [
+  '--no-env-file',
+  `--config=${join(import.meta.dirname, '../../config/kit/bunfig.gates.toml')}`,
+  '--no-install',
+]
 
-function findBunStoreModules(prefix: string): string {
-  const bunDir = join(ROOT, 'node_modules/.bun')
-  if (!existsSync(bunDir)) throw new Error('node_modules/.bun missing — run bun install')
-  for (const ent of readdirSync(bunDir)) {
-    if (ent.startsWith(prefix)) return join(bunDir, ent, 'node_modules')
-  }
-  throw new Error(`bun package not found: ${prefix}`)
-}
-
-function resolveDep(spec: string): string {
-  return dirname(requireApi.resolve(`${spec}/package.json`))
-}
-
-function pkgSrc(pkg: string, sub: string): string {
-  return join(ROOT, 'packages', pkg, 'src', sub)
-}
-
-function kitPaths(): Record<string, string[]> {
-  const nm = resolveDep('hono')
-  const drizzle = resolveDep('drizzle-orm')
-  return {
-    '@kit/auth/hono': [pkgSrc('auth', 'hono.ts')],
-    '@kit/auth/schema': [pkgSrc('auth', 'better-auth-schema.ts')],
-    '@kit/auth/repos/orgs': [pkgSrc('auth', 'repos/orgs.ts')],
-    '@kit/auth/repos/platform-roles': [pkgSrc('auth', 'repos/platform-roles.ts')],
-    '@kit/db': [pkgSrc('db', 'index.ts')],
-    '@kit/core': [pkgSrc('core', 'index.ts')],
-    '@kit/types': [pkgSrc('types', 'index.ts')],
-    hono: [join(nm, 'dist/types/index.d.ts')],
-    'drizzle-orm': [join(drizzle, 'index.d.ts')],
-    'drizzle-orm/*': [join(drizzle, '*')],
-    'drizzle-orm/d1': [join(drizzle, 'd1/index.d.ts')],
-    'drizzle-orm/sqlite-core': [join(drizzle, 'sqlite-core/index.d.ts')],
-    zod: [join(resolveDep('zod'), 'index.d.cts')],
+function linkAppModules(app: string) {
+  // ADR-0027 D6/D7: compose against the Packages and their declared providers.
+  for (const [name, provider] of Object.entries({
+    '@kit/auth': 'packages/auth',
+    '@kit/core': 'packages/core',
+    '@kit/db': 'packages/db',
+    '@kit/types': 'packages/types',
+    '@types/node': 'node_modules/@types/node',
+    'better-auth': 'packages/auth/node_modules/better-auth',
+    'drizzle-orm': 'packages/db/node_modules/drizzle-orm',
+    hono: 'packages/auth/node_modules/hono',
+    zod: 'packages/core/node_modules/zod',
+  })) {
+    const target = join(app, 'node_modules', name)
+    mkdirSync(dirname(target), { recursive: true })
+    symlinkSync(realpathSync(join(ROOT, provider)), target, 'dir')
   }
 }
 
@@ -71,12 +56,17 @@ const PROOF_APP = `import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Database } from 'bun:sqlite'
 import { Hono } from 'hono'
-import { createOrgMiddleware, type OrgMiddlewareEnv } from '@kit/auth/hono'
+import { apiKeyPrefix, generateApiKey, hashApiKey } from '@kit/auth'
+import { createBetterAuth, type KitBetterAuth } from '@kit/auth/factory'
+import { createRequestAuthorization } from '@kit/auth/hono'
+import { insertApiKey } from '@kit/auth/repos/keys'
 import * as orgsRepo from '@kit/auth/repos/orgs'
-import * as platformRolesRepo from '@kit/auth/repos/platform-roles'
 import { kitAuthSchema } from '@kit/auth/schema'
-import { createDb } from '@kit/db'
+import { createDb, type KitD1Statement } from '@kit/db'
 
+type AppEnv = {
+  Variables: { subject?: string; authMethod?: 'session' | 'api_key'; orgId?: string }
+}
 
 const MIG_DIR = process.env.KIT_MIG_DIR!
 
@@ -88,15 +78,15 @@ function applyMigrations(sqlite: Database) {
 }
 
 function makeD1(sqlite: Database) {
-  function stmt(sql: string) {
+  function stmt(sql: string): KitD1Statement {
     let binds: unknown[] = []
     const s = {
       bind(...args: unknown[]) {
         binds = args
         return s
       },
-      async first() {
-        return sqlite.prepare(sql).get(...binds) ?? null
+      async first<T>() {
+        return (sqlite.prepare(sql).get(...binds) ?? null) as T | null
       },
       async run() {
         const info = sqlite.prepare(sql).run(...binds)
@@ -105,8 +95,8 @@ function makeD1(sqlite: Database) {
       async all() {
         return { results: sqlite.prepare(sql).all(...binds), success: true }
       },
-      async raw() {
-        return sqlite.prepare(sql).values(...binds) as unknown[][]
+      async raw<T>() {
+        return sqlite.prepare(sql).values(...binds) as T[][]
       },
     }
     return s
@@ -115,11 +105,11 @@ function makeD1(sqlite: Database) {
     prepare(sql: string) {
       return stmt(sql)
     },
-    async batch(stmts: { all?: () => Promise<unknown>; run?: () => Promise<unknown> }[]) {
+    async batch(stmts: unknown[]) {
       const out: unknown[] = []
-      for (const s of stmts) {
-        if (s.all) out.push(await s.all())
-        else if (s.run) out.push(await s.run())
+      for (const item of stmts) {
+        const statement = item as KitD1Statement // Prepared by this adapter.
+        out.push(await statement.all())
       }
       return out
     },
@@ -133,10 +123,48 @@ function makeD1(sqlite: Database) {
 export async function runComposeProof(): Promise<void> {
   const sqlite = new Database(':memory:')
   applyMigrations(sqlite)
-  sqlite.exec(
-    "INSERT INTO user (id, name, email, email_verified, created_at, updated_at) VALUES ('user-1', 'User', 'user@kit.local', 0, 0, 0)",
+  const binding = makeD1(sqlite)
+  const db = createDb(binding, kitAuthSchema)
+  const origin = 'https://compose-proof.kit.test'
+  const auth: KitBetterAuth = createBetterAuth({
+    database: binding,
+    secret: crypto.randomUUID() + crypto.randomUUID(),
+    baseURL: origin,
+    trustedOrigins: [origin],
+    allowPublicSignup: true,
+    cookieName: 'compose-proof-session',
+    useSecureCookies: true,
+  })
+  const app = new Hono<AppEnv>()
+  const authorization = createRequestAuthorization<AppEnv>({
+    db: () => binding,
+    auth: () => auth,
+    keyScope: ({ method, path }, scopes) =>
+      method === 'GET' && path === '/orgs/:orgId/ping' && scopes.includes('read'),
+  })
+  app.all('/api/auth/*', authorization.betterAuthMount, (c) => auth.handler(c.req.raw))
+  app.get(
+    '/orgs/:orgId/ping',
+    authorization.requireOrgContext(),
+    (c) => c.json({ subject: c.get('subject'), authMethod: c.get('authMethod'), orgId: c.get('orgId') }),
   )
-  const db = createDb(makeD1(sqlite) as never, kitAuthSchema)
+  app.get('/outside-allowlist', authorization.requireAuth, (c) => c.body(null, 204))
+  app.onError((err, c) => {
+    const raw = 'status' in err ? err.status : 500
+    const status = raw === 404 || raw === 401 || raw === 403 || raw === 400 ? raw : 500
+    return c.json({ message: err instanceof Error ? err.message : 'error' }, status)
+  })
+  const request = (path: string, init?: RequestInit) => app.request(origin + path, init)
+  const signup = await request('/api/auth/sign-up/email', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin },
+    body: JSON.stringify({ name: 'User', email: 'user@kit.test', password: crypto.randomUUID() }),
+  })
+  if (signup.status !== 200) throw new Error('expected Better Auth signup 200, got ' + signup.status)
+  const { user } = (await signup.json()) as { user: { id: string } }
+  const cookie = signup.headers.getSetCookie()
+    .find((value) => value.startsWith('__Host-compose-proof-session='))?.split(';', 1)[0]
+  if (!cookie) throw new Error('Better Auth did not issue the configured session cookie')
   const now = new Date(0)
   await orgsRepo.insertOrganization(db, {
     id: 'org-a',
@@ -157,36 +185,48 @@ export async function runComposeProof(): Promise<void> {
   await orgsRepo.insertMember(db, {
     id: 'm1',
     organizationId: 'org-a',
-    userId: 'user-1',
+    userId: user.id,
     role: 'member',
     createdAt: now,
   })
 
-  const orgMw = createOrgMiddleware({
-    findOrgContext: (db, orgId, subject) => orgsRepo.findOrgContext(db as never, orgId, subject),
-    getPlatformRole: platformRolesRepo.getPlatformRole,
-    resolveModuleAccess: async () => true,
-    isModuleEffective: async () => true,
+  const key = generateApiKey()
+  await insertApiKey(db, {
+    id: 'key-1',
+    keyHash: await hashApiKey(key),
+    keyPrefix: apiKeyPrefix(key),
+    subject: user.id,
+    organizationId: 'org-a',
+    scopes: 'read',
+    createdAt: now.getTime(),
   })
 
-  const app = new Hono<OrgMiddlewareEnv>()
-  app.use('*', async (c, next) => {
-    c.set('db', db)
-    c.set('subject', 'user-1')
-    await next()
-  })
-  app.get('/orgs/:orgId/ping', orgMw.requireOrgContext(), (c) => c.json({ orgId: c.get('orgId') }))
-  app.onError((err, c) => {
-    const raw = err && typeof err === 'object' && 'status' in err ? (err as { status: unknown }).status : 500
-    const status = raw === 404 || raw === 401 || raw === 403 || raw === 400 ? raw : 500
-    return c.json({ message: err instanceof Error ? err.message : 'error' }, status)
-  })
-
-  const ok = await app.request('/orgs/org-a/ping')
-  if (ok.status !== 200) throw new Error('expected 200 for org-a, got ' + ok.status)
-
-  const denied = await app.request('/orgs/org-b/ping')
-  if (denied.status !== 404) throw new Error('expected 404 for org-b, got ' + denied.status)
+  const ownPath = '/orgs/org-a/ping'
+  for (const [headers, authMethod] of [
+    [new Headers({ cookie }), 'session'],
+    [new Headers({ cookie, authorization: 'Bearer ' + key }), 'api_key'],
+  ] as const) {
+    const ok = await request(ownPath, { headers })
+    if (ok.status !== 200) throw new Error('expected ' + authMethod + ' 200, got ' + ok.status)
+    const body = (await ok.json()) as { subject: string; authMethod: string; orgId: string }
+    if (body.subject !== user.id || body.authMethod !== authMethod || body.orgId !== 'org-a') {
+      throw new Error('incorrect context for ' + authMethod)
+    }
+  }
+  for (const [path, headers, expected] of [
+    ['/orgs/org-b/ping', { cookie }, 404],
+    ['/orgs/org-b/ping', { cookie, authorization: 'Bearer ' + key }, 403],
+    [ownPath, { cookie, authorization: 'Bearer ' + generateApiKey() }, 401],
+    ['/outside-allowlist', { cookie }, 204],
+    ['/outside-allowlist', { cookie, authorization: 'Bearer ' + key }, 403],
+    ['/api/auth/get-session', { cookie, authorization: 'Bearer ' + key }, 403],
+    [ownPath, undefined, 401],
+  ] as const) {
+    const denied = await request(path, { headers: new Headers(headers) })
+    if (denied.status !== expected) {
+      throw new Error('expected ' + expected + ' for ' + path + ', got ' + denied.status)
+    }
+  }
 
   sqlite.close()
 }
@@ -194,17 +234,21 @@ export async function runComposeProof(): Promise<void> {
 await runComposeProof()
 `
 
-async function main(): Promise<void> {
-  mkdirSync(join(ROOT, '.tmp'), { recursive: true })
-  const tmp = mkdtempSync(join(ROOT, '.tmp', 'kit-compose-proof-'))
-  try {
-    writeFileSync(join(tmp, 'proof-app.ts'), PROOF_APP)
-    writeFileSync(join(tmp, 'bun-sqlite.d.ts'), SQLITE_SHIM)
-    const nodeTypes = join(findBunStoreModules('@types+node@'), '@types')
-    writeFileSync(
-      join(tmp, 'tsconfig.tsc.json'),
-      JSON.stringify(
-        {
+let tmp: string | undefined
+await lifecycleMain(
+  async () => {
+    try {
+      // ADR-0027 D9: the catalog names the Kit SQL source, not an App journal.
+      const { sourceRoot } = readCatalog(join(ROOT, 'config/kit/kit-schema-modules.json'))
+      const app = mkdtempSync(join(tmpdir(), 'kit-compose-proof-'))
+      tmp = app
+      linkAppModules(app)
+      writeFileSync(join(app, 'package.json'), '{"type":"module"}')
+      writeFileSync(join(app, 'proof-app.ts'), PROOF_APP)
+      writeFileSync(join(app, 'bun-sqlite.d.ts'), SQLITE_SHIM)
+      writeFileSync(
+        join(app, 'tsconfig.json'),
+        JSON.stringify({
           compilerOptions: {
             target: 'ES2022',
             module: 'ESNext',
@@ -213,49 +257,33 @@ async function main(): Promise<void> {
             skipLibCheck: true,
             noEmit: true,
             lib: ['ES2022', 'DOM'],
-            typeRoots: [nodeTypes],
             types: ['node'],
-            paths: kitPaths(),
           },
           include: ['proof-app.ts', 'bun-sqlite.d.ts'],
-        },
-        null,
-        2,
-      ),
-    )
+        }),
+      )
 
-    const tsc = spawnSync('bun', ['x', 'tsc', '--noEmit', '-p', join(tmp, 'tsconfig.tsc.json')], {
-      cwd: ROOT,
-      encoding: 'utf8',
-    })
-    if (tsc.status !== 0) {
-      console.error('extract-compose-proof: typecheck failed')
-      console.error(tsc.stdout)
-      console.error(tsc.stderr)
-      process.exit(1)
+      const tsc = await command(
+        process.execPath,
+        [...bunFlags, join(ROOT, 'node_modules/typescript/bin/tsc'), '-p', 'tsconfig.json'],
+        { cwd: app, output: 'merge' },
+      )
+      if (tsc.code !== 0) throw new Error(`typecheck failed\n${tsc.bytes.toString().trimEnd()}`)
+
+      const run = await command(process.execPath, [...bunFlags, 'proof-app.ts'], {
+        cwd: app,
+        env: { ...process.env, KIT_MIG_DIR: join(ROOT, sourceRoot) },
+        output: 'merge',
+      })
+      if (run.code !== 0) throw new Error(`runtime proof failed\n${run.bytes.toString().trimEnd()}`)
+
+      console.log('extract-compose-proof: OK (typecheck + session/key credentials and org scope)')
+    } catch (error) {
+      if (error instanceof ExitStatus) throw error
+      throw new Error(`extract-compose-proof: ${error instanceof Error ? error.message : error}`)
     }
-    const runFile = join(ROOT, 'apps/example-api/.extract-compose-proof-run.ts')
-    writeFileSync(runFile, PROOF_APP)
-    const run = spawnSync('bun', [runFile], {
-      cwd: join(ROOT, 'apps/example-api'),
-      encoding: 'utf8',
-      env: { ...process.env, KIT_MIG_DIR: MIG_DIR },
-    })
-    rmSync(runFile, { force: true })
-    if (run.status !== 0) {
-      console.error('extract-compose-proof: runtime proof failed')
-      console.error(run.stdout)
-      console.error(run.stderr)
-      process.exit(1)
-    }
-
-    console.log('extract-compose-proof: OK (typecheck + org 200/404)')
-  } finally {
-    rmSync(tmp, { recursive: true, force: true })
-  }
-}
-
-await main().catch((err) => {
-  console.error('extract-compose-proof:', err instanceof Error ? err.message : err)
-  process.exit(1)
-})
+  },
+  () => {
+    if (tmp) rmSync(tmp, { recursive: true, force: true })
+  },
+)

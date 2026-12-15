@@ -4,87 +4,333 @@ Shared **shadcn Base UI** primitives for Chemin A apps. Product branding does **
 
 ## What it is
 
-- Package: `packages/ui` → import `@kit/ui`
-- Styles: `@import "@kit/ui/styles.css"` (see `apps/example-web/src/index.css`)
-- Living catalog: local route **`/admin/design-system`** (platform session required)
+- Package: `packages/ui` → import `@kit/ui`.
+- Styles: `@kit/ui/styles.css` (`@kit/ui/globals.css` alias) includes Geist.
+- Catalog: `/admin/design-system` (platform session required).
 
 ## Theme
 
-Import `ThemeProvider`, `useTheme`, and the `Theme` type from `@kit/ui`. Wrap the App with `<ThemeProvider storageKey="kit.theme">` (choose an App-owned key). `useTheme()` exposes `theme` (`light`, `dark`, or `system`), `setTheme`, and the resolved `light` or `dark` value. The provider toggles `.dark` on the document root and follows system preference changes while `system` is selected. Invalid or inaccessible storage falls back to `system`; an unavailable system preference resolves to `light`.
+From `@kit/ui`, import `ThemeProvider`, `useTheme`, and `Theme`. Wrap the App with
+`<ThemeProvider storageKey="kit.theme">` using an App-owned key. `useTheme()` returns `theme`
+(`light`, `dark`, `system`), `setTheme`, and the resolved theme. The provider toggles root
+`.dark` and tracks system changes in `system` mode. Invalid or inaccessible storage uses
+`system`, which resolves to `light` without a system preference.
 
-The Example App keeps `kit.theme` and its existing `public/theme-boot.js` to apply the same selection before React mounts. Apps using a boot script must use the same storage key and theme rules as their provider.
+The Example App’s `public/theme-boot.js` uses `kit.theme` before React mounts; match the provider’s key and theme rules.
 
 ## Zero-edit / product brand
 
-Do **not** patch `packages/ui` for product colors or copy.
+### Product theme recipe
 
-1. Import kit styles in the app.
-2. Override CSS variables in an **app-owned** file (tokens).
-3. Compose shells/pages in `apps/<product>-web` wrapping `@kit/ui`.
+The Kit is visually neutral: `@kit/ui` ships no brand or brand preset. A Product owns its
+identity. Put styles under `apps/<product>-web/src/`, assets under its `public/`, and component
+compositions under its `src/components/`; do not edit `packages/ui` or Kit Apps. These are
+[accepted design overrides](product-consumer-contract.md#design-overrides-accepted--no-exception-needed),
+so they need no exception and preserve `bun run zero-edit`.
 
-SSoT: [`docs/kit/product-consumer-contract.md`](product-consumer-contract.md) (design_overrides).
+#### Freshly generated web App
 
-Client-facing release notes belong in the Product App, not shared Kit paths.
-The Example App demonstrates an in-app changelog; it is not a shared patchlog
-Package. Promote a shared implementation only after at least two Products need it.
+The web App made by `create-product --web` starts without `@kit/ui` or Tailwind. In the
+Product repository, set up the Product App before applying the CSS below. The App made by
+`create-product --web-shell` already has this setup: its `src/index.css` imports
+`@kit/ui/base.css`, then `src/identity/tokens.css`, which holds the Product tokens.
+
+1. Add dependencies in `apps/<product>-web/package.json`. Use the current Example App's
+   `@tailwindcss/vite` range; at this Kit revision:
+
+   ```bash
+   cd apps/<product>-web
+   bun add '@kit/ui@workspace:*'
+   bun add -d '@tailwindcss/vite@^4.3.5'
+   ```
+
+2. In the Product App's `vite.config.ts`, import `tailwindcss` from `@tailwindcss/vite` and
+   add `tailwindcss()` to `plugins` alongside `react()`, as the Example App does. Do not add
+   `tailwindcss` to the App manifest: the Kit UI Package imports it.
+3. In `src/main.tsx`, replace the `./style.css` import with `./index.css`. Copy any desired
+   layout rules from `style.css` into Product component CSS, but remove its hard-coded body
+   font, text color and background: they would override the theme tokens. Delete `src/style.css`
+   after moving any wanted rules so it is not left as an unused file.
+4. For light/dark switching, import `ThemeProvider` from `@kit/ui` and wrap the App with it,
+   using a Product-owned `storageKey`. Keep any pre-React boot script aligned with that key.
+
+The App manifest is Product-owned; the root `bun.lock` is shared. Review and commit the
+manifest and the entire lock diff, preserving other workspaces' ranges and resolutions. From the
+repository root, run `bun run zero-edit`, `bun run lock-ranges:check` and a frozen install; follow the
+[dependency ownership and admission procedure](security-dependabot.md#kit-and-product-ownership)
+for whole-lock review, the dependency guard and normal authorization. New resolutions must obey
+the [age policy](security-dependabot.md#young-version-exemptions); never bypass it.
+
+Import the base, optional Product fonts, Product tokens, then Product component styles in the
+App's CSS entry point. Use a Tailwind-enabled build, as in the Example App. `@kit/ui/base.css`
+uses system fonts; unlike `@kit/ui/styles.css` (also exported as `@kit/ui/globals.css`), it
+does not load Geist.
+
+```css
+/* apps/<product>-web/src/index.css */
+@import "@kit/ui/base.css";
+@import "./theme/product-fonts.css"; /* optional */
+@import "./theme/product-tokens.css";
+@import "./theme/product-components.css";
+
+@source "../../../packages/ui/src/**/*.{ts,tsx}";
+@source "./**/*.{ts,tsx}";
+```
+
+Create the optional font and component files in the Product App or omit their imports. Set
+`--font-sans` on `:root`; headings follow it. Define light values on `:root` and dark values on
+`.dark`, the class controlled by `ThemeProvider` above. A Product may retain any neutral Kit
+defaults it does not override.
+
+| Identity surface   | Kit tokens to consider                                                                                                                                            |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Page and surfaces  | `--background`, `--foreground`, `--card`, `--card-foreground`, `--popover`, `--popover-foreground`, `--overlay`                                                   |
+| Actions and states | `--primary`, `--primary-foreground`, `--secondary`, `--secondary-foreground`, `--accent`, `--accent-foreground`, `--muted`, `--muted-foreground`, `--destructive` |
+| Controls and focus | `--border`, `--input`, `--ring`; sidebar focus uses `--sidebar-ring`                                                                                              |
+| Sidebar            | `--sidebar`, `--sidebar-foreground`, `--sidebar-primary`, `--sidebar-primary-foreground`, `--sidebar-accent`, `--sidebar-accent-foreground`, `--sidebar-border`   |
+| Charts             | `--chart-1` through `--chart-5`                                                                                                                                   |
+| Shape and type     | `--radius` (derived sizes follow it), `--font-sans`                                                                                                               |
+
+#### Worked palette
+
+This sample is documentation only, not a Kit preset. Save it as
+`apps/<product>-web/src/theme/product-tokens.css`:
+
+```css
+:root {
+  --font-sans: Georgia, serif;
+  --radius: 0.875rem;
+  --background: #f7f8fa;
+  --foreground: #17212b;
+  --primary: #1d4ed8;
+  --primary-foreground: #ffffff;
+  --ring: #000000;
+  --sidebar-ring: #000000;
+  --chart-1: #1d4ed8;
+  --chart-2: #0f766e;
+  --chart-3: #7e22ce;
+  --chart-4: #b45309;
+  --chart-5: #be123c;
+}
+
+.dark {
+  --background: #111827;
+  --foreground: #eef2ff;
+  --primary: #93c5fd;
+  --primary-foreground: #111827;
+  --ring: #ffffff;
+  --sidebar-ring: #ffffff;
+  --chart-1: #93c5fd;
+  --chart-2: #5eead4;
+  --chart-3: #d8b4fe;
+  --chart-4: #fcd34d;
+  --chart-5: #fda4af;
+}
+```
+
+The shared font and radius apply in both modes. WCAG 2.2 relative-luminance contrast for
+`--foreground` against `--background` is **15.33:1** in light and **15.86:1** in dark
+(minimum 4.5:1 for normal text). Many Kit controls use `--ring` at 50% opacity: composited
+over the page background, its contrast is **3.92:1** in light and **5.25:1** in dark
+(minimum 3:1 for a focus indicator against adjacent colors). The opaque sidebar ring must
+also be checked against the actual sidebar surface. These figures cover only the stated
+pairs: check every text, chart and focus state against its actual adjacent surface, including
+transparency, and check focus visibility and area in the finished Product.
+
+#### Bridge an external design system
+
+Import the external system's CSS before the Product bridge, then map its light and dark values
+to Kit's semantic tokens. The bridge and any vendor integration belong to the Product App:
+
+```css
+@import "@kit/ui/base.css";
+@import "./theme/external-tokens.css";
+@import "./theme/kit-bridge.css";
+@import "./theme/product-components.css";
+```
+
+```css
+/* kit-bridge.css: external names are illustrative */
+:root {
+  --background: var(--ds-surface-light);
+  --foreground: var(--ds-text-light);
+  --primary: var(--ds-action-light);
+  --ring: var(--ds-focus-light);
+  --radius: var(--ds-radius);
+  --font-sans: var(--ds-font);
+}
+.dark {
+  --background: var(--ds-surface-dark);
+  --foreground: var(--ds-text-dark);
+  --primary: var(--ds-action-dark);
+  --ring: var(--ds-focus-dark);
+}
+```
+
+Map the remaining foreground, sidebar and chart tokens as needed; validate actual rendered
+contrast for each mode rather than assuming the external system's token names guarantee it.
+
+Modal backdrops: set `--overlay` on `:root` and `.dark` (default 10% black). On `ui:add`, keep `bg-overlay` in `dialog.tsx`, `alert-dialog.tsx`, and `sheet.tsx`.
+
+Keep branding and shells in the App; release notes use `@kit/changelog` behind App-owned routes.
 
 ## Conventions for example-web
 
-| Concern | Pattern |
-|---------|---------|
-| Destructive confirm | `AlertDialog` (not `window.confirm`) |
-| Lists empty | `@kit/ui` `Empty` + `EmptyHeader` / `EmptyMedia` / `EmptyTitle` |
-| Selects | `@kit/ui` `Select` (Base UI) + `items` prop — not native `<select>` |
-| Forms | TanStack Form + Zod (`lib/schemas.ts`) + Field from ui |
-| i18n chrome | App catalogs (`src/messages/*`) + `LocaleSwitcher` (`locales` from `createI18n`). Hidden if one locale. Kit does not ship FR/EN copy |
-| Local D1 seed | `bun run db:seed` after `db:migrate` — re-applies SQL only if `d1_migrations` missing |
+- Destructive confirmation: `AlertDialog`, not `window.confirm`.
+- Empty lists: `Empty` with `EmptyHeader`, `EmptyMedia` and `EmptyTitle`.
+- Selects: Base UI `Select` with `items`, not native `<select>`.
+- Forms: TanStack Form, Zod (`lib/schemas.ts`) and Kit `Field`.
+- Create from the owning screen in an overlay, never a standalone create screen. Use a Dialog for
+  short forms, a Sheet for long forms, and a Popover only for tiny anchored actions. Exceptions:
+  public sign-up, emailed invitation acceptance, and immediate actions.
+- i18n: App catalogs (`src/messages/*`); `LocaleSwitcher` uses `createI18n` locales and hides for one locale.
+- Local D1 seed: `bun run db:seed` after `db:migrate`; reapplies SQL only if `d1_migrations` is missing.
 
 ## Exports
 
-See `packages/ui/src/index.ts` for the current export map (Button, Dialog, Sheet, Sidebar, AlertDialog, Select, Empty, …). Prefer the living design-system page over duplicating a long inventory here.
+See `packages/ui/src/index.ts` and the catalogue for exports.
+
+`StateBlock` accepts `state` (`loading`, `empty`, `error`, `forbidden`), App-owned `title`,
+optional `description`, `icon` and `action`. Error text uses an assertive alert separate
+from the action. `ConfirmationDialog` takes controlled `open`/`onOpenChange`, `title`,
+`description`, `labels` (`confirm`, `cancel`, `pending`), `onConfirm` and `onError`.
+Confirmation closes only after the action succeeds; rejection calls `onError` and keeps it open.
+Pass `returnFocusRef` with a connected fallback when the action can remove the opener.
+Keep `StateRegion` mounted around the table and its replacement `StateBlock`. Pass an App
+`label` and a text `announcement` for loading, empty and forbidden states (otherwise `''`).
+Only the sibling `StateAnnouncement` stays live under a modal; controls added on refresh
+stay hidden from assistive technology until close. Keep explicit `aria-live` regions outside
+the replaceable content. `SortableTableHead` uses the implicit polite `status` role there.
+For error blocks, `announce={false}` suppresses their alert when the App provides its own.
+`SortableTableHead` accepts `direction`, `onSort`, `sortHint` and an App-localized
+`announcement` that changes with the sort; set `primary={false}` on secondary sorted columns
+and include their priority in the announcement. Use `TableHead` for unsortable columns.
+`SegmentedControl` takes a group `label`, `items`, `value` and `onValueChange`; it keeps
+one selection and supports arrow-key focus. Optional `onReselect(value)` runs when the selected
+segment is activated again, without clearing it. All text is supplied by the App.
+Existing `Empty`, `AlertDialog`, `TableHead` and `ToggleGroup` remain available for other compositions.
+`Tabs` + `TabsList` + `TabsTrigger` + `TabsContent` switch local panels.
+Set `activateOnFocus={false}` on `TabsList` for manual activation.
+Pass App i18n labels: `PasswordInput` `showPasswordLabel`/`hidePasswordLabel`; `DialogContent`, `DialogFooter`, `SheetContent` `closeLabel`; `Sidebar` `mobileTitle`/`mobileDescription`; `SidebarTrigger`, `SidebarRail` `toggleLabel`.
+
+`FormOverlay` is a controlled Dialog (default) or Sheet. It focuses the first field on open and
+confirms before discarding a dirty draft. While saving it keeps focus inside the overlay and locks
+editing without omitting fields from `FormData`. On refusal it focuses the first invalid field, or
+returns focus to the previous control. Pass the opener's `returnFocusRef` to restore focus on close
+even if clicking it did not focus it. The App owns the draft and handles submit results, including
+field errors and the form-level `error`. Use `confirmDiscard` to supply an App confirmation host
+instead of the built-in AlertDialog.
+
+Supply App i18n `labels`: `submit`, optional `pending`, `cancel`, `close`, `discardTitle`,
+`discardDescription`, `discardConfirm`, and `discardKeep`.
 
 ### Tasks-related primitives (shadcn, 2026-08)
 
-| Export | Source | Use |
-|--------|--------|-----|
-| `Calendar` | `shadcn add calendar` | Day grid (`react-day-picker`) |
-| `DatePicker` | Kit composition (Popover + Calendar) — no base-nova registry item | Due dates; pass `placeholder` from app i18n |
-| `LocaleSwitcher` | Kit composition (Button / DropdownMenuItem) | Auth chips + settings + shell menu. Pass `locales` from `@kit/i18n`. Renders nothing for a single locale |
-| `Popover*` | `shadcn add popover` | Anchored overlays |
-| `Combobox*` (+ `ComboboxChips` multi) | `shadcn add combobox` | Assignees / multi-select |
-| `InputGroup*` | pulled in by combobox | Input chrome |
+| Export                                | Source                                                            | Use                                                                                                      |
+| ------------------------------------- | ----------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `Calendar`                            | `shadcn add calendar`                                             | Day grid (`react-day-picker`)                                                                            |
+| `DatePicker`                          | Kit composition (Popover + Calendar) — no base-nova registry item | Due dates; pass `placeholder` from app i18n                                                              |
+| `LocaleSwitcher`                      | Kit composition (Button / DropdownMenuItem)                       | Auth chips + settings + shell menu. Pass `locales` from `@kit/i18n`. Renders nothing for a single locale |
+| `Popover*`                            | `shadcn add popover`                                              | Anchored overlays                                                                                        |
+| `Combobox*` (+ `ComboboxChips` multi) | `shadcn add combobox`                                             | Assignees / multi-select                                                                                 |
+| `InputGroup*`                         | pulled in by combobox                                             | Input chrome                                                                                             |
 
 Add more via `bun run --filter @kit/ui ui:add <name>`.
 
+### Command palette
+
+Mount one `CommandPalette` from `@kit/ui` in the Product shell. `sources` is its
+registration prop. Source IDs are unique per palette; command IDs per source.
+
+```tsx
+import { CommandPalette, type CommandSource } from '@kit/ui'
+
+const sources = [
+  {
+    id: 'navigation',
+    label: 'Navigation',
+    commands: [{ id: 'home', label: 'Home', keywords: ['dashboard'], href: '/' }],
+  },
+] satisfies readonly CommandSource[]
+
+export function ProductShell() {
+  return <CommandPalette sources={sources} />
+}
+```
+
+- A static `Command` has `id`, `label`, optional `keywords`, `icon` and `shortcut`
+  (display only), and either `run` or `href`. All whitespace-separated terms must
+  match the label or keywords, case-insensitively.
+- `search(query, { signal })` receives the trimmed query (initially empty) after
+  `debounceMs` (200 ms). Honor abort: close, query changes and removing or replacing
+  the source's search callback cancel obsolete work. Unchanged searches survive
+  other registration changes. Retry only reruns the failed source.
+- `open` and `onOpenChange` support a Product-owned trigger. The default
+  Cmd/Ctrl+K toggles from text fields too; pass `hotkey={false}` to opt out, or
+  pass a predicate to match a different keyboard event. `href` uses a native link;
+  an optional `onNavigate(href)` handles ordinary same-tab navigation. Modified
+  clicks keep browser behavior.
+- The combobox controls a grouped listbox. Up/Down stop at the ends; Home/End
+  jump to first/last. Enter activates the option itself; Cmd/Ctrl+Enter opens its
+  link in a new tab. Escape restores focus. A polite live region announces
+  loading, counts, empty results and errors. Reduced motion disables animation.
+- Override `messages` from `@kit/i18n`: `title`, `close`, `placeholder`, `results`,
+  `group`, `empty`, `loading`, `error`, `retry`, `resultCount(count)`, `sourceStatus(label, status)`.
+  Products supply source and command labels, keywords, and shortcut hints.
+
+A command is a UI affordance, **never authorization**. Filter commands by the
+applicable Organization Role or Platform Role; API guards still enforce access.
+There is no ambient registry. Remount the palette when its Organization changes.
+`example-web` registers navigation and cancelable notes search with links to exact rows.
+
 ### Sidebar 07 block (shadcn)
 
-Installed via `bunx --bun shadcn@latest add sidebar-07` into `packages/ui`. That command also vendors Acme sample chrome (`AppSidebar`, `NavMain`, `NavProjects`, `TeamSwitcher`); those files are **deleted after install** and must not be re-added — they are not `@kit/ui` API.
+`bunx --bun shadcn@latest add sidebar-07` in `packages/ui` generates Acme chrome (`AppSidebar`, `NavMain`, `NavProjects`, `TeamSwitcher`); delete after install: it is not `@kit/ui` API and must stay out.
 
-| Export | Role |
-|--------|------|
-| `NavUser` | Footer user menu — pass `user`, optional `children` items, `onLogout` |
-| `Breadcrumb*` / `Collapsible*` | Supporting primitives |
+| Export                         | Role                                                                  |
+| ------------------------------ | --------------------------------------------------------------------- |
+| `NavUser`                      | Footer user menu — pass `user`, optional `children` items, `onLogout` |
+| `Breadcrumb*` / `Collapsible*` | Supporting primitives                                                 |
 
 `example-web` composes `Sidebar` + `OrgSwitcher` + `NavUser`.
 
 ## TanStack (example-web)
 
-| Package | Role in kit |
-|---------|-------------|
-| `@tanstack/react-router` | SPA routes |
-| `@tanstack/react-query` | Server state |
-| `@tanstack/react-form` | Forms + Zod validators (login, notes, …) |
-| `@tanstack/react-table` | Headless tables (e.g. notes list) |
+| Package                   | Role in kit                                                      |
+| ------------------------- | ---------------------------------------------------------------- |
+| `@tanstack/react-router`  | SPA routes                                                       |
+| `@tanstack/react-query`   | Server state                                                     |
+| `@tanstack/react-form`    | Forms + Zod validators (login, notes, …)                         |
+| `@tanstack/react-table`   | Headless tables (v9 `useTable`: notes list, design-system demo)  |
 | `@tanstack/react-hotkeys` | Shortcuts (`HotkeysProvider` in `main.tsx`; notes `Mod+Shift+N`) |
-| `@tanstack/markdown` | Markdown render (`@tanstack/markdown/react` on note body) |
+| `@tanstack/markdown`      | Markdown render (`@tanstack/markdown/react` on note body)        |
+
+### TanStack Table v9
+
+The Example App follows the official [v8 → v9 migration guide](https://tanstack.com/table/latest/docs/framework/react/guide/migrating) without the deprecated `useLegacyTable` bridge.
+
+- Declare `tableFeatures()` at module scope. `listTableFeatures` (`src/components/list-table.ts`)
+  registers sorting, column and global filters, `text`/`alphanumeric` sort and `includesString`.
+- Register named `filterFn`/`globalFilterFn` values, including the column's `'auto'` choice.
+  Unregistered names warn only in development and skip filtering. Functions need no registration;
+  `globalFilterFn: 'auto'` uses built-in `includesString`. Notes titles and both global filters
+  use the registered `includesString`; the body and status filters pass functions.
+- An unknown `sortFn` warns only in development and falls back. Auto `alphanumeric` uses a
+  registered `text`, otherwise case-sensitive `basic`. The Example App registers both string sorts.
+- Keep features, columns and fallback data stable: build `columnHelper.columns(...)` in
+  `useMemo` and use a module constant for the notes fallback.
+- Give each state slice one owner: table, React state (with `on<Slice>Change` when the table writes
+  it), or atom. The table owns sorting; search and filter inputs own their own slices.
+- Render via `FlexRender`; iterate `row.getAllCells()` unless `columnVisibilityFeature` is
+  registered. `SortableTableHead` keeps `aria-sort` and a labelled sort button.
 
 ### List data shapes
 
-| Data shape | Default |
-|------------|---------|
-| Unbounded catalogue | Cursor envelope `{ items, nextCursor, requestId }` |
-| Small lookup or documented demo-size data | Known-small dump or hard cap |
-| Aggregate or insights | Server-side aggregate, not browser reduction over paged rows |
+| Data shape                                | Default                                                      |
+| ----------------------------------------- | ------------------------------------------------------------ |
+| Unbounded catalogue                       | Cursor envelope `{ items, nextCursor, requestId }`           |
+| Small lookup or documented demo-size data | Known-small dump or hard cap                                 |
+| Aggregate or insights                     | Server-side aggregate, not browser reduction over paged rows |
 
 The notes dump is a documented demo-size exception. If it becomes an unbounded catalogue, migrate it to the cursor envelope. Contract and trade-offs: [ADR-0010](architecture/adr/0010-list-page-cursor-envelope.md).
 

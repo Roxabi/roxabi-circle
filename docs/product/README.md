@@ -21,10 +21,10 @@ The semctx PR check was retired on 2026-11-28.
 
 ## Live
 
-| | |
-|---|---|
-| Worker | https://circle.roxabi.dev |
-| Discord | Circle by Roxabi_ · bot Lyra |
+|               |                                               |
+| ------------- | --------------------------------------------- |
+| Worker        | https://circle.roxabi.dev                     |
+| Discord       | Circle by Roxabi_ · bot Lyra                  |
 | Entry tickets | https://github.com/Roxabi/circle-applications |
 
 ## Read first
@@ -37,17 +37,17 @@ The semctx PR check was retired on 2026-11-28.
 
 ## Layout (product)
 
-| Path | Role |
-|------|------|
-| `apps/circle-api` | CF Worker: Discord interactions + Gateway + scoring lib |
-| `docs/product/*` | Product SSOT |
-| `docs/product/analyses/` | Learnings d’expériences (pas du code) |
+| Path                             | Role                                                     |
+| -------------------------------- | -------------------------------------------------------- |
+| `apps/circle-api`                | CF Worker: Discord interactions + Gateway + scoring lib  |
+| `docs/product/*`                 | Product SSOT                                             |
+| `docs/product/analyses/`         | Learnings d’expériences (pas du code)                    |
 | `~/projects/circle-applications` | **Sibling** repo — D11 empty-apply PRs (not nested here) |
 
 ## MVP vs later
 
-| Live now | Later |
-|---|---|
+| Live now                                                                     | Later                                 |
+| ---------------------------------------------------------------------------- | ------------------------------------- |
 | `/health`, `/interactions`, Gateway github-watch / news-actu, appeal tickets | GitHub OAuth + collect + score → role |
-| Scoring pure + tests | D1 applications / cooldowns |
-| | Admin web / MCP ops (not scaffolded) |
+| Scoring pure + tests                                                         | D1 applications / cooldowns           |
+|                                                                              | Admin web / MCP ops (not scaffolded)  |

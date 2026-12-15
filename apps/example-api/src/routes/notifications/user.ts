@@ -205,7 +205,7 @@ notificationsUserRoutes.openapi(
 notificationsUserRoutes.openapi(
   effectiveRoute,
   async (c) => {
-    const scope = await loadNotificationScope(c)
+    const scope = loadNotificationScope(c)
     const page = await listEffectiveRules(c.get('db')!, scope, c.req.valid('query'))
     return c.json({
       ...page,

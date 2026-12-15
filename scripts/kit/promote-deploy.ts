@@ -48,6 +48,7 @@
  */
 import { spawnSync } from 'node:child_process'
 import { appendFileSync, lstatSync } from 'node:fs'
+import { constants } from 'node:os'
 import { join } from 'node:path'
 import {
   checkDeployGate,
@@ -57,8 +58,9 @@ import {
 } from './lib/deploy-gate-check'
 import { type RevisionDeclaration, readDeclarationAt } from './lib/deploy-gate-git'
 import { classifyDeployRefProbe } from './lib/deploy-ref-probe'
-import { selectLatestRun } from './lib/latest-run.cjs'
-import { PRODUCT_CONFIG } from './lib/product-declaration.cjs'
+import { selectLatestRun } from './lib/latest-run.ts'
+import { PRODUCT_CONFIG } from './lib/product-declaration.ts'
+import { commandInert } from './lib/workflow-log'
 
 const SECRET_SCAN = '.github/workflows/secret-scan.yml'
 /** First-parent commits examined per run; older ones wait for the deploy branch to catch up. */
@@ -83,20 +85,6 @@ function git(args: string[]): string {
   const r = run('git', args)
   if (r.code !== 0) throw new Error(`git ${args.join(' ')} failed: ${r.err || r.out}`)
   return r.out
-}
-
-/** One log line. Control characters and workflow-command markers in untrusted text stay inert. */
-function commandInert(text: string): string {
-  let out = ''
-  for (const ch of text) {
-    const code = ch.codePointAt(0) ?? 0
-    if (ch === '\r') out += '\\r'
-    else if (ch === '\n') out += '\\n'
-    else if (code < 0x20 || code === 0x7f || code === 0x85 || code === 0x2028 || code === 0x2029) {
-      out += `\\u${code.toString(16).padStart(4, '0')}`
-    } else out += ch
-  }
-  return out.replace(/::/g, ':\\:').replace(/##\[/g, '#\\#[')
 }
 
 function stderrLine(text: string): void {
@@ -377,15 +365,16 @@ function reportCheck(findings: GateFinding[]): void {
 function runActionlint(root: string, files: readonly string[]): void {
   if (files.length === 0) refuse('actionlint was not given any workflow file')
   const script = join(import.meta.dirname, 'actionlint-check.sh')
-  const r = spawnSync('bash', [script, ...files.map((rel) => join(root, rel))], {
+  const r = spawnSync('bash', [script, process.execPath, ...files.map((rel) => join(root, rel))], {
     cwd: root,
     encoding: 'utf8',
   })
   if (r.error) refuse(`actionlint failed to start: ${r.error.message}`)
   const text = `${r.stderr ?? ''}${r.stdout ?? ''}`.trim()
-  if ((r.status ?? 1) !== 0) {
+  const status = r.status ?? (r.signal ? 128 + constants.signals[r.signal] : 1)
+  if (status !== 0) {
     stderrLine(text || 'promote-deploy: actionlint failed')
-    process.exit(r.status ?? 1)
+    process.exit(status)
   }
 }
 

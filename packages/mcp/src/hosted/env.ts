@@ -2,6 +2,8 @@ import type { McpIdentityPort } from '../identity'
 
 export type HostedMcpEnv = {
   OAUTH_KV: KVNamespace
+  /** The same D1 database used by the product's Better Auth user table. */
+  DB: D1Database
   /** Set it on every deployed compose: `production` / `staging` close DCR and demo auto-approve. */
   ENVIRONMENT?: string
   /**
@@ -25,11 +27,17 @@ export type HostedMcpEnv = {
  */
 export type ConsentPolicy = 'always' | 'skip' | { mode: 'demo-loopback'; email: string }
 
-/** Static, plain-text additions to the Kit-owned consent page. */
+/** Static text and bounded branding for the Kit-owned consent page. */
 export type ConsentPresentation = {
   readonly locale?: 'en' | 'fr'
   readonly serviceName?: string
   readonly disclosures?: readonly { readonly label: string; readonly text: string }[]
+  readonly brand?: {
+    readonly logoPath?: string
+    readonly backdropPath?: string
+    readonly accentColor?: string
+    readonly serifHeading?: boolean
+  }
 }
 
 /**

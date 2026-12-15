@@ -17,6 +17,7 @@ import { toast } from 'sonner'
 import { AccountPasswordForm } from '../components/account-password-form'
 import { AccountProfileForm } from '../components/account-profile-form'
 import { PageHeader } from '../components/app-shell'
+import { RepresentationJournal } from '../components/representation-journal'
 import { signOutAndClearSession, useMe } from '../lib/auth'
 import { localeLabels } from '../lib/i18n'
 import { useLocale } from '../lib/locale'
@@ -103,21 +104,6 @@ export function SettingsPage() {
             <AccountProfileForm />
             <Separator />
             <div className="flex items-center justify-between gap-4">
-              <Label>{m.me}</Label>
-              <span className="font-mono text-xs text-muted-foreground">{me.data?.subject}</span>
-            </div>
-            <Separator />
-            <div className="flex items-center justify-between gap-4">
-              <Label>{m.authMethod}</Label>
-              <span className="text-muted-foreground">{me.data?.authMethod}</span>
-            </div>
-            <Separator />
-            <div className="flex items-center justify-between gap-4">
-              <Label>platformRole</Label>
-              <span className="text-muted-foreground">{me.data?.platformRole ?? 'null'}</span>
-            </div>
-            <Separator />
-            <div className="flex items-center justify-between gap-4">
               <Label>{m.navOrgs}</Label>
               <span className="text-muted-foreground">
                 {me.data?.orgs?.map((o) => o.slug).join(', ') || '—'}
@@ -129,6 +115,8 @@ export function SettingsPage() {
             </Button>
           </CardContent>
         </Card>
+
+        <RepresentationJournal />
 
         <Card id="password">
           <CardHeader>

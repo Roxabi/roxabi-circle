@@ -5,11 +5,11 @@ import {
   isApproveTask,
   parseRunnerView,
 } from '@kit/flows'
+import * as flowsRepo from '@kit/flows/repos'
 import type { DrizzleD1Database } from 'drizzle-orm/d1'
 import type { schema } from '../db/schema'
 import type { Env } from '../env'
 import { approvalDecisionBodySchema } from '../lib/flows-body-schemas'
-import * as flowsRepo from '../repos/flows'
 import { createAppNotificationResolver } from './notifications/app'
 import { resolveFlowApproval } from './notifications/flow-producer'
 
@@ -17,9 +17,6 @@ type Db = DrizzleD1Database<typeof schema>
 
 const log = createLogger({ service: 'example-api', component: 'flows-approval' })
 
-function errorMessage(err: unknown): string {
-  return err instanceof Error ? err.message : String(err)
-}
 async function repairApprovalNotification(
   db: Db,
   input: { orgId: string; runId: string; taskId: string },
@@ -44,12 +41,11 @@ async function wakeFlowApproval(
     const instance = await env.FLOW_RUN.get(input.runId)
     await instance.sendEvent({ type: await flowApprovalEventType(input.taskId), payload: {} })
     return true
-  } catch (err) {
+  } catch {
     log.error('flow_approval_wake_failed', {
       runId: input.runId,
       orgId: input.orgId,
       taskId: input.taskId,
-      error: errorMessage(err),
     })
     return false
   }

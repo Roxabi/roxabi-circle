@@ -20,6 +20,11 @@
       "import": "./src/factory.ts",
       "default": "./src/factory.ts"
     },
+    "./oidc-provider": {
+      "types": "./src/oidc/oidc-provider.ts",
+      "import": "./src/oidc/oidc-provider.ts",
+      "default": "./src/oidc/oidc-provider.ts"
+    },
     "./react": {
       "types": "./src/react/index.ts",
       "import": "./src/react/index.ts",
@@ -30,6 +35,21 @@
       "import": "./src/hono.ts",
       "default": "./src/hono.ts"
     },
+    "./snapshot": {
+      "types": "./src/snapshot.ts",
+      "import": "./src/snapshot.ts",
+      "default": "./src/snapshot.ts"
+    },
+    "./hosted-dispatch": {
+      "types": "./src/request/hosted-dispatch.ts",
+      "import": "./src/request/hosted-dispatch.ts",
+      "default": "./src/request/hosted-dispatch.ts"
+    },
+    "./testing": {
+      "types": "./src/testing/session-cookie.test-support.ts",
+      "import": "./src/testing/session-cookie.test-support.ts",
+      "default": "./src/testing/session-cookie.test-support.ts"
+    },
     "./repos/memory-d1": null,
     "./repos/*": {
       "types": "./src/repos/*.ts",
@@ -38,7 +58,7 @@
     }
   },
   "scripts": {
-    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "typecheck": "bun check --no-script --no-pretty -p tsconfig.json",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
     "build": "echo ok"
@@ -49,16 +69,24 @@
     "zod": "^4.6.7"
   },
   "peerDependencies": {
+    "@better-auth/core": "^1.7.30",
+    "@better-auth/oauth-provider": "^1.7.30",
     "@kit/email": "workspace:*",
     "@kit/ui": "workspace:*",
     "@tanstack/react-form": "^1.12.0",
-    "better-auth": ">=1.2.0",
+    "better-auth": "^1.7.30",
     "drizzle-orm": "^0.45.4",
     "hono": ">=4.0.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },
   "peerDependenciesMeta": {
+    "@better-auth/core": {
+      "optional": true
+    },
+    "@better-auth/oauth-provider": {
+      "optional": true
+    },
     "@kit/email": {
       "optional": true
     },
@@ -85,24 +113,29 @@
     }
   },
   "devDependencies": {
+    "@better-auth/core": "1.7.30",
+    "@better-auth/oauth-provider": "1.7.30",
     "@kit/email": "workspace:*",
     "@kit/ui": "workspace:*",
-    "@tanstack/react-form": "^1.33.5",
-    "@testing-library/jest-dom": "^7.0.1",
+    "@tanstack/react-form": "^1.33.6",
+    "@testing-library/jest-dom": "^8.0.0",
     "@testing-library/react": "^16.3.3",
-    "@testing-library/user-event": "^14.6.8",
+    "@testing-library/user-event": "^14.6.15",
     "@types/better-sqlite3": "^9.6.0",
-    "@types/react": "^19.3.0",
+    "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^6.2.1",
-    "better-auth": "^1.7.18",
-    "better-sqlite3": "^13.0.2",
+    "@vitejs/plugin-react": "^6.3.1",
+    "better-auth": "^1.7.30",
+    "better-sqlite3": "^13.2.0",
     "drizzle-orm": "^0.45.4",
-    "hono": "^4.13.17",
+    "esbuild": "^0.28.2",
     "happy-dom": "^21.0.4",
+    "hono": "^4.13.24",
+    "jose": "^6.3.1",
+    "miniflare": "5.20261208.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "vite": "^8.3.6",
-    "vitest": "^5.1.0"
+    "vite": "^8.4.2",
+    "vitest": "^5.1.2"
   }
 }

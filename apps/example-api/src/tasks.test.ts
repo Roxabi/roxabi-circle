@@ -2,34 +2,18 @@ import { MODULE_DENIAL } from '@kit/auth/hono'
 import { baMember } from '@kit/auth/schema'
 import { COMMENTS_MODULE_ID } from '@kit/comments'
 import { kitComments } from '@kit/comments/schema'
-import { createDb } from '@kit/db'
 import { TASKS_MODULE_ID } from '@kit/tasks'
 import { describe, expect, it } from 'vitest'
 import { createApp } from './app'
-import { schema } from './db/schema'
 import type { KitDb } from './lib/db-type'
-import { TENANCY_PASSWORD } from './seed/tenancy-data'
 import { setOrgModuleEnabled } from './services/platform-modules'
-import {
-  loginCookie,
-  seedDemoEnv,
-  sessionHeaders,
-  signIn as signInRequest,
-} from './test/api-fixture'
+import { createSeededDemoApi, sessionHeaders } from './test/api-fixture'
+import { businessSessionCookie } from './test/business-session.test-support'
 import { createMemoryEnv } from './test/memory-env'
 
 const ORIGIN = 'http://localhost:5173'
 const ORG = 'org_acme'
 const ORG_TEAM = 'org_team'
-
-async function login(
-  app: ReturnType<typeof createApp>,
-  env: ReturnType<typeof createMemoryEnv>,
-  email: string,
-) {
-  await seedDemoEnv(env, { notes: true, environment: 'test' })
-  return loginCookie(app, env, email, TENANCY_PASSWORD, ORIGIN)
-}
 
 /** Every `kit_comments` id, sorted: a delete that reaches one row too many shows up here. */
 async function commentIds(db: KitDb) {
@@ -60,11 +44,11 @@ describe('tasks dogfood API', () => {
   })
 
   it('CRUD + visibility hide from reader + comment', async () => {
-    const app = createApp()
-    const env = createMemoryEnv()
-    const staffCookie = await login(app, env, 'staff@kit.local')
+    const { app, env, db } = await createSeededDemoApi({
+      seed: { notes: true, environment: 'test' },
+    })
+    const staffCookie = await businessSessionCookie(env, 'staff@kit.local')
     // add reader to acme for external audience test
-    const db = createDb(env.DB as unknown as D1Database, schema)
     // team-reader is only on org_solo in seed — use member create internal/shared as staff
 
     const createShared = await app.request(
@@ -119,7 +103,7 @@ describe('tasks dogfood API', () => {
       createdAt: new Date(),
     })
 
-    const readerCookie = await login(app, env, 'team-reader@kit.local')
+    const readerCookie = await businessSessionCookie(env, 'team-reader@kit.local')
     const listReader = await app.request(
       '/api/tasks',
       { headers: sessionHeaders(readerCookie, ORG, ORIGIN) },
@@ -202,6 +186,28 @@ describe('tasks dogfood API', () => {
     )
     expect(link.status).toBe(201)
 
+    const retry = await app.request(
+      '/api/tasks/links',
+      {
+        method: 'POST',
+        headers: sessionHeaders(staffCookie, ORG, ORIGIN),
+        body: JSON.stringify({
+          fromTaskId: shared.task.id,
+          toTaskId: internal.task.id,
+          kind: 'blocks',
+        }),
+      },
+      env,
+    )
+    expect(retry.status).toBe(400)
+    expect(await retry.json()).toMatchObject({
+      error: {
+        code: 'VALIDATION_ERROR',
+        message: 'identical link already exists',
+        details: { issues: [{ code: 'DUPLICATE_EDGE', message: 'identical link already exists' }] },
+      },
+    })
+
     const listLinks = await app.request(
       '/api/tasks/links',
       { headers: sessionHeaders(staffCookie, ORG, ORIGIN) },
@@ -253,10 +259,10 @@ describe('tasks dogfood API', () => {
   })
 
   it('stolen task id with other org X-Org-Id is 404', async () => {
-    const app = createApp()
-    const env = createMemoryEnv()
-    const staffCookie = await login(app, env, 'staff@kit.local')
-    const db = createDb(env.DB as unknown as D1Database, schema)
+    const { app, env, db } = await createSeededDemoApi({
+      seed: { notes: true, environment: 'test' },
+    })
+    const staffCookie = await businessSessionCookie(env, 'staff@kit.local')
     await setOrgModuleEnabled(db, ORG_TEAM, TASKS_MODULE_ID, true)
     await setOrgModuleEnabled(db, ORG_TEAM, COMMENTS_MODULE_ID, true)
 
@@ -316,13 +322,7 @@ describe('tasks dogfood API', () => {
     )
     expect(linkRes.status).toBe(201)
 
-    const teamCookie = (
-      await signInRequest(app, env, {
-        email: 'team-owner@kit.local',
-        password: TENANCY_PASSWORD,
-        origin: ORIGIN,
-      })
-    ).cookie
+    const teamCookie = await businessSessionCookie(env, 'team-owner@kit.local')
     const team = sessionHeaders(teamCookie, ORG_TEAM, ORIGIN)
 
     const list = await app.request('/api/tasks', { headers: team }, env)
@@ -383,7 +383,7 @@ describe('tasks dogfood API', () => {
     )
     expect(stealLink.status).toBe(404)
 
-    // Assignees: another org can neither read nor rewrite them (ADR-0016).
+    // Assignees: another org can neither read nor rewrite them (ADR-0007 D2).
     const stealAssignees = await app.request(
       `/api/tasks/${task.id}`,
       {
@@ -415,20 +415,14 @@ describe('tasks dogfood API', () => {
   })
 
   it('deleting a task deletes its comments and no other comment row', async () => {
-    const app = createApp()
-    const env = createMemoryEnv()
-    const staff = sessionHeaders(await login(app, env, 'staff@kit.local'), ORG, ORIGIN)
-    const db = createDb(env.DB as unknown as D1Database, schema)
+    const { app, env, db } = await createSeededDemoApi({
+      seed: { notes: true, environment: 'test' },
+    })
+    const staff = sessionHeaders(await businessSessionCookie(env, 'staff@kit.local'), ORG, ORIGIN)
     await setOrgModuleEnabled(db, ORG_TEAM, TASKS_MODULE_ID, true)
     await setOrgModuleEnabled(db, ORG_TEAM, COMMENTS_MODULE_ID, true)
     const team = sessionHeaders(
-      (
-        await signInRequest(app, env, {
-          email: 'team-owner@kit.local',
-          password: TENANCY_PASSWORD,
-          origin: ORIGIN,
-        })
-      ).cookie,
+      await businessSessionCookie(env, 'team-owner@kit.local'),
       ORG_TEAM,
       ORIGIN,
     )
@@ -482,11 +476,11 @@ describe('tasks dogfood API', () => {
   })
 
   it('task comment routes need the tasks grant, not only comments (403)', async () => {
-    const app = createApp()
-    const env = createMemoryEnv()
-    const staffCookie = await login(app, env, 'staff@kit.local')
+    const { app, env, db } = await createSeededDemoApi({
+      seed: { notes: true, environment: 'test' },
+    })
+    const staffCookie = await businessSessionCookie(env, 'staff@kit.local')
     const staff = sessionHeaders(staffCookie, ORG, ORIGIN)
-    const db = createDb(env.DB as unknown as D1Database, schema)
 
     const roleRes = await app.request(
       `/api/orgs/${ORG}/roles`,
@@ -538,13 +532,7 @@ describe('tasks dogfood API', () => {
     const { comment } = (await seeded.json()) as { comment: { id: string } }
 
     const commenter = sessionHeaders(
-      (
-        await signInRequest(app, env, {
-          email: 'team-reader@kit.local',
-          password: TENANCY_PASSWORD,
-          origin: ORIGIN,
-        })
-      ).cookie,
+      await businessSessionCookie(env, 'team-reader@kit.local'),
       ORG,
       ORIGIN,
     )
@@ -588,21 +576,14 @@ describe('tasks dogfood API', () => {
   })
 
   it('task comment routes answer 404 when the tasks module is not effective', async () => {
-    const app = createApp()
-    const env = createMemoryEnv()
-    await login(app, env, 'staff@kit.local')
-    const db = createDb(env.DB as unknown as D1Database, schema)
+    const { app, env, db } = await createSeededDemoApi({
+      seed: { notes: true, environment: 'test' },
+    })
     await setOrgModuleEnabled(db, ORG_TEAM, TASKS_MODULE_ID, true)
     await setOrgModuleEnabled(db, ORG_TEAM, COMMENTS_MODULE_ID, true)
-    // signIn, not login: login reseeds and resets the module switches.
+    // Create a session without reseeding and resetting the module switches.
     const team = sessionHeaders(
-      (
-        await signInRequest(app, env, {
-          email: 'team-owner@kit.local',
-          password: TENANCY_PASSWORD,
-          origin: ORIGIN,
-        })
-      ).cookie,
+      await businessSessionCookie(env, 'team-owner@kit.local'),
       ORG_TEAM,
       ORIGIN,
     )
@@ -658,10 +639,11 @@ describe('tasks dogfood API', () => {
     expect(await (await list()).json()).toMatchObject({ comments: [{ id: comment.id }] })
   })
 
-  it('assignees must be members of the task org (ADR-0016 D4)', async () => {
-    const app = createApp()
-    const env = createMemoryEnv()
-    const staffCookie = await login(app, env, 'staff@kit.local')
+  it('assignees must be members of the task org (ADR-0007 D2)', async () => {
+    const { app, env, db } = await createSeededDemoApi({
+      seed: { notes: true, environment: 'test' },
+    })
+    const staffCookie = await businessSessionCookie(env, 'staff@kit.local')
     const acme = sessionHeaders(staffCookie, ORG, ORIGIN)
     const post = (body: object) =>
       app.request('/api/tasks', { method: 'POST', headers: acme, body: JSON.stringify(body) }, env)
@@ -707,15 +689,8 @@ describe('tasks dogfood API', () => {
     expect(unchanged.task).toMatchObject({ title: 'Assigned', assigneeIds: ['user_team_owner'] })
 
     // user_staff administers org_acme, but is not a member of org_team: assigning across orgs fails.
-    const db = createDb(env.DB as unknown as D1Database, schema)
     await setOrgModuleEnabled(db, ORG_TEAM, TASKS_MODULE_ID, true)
-    const teamCookie = (
-      await signInRequest(app, env, {
-        email: 'team-owner@kit.local',
-        password: TENANCY_PASSWORD,
-        origin: ORIGIN,
-      })
-    ).cookie
+    const teamCookie = await businessSessionCookie(env, 'team-owner@kit.local')
     const team = sessionHeaders(teamCookie, ORG_TEAM, ORIGIN)
     const teamTask = await app.request(
       '/api/tasks',

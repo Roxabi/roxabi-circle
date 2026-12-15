@@ -2,21 +2,21 @@
 
 ## Product rules
 
-| Rule | Detail |
-|---|---|
-| Who | **Non-members only** (no `member` role) |
-| Cap | **1 open ticket max** per Discord user |
-| UI | `#appeal` panel (button) + slash `/appeal` |
+| Rule    | Detail                                                          |
+| ------- | --------------------------------------------------------------- |
+| Who     | **Non-members only** (no `member` role)                         |
+| Cap     | **1 open ticket max** per Discord user                          |
+| UI      | `#appeal` panel (button) + slash `/appeal`                      |
 | Storage | Private text channel `appeal-{discordUserId}` under **TICKETS** |
-| Close | Ticket author → button **Fermer le ticket** (deletes channel) |
+| Close   | Ticket author → button **Fermer le ticket** (deletes channel)   |
 
 ## Discord layout
 
-| Channel / category | Access |
-|---|---|
-| `#appeal` | Visible to **@everyone** (visitors), **hidden** for `member`, no free chat (button only) |
-| **TICKETS** | Hidden category; private ticket channels per user |
-| Ticket channel | Ticket author + bot (Admin); staff with Admin see all |
+| Channel / category | Access                                                                                   |
+| ------------------ | ---------------------------------------------------------------------------------------- |
+| `#appeal`          | Visible to **@everyone** (visitors), **hidden** for `member`, no free chat (button only) |
+| **TICKETS**        | Hidden category; private ticket channels per user                                        |
+| Ticket channel     | Ticket author + bot (Admin); staff with Admin see all                                    |
 
 ## Worker
 
@@ -26,10 +26,10 @@
 
 ## Live IDs (2026-08-10)
 
-| | |
-|---|---|
-| Appeal panel `#appeal` | `1534233768028799056` |
-| TICKETS category | `1536454135103361115` (hidden; recreated 2026-08-10) |
+|                        |                                                      |
+| ---------------------- | ---------------------------------------------------- |
+| Appeal panel `#appeal` | `1534233768028799056`                                |
+| TICKETS category       | `1536454135103361115` (hidden; recreated 2026-08-10) |
 
 ## Prerequisite
 

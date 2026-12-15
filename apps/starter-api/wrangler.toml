@@ -1,0 +1,28 @@
+name = "starter-api"
+main = "src/index.ts"
+compatibility_date = "2026-07-01"
+compatibility_flags = ["nodejs_compat"]
+
+[observability]
+enabled = true
+redact_query_string = true
+
+[observability.logs]
+enabled = true
+
+[observability.traces]
+enabled = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "starter-api-local"
+database_id = "local-starter-api"
+migrations_dir = "migrations"
+
+[vars]
+CORS_ORIGINS = "http://localhost:5173,http://127.0.0.1:5173"
+
+# Hourly purge of expired rate-limit rows (src/index.ts `scheduled`; docs/kit/auth-abuse-response.md
+# § Residual risks, Retention). Inherited by every [env.<name>] without its own triggers.
+[triggers]
+crons = ["0 * * * *"]

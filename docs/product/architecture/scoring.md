@@ -11,12 +11,12 @@ Récompenser **autant** :
 
 ## Principes
 
-1. **Déterministe** — même `ProfileSignals` → même score  
-2. **Pas de LLM** — pas d’interprétation sémantique du code  
-3. **Pas de clone** — API GitHub only  
-4. **Excellence** — `specialty = max(craft, ecosystem)` porte le bulk du score  
-5. **Opaque candidat** — total + décision ; axes en ops  
-6. **Algo open** dans le repo  
+1. **Déterministe** — même `ProfileSignals` → même score
+2. **Pas de LLM** — pas d’interprétation sémantique du code
+3. **Pas de clone** — API GitHub only
+4. **Excellence** — `specialty = max(craft, ecosystem)` porte le bulk du score
+5. **Opaque candidat** — total + décision ; axes en ops
+6. **Algo open** dans le repo
 
 ## Formule
 
@@ -78,11 +78,11 @@ Inchangés dans l’esprit (récence ; keywords AI) mais **AI ne pèse que 10 %*
 
 ## SSoT
 
-| Couche | Rôle |
-|---|---|
-| `apps/circle-api/src/scoring/score.ts` | **unique** formule |
+| Couche                                                | Rôle                                |
+| ----------------------------------------------------- | ----------------------------------- |
+| `apps/circle-api/src/scoring/score.ts`                | **unique** formule                  |
 | `apps/circle-api/scripts/collect-github-profiles.mjs` | GitHub → signals → `scoreProfile()` |
-| D1 config (futur) | threshold / floor / weights live |
+| D1 config (futur)                                     | threshold / floor / weights live    |
 
 Run the collector from the repository root with
 `bun run --filter @roxabi/circle-api collect:github-profiles [login...]`; it calls GitHub
@@ -97,10 +97,10 @@ Jamais le détail des axes (D2).
 
 ## Fixtures cibles
 
-| Profil | Attendu |
-|---|---|
-| Artisan solo public technique | accept path=craft |
-| Founder org / collab lourd | accept path=ecosystem |
+| Profil                              | Attendu                |
+| ----------------------------------- | ---------------------- |
+| Artisan solo public technique       | accept path=craft      |
+| Founder org / collab lourd          | accept path=ecosystem  |
 | Keyword AI + scaffolds, 0 craft/eco | reject specialty_floor |
-| Inactive museum | reject |
-| Private-only | reject + appeal |
+| Inactive museum                     | reject                 |
+| Private-only                        | reject + appeal        |

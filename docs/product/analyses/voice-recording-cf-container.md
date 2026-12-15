@@ -4,11 +4,11 @@
 **Statut :** expérience **terminée**. **Pas produit.** Pas armé sur `circle.roxabi.dev`.  
 **Code spike :** **pas sur `main`.** PR Roxabi/roxabi-circle#33 fermée, branche feature droppée. Archive locale (pas un merge) :
 
-| | |
-|---|---|
+|                                   |                                                                               |
+| --------------------------------- | ----------------------------------------------------------------------------- |
 | Base (PR Roxabi/roxabi-circle#33) | `60fab6c` — `refs/archive/spike-a-60fab6c` · branche locale `spike-a-archive` |
-| + WT (DAVE / one-shot) | `d7d3639` — `refs/archive/spike-a-wt` |
-| Fichiers | `~/projects/artifacts/spike-a-README.md` |
+| + WT (DAVE / one-shot)            | `d7d3639` — `refs/archive/spike-a-wt`                                         |
+| Fichiers                          | `~/projects/artifacts/spike-a-README.md`                                      |
 
 Un seul apply : `git checkout -b spike-a-restore b58b388` puis `git apply ~/projects/artifacts/spike-a-complete.diff`.  
 Le fichier `spike-a-voice-recorder.patch` seul est un **delta contre `60fab6c`** — il ne s’applique pas sur `main` (`apps/circle-voice-recorder/` n’y est pas). Ne pas le reprendre comme spec.
@@ -18,11 +18,11 @@ Réponse : **oui** (join Ready). Enregistrer les pistes n’a **pas** été prou
 
 ## Verdict
 
-| Couche | Test | Résultat |
-|---|---|---|
-| **A** | UDP générique — STUN `stun.l.google.com:19302` depuis le Container | **Go** |
-| **B** | Opcode 4 (Lyra) + Voice WS + UDP RTP + DAVE → `VoiceConnection` **Ready** | **Go** |
-| Enregistrement | `VoiceReceiver` / `addTrack` / ffmpeg / R2 | **non testé** — join ≠ record |
+| Couche         | Test                                                                      | Résultat                      |
+| -------------- | ------------------------------------------------------------------------- | ----------------------------- |
+| **A**          | UDP générique — STUN `stun.l.google.com:19302` depuis le Container        | **Go**                        |
+| **B**          | Opcode 4 (Lyra) + Voice WS + UDP RTP + DAVE → `VoiceConnection` **Ready** | **Go**                        |
+| Enregistrement | `VoiceReceiver` / `addTrack` / ffmpeg / R2                                | **non testé** — join ≠ record |
 
 `1.1.1.1:53` n’est **pas** un Go UDP. Un fichier silence n’est **pas** un Go RTP.
 
@@ -40,12 +40,12 @@ Container  ── Voice WS + UDP RTP ──  discord.media
         └── Worker throwaway  (HTTP /start /stop /udp-probe uniquement)
 ```
 
-| Zone | Rôle | Interdit |
-|---|---|---|
+| Zone                         | Rôle                                    | Interdit                                             |
+| ---------------------------- | --------------------------------------- | ---------------------------------------------------- |
 | Worker **prod** `circle-api` | Interactions HTTP + **un** Gateway Lyra | 2ᵉ IDENTIFY ; Container dans le même `wrangler.toml` |
-| Worker **jetable** | HTTP vers le Container | Token bot ; Gateway Discord |
-| Container | Voice WS + UDP | `gateway.discord.gg` / 2ᵉ IDENTIFY Lyra |
-| Git | Placeholders | Secrets, IDs bucket, tokens vocaux |
+| Worker **jetable**           | HTTP vers le Container                  | Token bot ; Gateway Discord                          |
+| Container                    | Voice WS + UDP                          | `gateway.discord.gg` / 2ᵉ IDENTIFY Lyra              |
+| Git                          | Placeholders                            | Secrets, IDs bucket, tokens vocaux                   |
 
 Isolation = **Worker séparé**, pas deux classes Durable Object dans le même Worker.
 
@@ -62,14 +62,14 @@ Worker ↔ Container = **HTTP seulement**. Pas de port UDP inbound. Egress UDP *
 
 ## Pièges (temps perdu)
 
-| Symptôme | Cause | Fix |
-|---|---|---|
-| Join n’arrive pas Ready | `@discordjs/voice` **0.18** : pas de DAVE → Discord close **4017** | **0.19.2** + `daveEncryption: true` |
-| Bounce `signalling` ↔ `connecting` | Ré-injecter l’adapter à **chaque** `sendPayload` | Inject **one-shot** (1er `sendPayload`) |
-| Inject trop tôt | `queueMicrotask` avant STATE puis SERVER | Inject au premier `sendPayload` |
-| `networkingStatus` toujours `undefined` | Enum numérique lue comme string | Mapper `NetworkingStatusCode` |
-| Image Container introuvable au deploy | `IMAGE_REGISTRY_DOESNT_CONTAIN_IMAGE` | `wrangler containers push` + pin du tag |
-| REST Discord **1010** (WAF) | Pas de `User-Agent: DiscordBot (url, ver)` | UA obligatoire |
+| Symptôme                                | Cause                                                              | Fix                                     |
+| --------------------------------------- | ------------------------------------------------------------------ | --------------------------------------- |
+| Join n’arrive pas Ready                 | `@discordjs/voice` **0.18** : pas de DAVE → Discord close **4017** | **0.19.2** + `daveEncryption: true`     |
+| Bounce `signalling` ↔ `connecting`      | Ré-injecter l’adapter à **chaque** `sendPayload`                   | Inject **one-shot** (1er `sendPayload`) |
+| Inject trop tôt                         | `queueMicrotask` avant STATE puis SERVER                           | Inject au premier `sendPayload`         |
+| `networkingStatus` toujours `undefined` | Enum numérique lue comme string                                    | Mapper `NetworkingStatusCode`           |
+| Image Container introuvable au deploy   | `IMAGE_REGISTRY_DOESNT_CONTAIN_IMAGE`                              | `wrangler containers push` + pin du tag |
+| REST Discord **1010** (WAF)             | Pas de `User-Agent: DiscordBot (url, ver)`                         | UA obligatoire                          |
 
 Le Worker **ne peut pas** héberger `@discordjs/voice` : pas d’UDP, pas de NAPI `@snazzah/davey`. Un sidecar UDP reste obligatoire. UDP-dans-WS = le sidecar tient encore l’UDP.
 
@@ -81,11 +81,11 @@ Pas d’API bot WebRTC / TCP-média publique. Voix bot = Voice WS + **UDP RTP**.
 
 Le levier n’est **pas** Lyra. Le Gateway est déjà dans le forfait **$5** (un Durable Object, ~336k GB-s dans les 400k inclus).
 
-| Choix | Effet |
-|---|---|
-| 2ᵉ Durable Object 24/7 (recorder collé au Gateway) | **+$12.50** / mois environ + couplage crash / deploy |
-| Container `basic` 24/7 | **~$19–33** / mois incremental (après quota RAM) |
-| Container **à la session** + `sleepAfter` | Quota inclus ≈ **25 h** `basic` ≈ **150** sessions de 10 min (ou **~75** si sleep 10 min) |
+| Choix                                              | Effet                                                                                     |
+| -------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| 2ᵉ Durable Object 24/7 (recorder collé au Gateway) | **+$12.50** / mois environ + couplage crash / deploy                                      |
+| Container `basic` 24/7                             | **~$19–33** / mois incremental (après quota RAM)                                          |
+| Container **à la session** + `sleepAfter`          | Quota inclus ≈ **25 h** `basic` ≈ **150** sessions de 10 min (ou **~75** si sleep 10 min) |
 
 1 guild Lyra → **1** vocal à la fois. Fusion Gateway + Container économise le 2ᵉ Durable Object mais couple le deploy. **Ne pas fusionner.**
 
@@ -106,12 +106,12 @@ Ne pas porter `@discordjs/voice` dans le Worker.
 
 ## Cleanup fait (2026-09-10)
 
-| | |
-|---|---|
-| Prod | Redeploy **main** — `/health` = `roxabi-circle` · `/internal/voice-record/*` = **404** |
-| Flag / secrets spike | Retirés de prod |
-| Worker + Container jetables | Supprimés (plus d’instance LIVE) |
-| Lyra | Gateway reconnecté · **hors vocal** |
+|                             |                                                                                        |
+| --------------------------- | -------------------------------------------------------------------------------------- |
+| Prod                        | Redeploy **main** — `/health` = `roxabi-circle` · `/internal/voice-record/*` = **404** |
+| Flag / secrets spike        | Retirés de prod                                                                        |
+| Worker + Container jetables | Supprimés (plus d’instance LIVE)                                                       |
+| Lyra                        | Gateway reconnecté · **hors vocal**                                                    |
 
 ## Références internes
 

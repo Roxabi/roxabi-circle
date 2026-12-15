@@ -1,13 +1,16 @@
 import { eq } from 'drizzle-orm'
 import { describe, expect, it, vi } from 'vitest'
-import { z } from 'zod'
+import * as z from 'zod'
 import { flowRuns } from './db/schema'
 import {
   createFlowApprovalNotificationPorts,
   flowApprovalSource,
 } from './services/notifications/flow-producer'
-import { setupFlowNotifications as setup, waiting } from './test/flow-notifications-fixture'
-import { ORG_ACME } from './test/flows-fixture'
+import {
+  setupFlowNotifications as setup,
+  waiting,
+} from './test/flow-notifications-fixture.test-support'
+import { ORG_ACME } from './test/flows-fixture.test-support'
 import { workflowInstanceStub } from './test/memory-env'
 
 describe('flow approval notification lifecycle', () => {

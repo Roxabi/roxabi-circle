@@ -1,0 +1,279 @@
+import type { KitD1Database } from '@kit/db'
+
+/** Stable failure codes of `@kit/slack` (ADR-0021). */
+export type SlackErrorCode =
+  | 'rate_limited'
+  | 'provider_unavailable'
+  | 'network_error'
+  | 'invalid_response'
+  | 'auth_revoked'
+  | 'auth_indeterminate'
+  | 'token_expired'
+  | 'installation_unavailable'
+  | 'installer_authority_lost'
+  | 'destination_invalid'
+  | 'identity_unavailable'
+  | 'payload_invalid'
+  | 'missing_scope'
+  | 'configuration_invalid'
+  | 'secret_unavailable'
+  | 'flow_invalid'
+  | 'workspace_conflict'
+  | 'workspace_unsupported'
+  | 'identity_invalid'
+  | 'provider_error'
+
+/** `providerCode` is filtered to `[a-z0-9_]{1,64}` or `unknown_error`; never provider text. */
+export type SlackFailure =
+  | Readonly<{
+      status: 'retryable'
+      code: SlackErrorCode
+      providerCode?: string
+      retryAfterSeconds?: number
+    }>
+  | Readonly<{ status: 'permanent'; code: SlackErrorCode; providerCode?: string }>
+export type SlackOutcome<T> = Readonly<{ status: 'ok'; value: T }> | SlackFailure
+export type SlackInstallationRef = Readonly<{
+  orgId: string
+  installationId: string
+  generation: number
+}>
+/** `sessionId` is read server side from Better Auth; `userId` is that session's User. */
+export type SlackSessionActor = Readonly<{
+  orgId: string
+  userId: string
+  sessionId: string
+}>
+export type SlackAuthorizationPurpose = 'installation' | 'user_link'
+export type SlackCallback =
+  | Readonly<{ state: string; code: string }>
+  | Readonly<{ state: string; error: string }>
+export type SlackInstallationStatusReason =
+  | 'auth_indeterminate'
+  | 'revocation_requested'
+  | 'token_revoked'
+  | 'account_inactive'
+  | 'token_expired'
+export type SlackInstallationStatus = 'active' | 'revoked' | 'disconnecting'
+export type SlackInstallationView = Readonly<{
+  installationId: string
+  orgId: string
+  teamId: string
+  teamName: string
+  generation: number
+  status: SlackInstallationStatus
+  statusReason: SlackInstallationStatusReason | null
+  grantedScopes: readonly string[]
+  updatedAt: number
+}>
+export type SlackUser = Readonly<{
+  id: string
+  email: string | null
+  emailVerified: boolean
+}>
+export type SlackUserMatch =
+  | Readonly<{ kind: 'linked'; slackUserId: string; source: 'oidc' | 'email' }>
+  | Readonly<{
+      kind: 'unmapped'
+      reason: 'email_unverified' | 'email_absent' | 'user_not_found' | 'slack_user_inactive'
+    }>
+export type SlackChannelView = Readonly<{
+  id: string
+  name: string
+  isPrivate: boolean
+  isShared: boolean
+}>
+/**
+ * Per-call opt-in: a private channel may also hold active bots of the installation's workspace.
+ * Absent, only full workspace members and this installation's bot are admitted.
+ */
+export type SlackChannelAudiencePolicy = 'private_workspace_bots'
+/** An audience verdict without member identity or provider payload. */
+export type SlackChannelAudienceOutcome =
+  | Readonly<{ status: 'ok'; value: Readonly<{ kind: 'internal_only' }> }>
+  | Readonly<{
+      status: 'permanent'
+      code: 'guest_member' | 'external_member' | 'audience_too_large' | 'audience_unreadable'
+    }>
+  | Readonly<{
+      status: 'retryable'
+      code: 'audience_unreadable'
+      retryAfterSeconds?: number
+    }>
+export type SlackPlainText = Readonly<{
+  type: 'plain_text'
+  text: string
+  emoji?: boolean
+}>
+export type SlackText =
+  | SlackPlainText
+  | Readonly<{
+      type: 'mrkdwn'
+      text: string
+      verbatim?: boolean
+    }>
+export type SlackSection = Readonly<{ type: 'section'; block_id?: string }> &
+  (
+    | Readonly<{ text: SlackText; fields?: readonly SlackText[] }>
+    | Readonly<{ text?: SlackText; fields: readonly SlackText[] }>
+  )
+export type SlackBlock =
+  | SlackSection
+  | Readonly<{ type: 'header'; text: SlackPlainText; block_id?: string }>
+  | Readonly<{ type: 'context'; elements: readonly SlackText[]; block_id?: string }>
+  | Readonly<{ type: 'divider'; block_id?: string }>
+export type SlackMessage = Readonly<{
+  text: string
+  blocks?: readonly SlackBlock[]
+}>
+export type SlackAddress =
+  | Readonly<{ kind: 'channel'; slackChannelId: string }>
+  | Readonly<{ kind: 'user'; user: SlackUser }>
+export type SlackReceipt = Readonly<{ channelId: string; ts: string }>
+/** Event type plus an opaque id. No message content. */
+export type SlackMessageMetadata = Readonly<{ eventType: string; id: string }>
+export type SlackHistoryMessage = Readonly<{
+  ts: string
+  threadTs: string | null
+  subtype: string | null
+  userId: string | null
+  text: string
+  replyCount: number
+  fileIds: readonly string[]
+  metadata: SlackMessageMetadata | null
+}>
+export type SlackAppUser = SlackUser & Readonly<{ name: string | null }>
+export type SlackMentionInput = SlackInstallationRef &
+  Readonly<{
+    channelId: string
+    userId: string
+    readAppUser: (
+      input: Readonly<{ orgId: string; userId: string }>,
+    ) => Promise<SlackAppUser | null>
+    text: string
+    link: Readonly<{ href: string; label: string }>
+    allowedAppOrigins: readonly string[]
+  }>
+export type SlackAuditAction =
+  | 'slack.connected'
+  | 'slack.installation_refused'
+  | 'slack.disconnect_requested'
+  | 'slack.disconnected'
+  | 'slack.revoked'
+  | 'slack.auth_disabled'
+  | 'slack.user_linked'
+  | 'slack.user_unlinked'
+  | 'slack.user_mentioned'
+  | 'slack.mention_unavailable'
+export type SlackAuditEvent = Readonly<{
+  action: SlackAuditAction
+  orgId: string
+  installationId: string | null
+  actorUserId: string | null
+  subjectUserId?: string
+  meta: Readonly<{
+    generation?: number
+    reason?: SlackErrorCode
+    statusReason?: SlackInstallationStatusReason
+  }>
+}>
+/** Dedicated AES-256-GCM keys, non-extractable, `encrypt`+`decrypt`; distinct identifiers. */
+export type SlackKeyring = Readonly<{
+  current: Readonly<{ id: string; key: CryptoKey }>
+  previous?: Readonly<{ id: string; key: CryptoKey }>
+}>
+export type SlackOptions = Readonly<{
+  database: KitD1Database
+  deploymentId: string
+  oauth: Readonly<{
+    clientId: string
+    clientSecret: string
+    expectedAppId: string
+    installationRedirectUri: string
+    userLinkRedirectUri: string
+  }>
+  keyring: SlackKeyring
+  fetch: typeof fetch
+  crypto: Crypto
+  now: () => number
+  audit: (event: SlackAuditEvent) => Promise<void>
+  /** When true, installation requests history scopes and channel history can be read. */
+  history?: boolean
+}>
+export type Slack = Readonly<{
+  beginAuthorization(
+    input: Readonly<{
+      actor: SlackSessionActor
+      purpose: SlackAuthorizationPurpose
+    }>,
+  ): Promise<
+    SlackOutcome<
+      Readonly<{
+        authorizationUrl: string
+        expiresAt: number
+      }>
+    >
+  >
+  completeAuthorization(
+    input: Readonly<{
+      actor: SlackSessionActor
+      purpose: SlackAuthorizationPurpose
+      callback: SlackCallback
+    }>,
+  ): Promise<
+    SlackOutcome<
+      Readonly<{
+        installation: SlackInstallationView
+        linkedSlackUserId?: string
+      }>
+    >
+  >
+  installation(orgId: string): Promise<SlackInstallationView | null>
+  disconnect(
+    input: SlackInstallationRef & Readonly<{ actorUserId: string }>,
+  ): Promise<SlackOutcome<Readonly<{ disconnected: true }>>>
+  resolveUser(
+    input: SlackInstallationRef & Readonly<{ user: SlackUser }>,
+  ): Promise<SlackOutcome<SlackUserMatch>>
+  unlinkUser(
+    input: SlackInstallationRef & Readonly<{ userId: string }>,
+  ): Promise<SlackOutcome<Readonly<{ unlinked: true }>>>
+  listChannels(
+    input: SlackInstallationRef & Readonly<{ cursor?: string; limit?: number }>,
+  ): Promise<
+    SlackOutcome<
+      Readonly<{
+        items: readonly SlackChannelView[]
+        nextCursor: string | null
+      }>
+    >
+  >
+  checkChannel(
+    input: SlackInstallationRef & Readonly<{ slackChannelId: string }>,
+  ): Promise<SlackOutcome<SlackChannelView>>
+  checkChannelAudience(
+    input: SlackInstallationRef & Readonly<{ slackChannelId: string }>,
+    options?: Readonly<{ audiencePolicy?: SlackChannelAudiencePolicy }>,
+  ): Promise<SlackChannelAudienceOutcome>
+  readChannelHistory(
+    input: SlackInstallationRef &
+      Readonly<{
+        slackChannelId: string
+        oldest: string
+        latest: string
+        cursor?: string
+        limit?: number
+      }>,
+  ): Promise<
+    SlackOutcome<Readonly<{ messages: readonly SlackHistoryMessage[]; nextCursor: string | null }>>
+  >
+  postMessage(
+    input: SlackInstallationRef &
+      Readonly<{
+        address: SlackAddress
+        message: SlackMessage
+        metadata?: SlackMessageMetadata
+      }>,
+  ): Promise<SlackOutcome<SlackReceipt>>
+  mentionOnChannel(input: SlackMentionInput): Promise<SlackOutcome<SlackReceipt>>
+}>

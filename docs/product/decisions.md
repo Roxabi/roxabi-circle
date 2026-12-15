@@ -1,21 +1,21 @@
 # Décisions produit (figées MVP)
 
-| ID | Décision | Détail |
-|---|---|---|
-| D1 | Seuil d’acceptation | **65** / 100 — **config D1** (live, sans redeploy) ; env/wrangler = fallback local |
-| D2 | Visibilité score (messaging) | Score **numérique** dans les DM/ephemeral (ex. `42/100`). **Zéro lecture guidée** des axes/critères dans le message. **Algo open** dans le repo (curiosité / reverse-engineer OK) |
-| D3 | Re-apply | **1re chance** après refus : **48h**. Ensuite : **tous les 15 jours**. Message refus l’annonce clairement |
-| D4 | Repo + bot | **Public monorepo** — **AGPL-3.0** (standard Roxabi). PRs welcome. Chassis kit rebrandé Roxabi (voir D12) |
-| D5 | Langue | **FR** pour l’instant (UI bot, DMs, salon, admin) |
-| D6 | Profil faible / peu de signal public | **Reject score normal** (pas de hardFail dédié) + mention **`#appeal`** dans le copy pour cas edge (privé only, etc.) |
-| D7 | Forks | Ignorés sauf commits massifs post-fork (collecteur) |
-| D8 | ~~Âge compte GitHub~~ | **Supprimé** — pas de hardFail âge. Preuve d’identité + engagement via **D11** |
-| D9 | Nom | **Roxabi Circle** |
-| D10 | Entrée serveur | Lien invite Discord + `/apply` in-server |
-| D11 | Unlock scoring | Le scoring ne tourne **qu’après** validation d’une **PR user** sur un **repo d’entrée dédié** (preuve contrôlée). OAuth seul ne score pas |
-| D12 | Brand chassis | Surface Roxabi (`@roxabi/*`, docs, CI). Gate CI `BANNED_REPO_TERMS` = **liste** (secret/env, jamais hardcodée dans le script). Rebrand + purge termes hérités côté template/Silex |
-| D13 | Scope MVP runtime | **Discord gate** + **admin web** + **MCP** ops (dogfood monorepo) |
-| D14 | Override ops | Court-circuit score = **override staff** (admin / MCP `sk_`), auditable — pas de backdoor secrète dans le code public |
+| ID  | Décision                             | Détail                                                                                                                                                                            |
+| --- | ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| D1  | Seuil d’acceptation                  | **65** / 100 — **config D1** (live, sans redeploy) ; env/wrangler = fallback local                                                                                                |
+| D2  | Visibilité score (messaging)         | Score **numérique** dans les DM/ephemeral (ex. `42/100`). **Zéro lecture guidée** des axes/critères dans le message. **Algo open** dans le repo (curiosité / reverse-engineer OK) |
+| D3  | Re-apply                             | **1re chance** après refus : **48h**. Ensuite : **tous les 15 jours**. Message refus l’annonce clairement                                                                         |
+| D4  | Repo + bot                           | **Public monorepo** — **AGPL-3.0** (standard Roxabi). PRs welcome. Chassis kit rebrandé Roxabi (voir D12)                                                                         |
+| D5  | Langue                               | **FR** pour l’instant (UI bot, DMs, salon, admin)                                                                                                                                 |
+| D6  | Profil faible / peu de signal public | **Reject score normal** (pas de hardFail dédié) + mention **`#appeal`** dans le copy pour cas edge (privé only, etc.)                                                             |
+| D7  | Forks                                | Ignorés sauf commits massifs post-fork (collecteur)                                                                                                                               |
+| D8  | ~~Âge compte GitHub~~                | **Supprimé** — pas de hardFail âge. Preuve d’identité + engagement via **D11**                                                                                                    |
+| D9  | Nom                                  | **Roxabi Circle**                                                                                                                                                                 |
+| D10 | Entrée serveur                       | Lien invite Discord + `/apply` in-server                                                                                                                                          |
+| D11 | Unlock scoring                       | Le scoring ne tourne **qu’après** validation d’une **PR user** sur un **repo d’entrée dédié** (preuve contrôlée). OAuth seul ne score pas                                         |
+| D12 | Brand chassis                        | Surface Roxabi (`@roxabi/*`, docs, CI). Gate CI `BANNED_REPO_TERMS` = **liste** (secret/env, jamais hardcodée dans le script). Rebrand + purge termes hérités côté template/Silex |
+| D13 | Scope MVP runtime                    | **Discord gate** + **admin web** + **MCP** ops (dogfood monorepo)                                                                                                                 |
+| D14 | Override ops                         | Court-circuit score = **override staff** (admin / MCP `sk_`), auditable — pas de backdoor secrète dans le code public                                                             |
 
 ## Flow d’entrée (canon)
 

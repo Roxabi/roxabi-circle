@@ -1,13 +1,24 @@
 import { MODULE_DENIAL } from '@kit/auth/hono'
+import * as orgRolesRepo from '@kit/auth/repos/org-roles'
 import { AppError } from '@kit/core'
 import { FLOWS_MODULE_ID } from '@kit/flows'
 import { INVOKE_ONLY_PLAN_YAML } from '@kit/flows/run'
 import { describe, expect, it } from 'vitest'
-import * as orgRolesRepo from '../repos/org-roles'
-import { BOTH_ORGS, enableFlowsForOrgs, ORG_ACME, seedFlowsApp } from '../test/flows-fixture'
+import type { KitDb } from '../lib/db-type'
+import { createSeededDemoDb } from '../test/db-only'
 import { checkPlanYaml, createPlan, createRun, listPlansForOrg } from './flows'
 import { ensureSystemRoles } from './org-roles'
-import { setOrgModuleEnabled } from './platform-modules'
+import { setOrgModuleEnabled, setPlatformAvailable } from './platform-modules'
+
+const ORG_ACME = 'org_acme'
+const BOTH_ORGS = [ORG_ACME, 'org_team'] as const
+
+async function enableFlowsForOrgs(db: KitDb, orgIds: readonly string[]) {
+  await setPlatformAvailable(db, FLOWS_MODULE_ID, true)
+  for (const orgId of orgIds) {
+    await setOrgModuleEnabled(db, orgId, FLOWS_MODULE_ID, true)
+  }
+}
 
 const STAFF_ADMIN = {
   orgId: ORG_ACME,
@@ -52,7 +63,7 @@ function expectMintDenial(err: unknown, mintCode: keyof typeof MINT_DENIALS) {
 
 describe('flows service org-policy mint', () => {
   it('createPlan and createRun succeed when flows is effective and role can write', async () => {
-    const { env, db } = await seedFlowsApp()
+    const { env, db } = createSeededDemoDb()
     await enableFlowsForOrgs(db, BOTH_ORGS)
     const { plan } = await createPlan(db, env, {
       ...STAFF_ADMIN,
@@ -64,6 +75,7 @@ describe('flows service org-policy mint', () => {
 
     const run = await createRun(db, env, {
       ...STAFF_ADMIN,
+      requestId: 'req_create_run',
       planId: plan.id,
       authMethod: 'session',
       body: {},
@@ -73,7 +85,7 @@ describe('flows service org-policy mint', () => {
   })
 
   it('createPlan fails closed when flows module is not effective', async () => {
-    const { env, db } = await seedFlowsApp()
+    const { env, db } = createSeededDemoDb()
     try {
       await createPlan(db, env, {
         ...STAFF_ADMIN,
@@ -86,7 +98,7 @@ describe('flows service org-policy mint', () => {
   })
 
   it('createRun fails closed when flows module is disabled after publish', async () => {
-    const { env, db } = await seedFlowsApp()
+    const { env, db } = createSeededDemoDb()
     await enableFlowsForOrgs(db, BOTH_ORGS)
     const { plan } = await createPlan(db, env, {
       ...STAFF_ADMIN,
@@ -96,6 +108,7 @@ describe('flows service org-policy mint', () => {
     try {
       await createRun(db, env, {
         ...STAFF_ADMIN,
+        requestId: 'req_create_run',
         planId: plan.id,
         authMethod: 'session',
         body: {},
@@ -106,8 +119,30 @@ describe('flows service org-policy mint', () => {
     }
   })
 
+  it('createRun cannot mint after removal of the system Role–module grant', async () => {
+    const { env, db } = createSeededDemoDb()
+    await enableFlowsForOrgs(db, BOTH_ORGS)
+    const { plan } = await createPlan(db, env, {
+      ...STAFF_ADMIN,
+      body: { yaml: INVOKE_ONLY_PLAN_YAML },
+    })
+    const admin = await orgRolesRepo.findRoleByKey(db, ORG_ACME, 'admin')
+    expect(admin).not.toBeNull()
+    expect(await orgRolesRepo.deleteGrant(db, ORG_ACME, admin!.id, FLOWS_MODULE_ID)).toBe(true)
+
+    await expect(
+      createRun(db, env, {
+        ...STAFF_ADMIN,
+        requestId: 'req_create_run',
+        planId: plan.id,
+        authMethod: 'session',
+        body: {},
+      }),
+    ).rejects.toMatchObject(MINT_DENIALS.MODULE_ACCESS_DENIED)
+  })
+
   it('createPlan fails closed when role module access is disabled', async () => {
-    const { env, db } = await seedFlowsApp()
+    const { env, db } = createSeededDemoDb()
     await enableFlowsForOrgs(db, BOTH_ORGS)
     await ensureSystemRoles(db, ORG_ACME)
     const adminRole = await orgRolesRepo.findRoleByKey(db, ORG_ACME, 'admin')
@@ -131,7 +166,7 @@ describe('flows service org-policy mint', () => {
   })
 
   it('createPlan rejects extra body keys (grant is server-minted)', async () => {
-    const { env, db } = await seedFlowsApp()
+    const { env, db } = createSeededDemoDb()
     await enableFlowsForOrgs(db, BOTH_ORGS)
     try {
       await createPlan(db, env, {
@@ -150,7 +185,7 @@ describe('flows service org-policy mint', () => {
 
 describe('flows service plan check', () => {
   it('checkPlanYaml rejects extra body keys (grant is server-minted)', async () => {
-    const { env, db } = await seedFlowsApp()
+    const { env, db } = createSeededDemoDb()
     await enableFlowsForOrgs(db, BOTH_ORGS)
     try {
       await checkPlanYaml(db, env, {
@@ -167,7 +202,7 @@ describe('flows service plan check', () => {
   })
 
   it('checkPlanYaml success does not insert', async () => {
-    const { env, db } = await seedFlowsApp()
+    const { env, db } = createSeededDemoDb()
     await enableFlowsForOrgs(db, BOTH_ORGS)
     await checkPlanYaml(db, env, {
       ...STAFF_ADMIN,
