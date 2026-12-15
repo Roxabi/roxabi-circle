@@ -3,7 +3,14 @@ import { type QueryClient, useQueryClient } from '@tanstack/react-query'
 import { SearchIcon } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { apiFetch, StalePrincipalError } from '../lib/api'
-import { fetchMe, type MeResponse, meQueryKey, principalIdentity } from '../lib/auth'
+import {
+  fetchMe,
+  type MeResponse,
+  meQueryKey,
+  onSessionUnauthorized,
+  principalIdentity,
+  recheckPrincipal,
+} from '../lib/auth'
 import { useLocale } from '../lib/locale'
 import type { NotesResponse } from '../lib/notes'
 import type { ShellMode } from './app-shell'
@@ -15,17 +22,21 @@ async function paletteNotes(
 ): Promise<NotesResponse> {
   const cached = queryClient.getQueryState<{ response: NotesResponse; owner?: string }>(notesKey)
   if (cached?.data && !cached.isInvalidated) {
-    await queryClient.cancelQueries({ queryKey: meQueryKey, exact: true })
-    const me = await queryClient.fetchQuery({
-      queryKey: meQueryKey,
-      queryFn: fetchMe,
-      staleTime: 0,
-      retry: false,
-      networkMode: 'always',
-    })
+    let me: MeResponse
+    try {
+      me = await fetchMe({ signal })
+    } catch (error) {
+      if (!signal.aborted) onSessionUnauthorized(queryClient, error)
+      throw error
+    }
     if (signal.aborted) throw new DOMException('Aborted', 'AbortError')
-    if (cached.data.owner !== principalIdentity(me)) {
-      queryClient.removeQueries({ predicate: (item) => item.queryKey[0] !== meQueryKey[0] })
+    const current = queryClient.getQueryData<MeResponse>(meQueryKey)
+    if (
+      !current ||
+      cached.data.owner !== principalIdentity(me) ||
+      principalIdentity(current) !== principalIdentity(me)
+    ) {
+      recheckPrincipal(queryClient)
       throw new StalePrincipalError()
     }
   }
