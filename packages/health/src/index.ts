@@ -1,4 +1,3 @@
-// Local candidate: promote only after the Kit's consumer-evidence requirement is met.
 // Measurement collection and private diagnostic access belong to the caller.
 type ReadinessCheck = {
   measurement: unknown

@@ -357,6 +357,13 @@
         "vitest": "^5.1.2",
       },
     },
+    "packages/health": {
+      "name": "@kit/health",
+      "version": "0.0.1",
+      "devDependencies": {
+        "vitest": "^5.1.2",
+      },
+    },
     "packages/i18n": {
       "name": "@kit/i18n",
       "version": "0.0.1",
@@ -932,6 +939,8 @@
     "@kit/example-web": ["@kit/example-web@workspace:apps/example-web"],
 
     "@kit/flows": ["@kit/flows@workspace:packages/flows"],
+
+    "@kit/health": ["@kit/health@workspace:packages/health"],
 
     "@kit/i18n": ["@kit/i18n@workspace:packages/i18n"],
 
