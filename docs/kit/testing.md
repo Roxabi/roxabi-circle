@@ -112,9 +112,9 @@ For an App copied from an older starter, import `ciMaxWorkers` from
 `../../packages/config/vitest-workers.mts` and set `test.maxWorkers` to it in the App's config.
 Keep any Product-specific worker limit if its suite needs it; the warning is advisory.
 
-Kit web Apps and starters use a shared 3,000 ms Testing Library wait limit for `findBy*`
-and `waitFor`. This tolerates a loaded host without raising the Vitest test timeout or adding
-a different wait limit to each test. In a Product App, import and apply the same options in
+Kit web Apps, web starters and `@kit/ui` use a shared 3,000 ms Testing Library wait limit for
+`findBy*` and `waitFor`. This tolerates a loaded host without raising the Vitest test timeout or
+adding a different wait limit to each test. In a Product App, import and apply the same options in
 its own Vitest setup file (here `apps/<product>-web/src/test/setup.ts`):
 
 ```ts
