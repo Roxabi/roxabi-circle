@@ -25,4 +25,6 @@ export {
 } from './first-session-hook'
 export type { GoogleAdmissionHook } from './google/admission'
 export type { GoogleSignInOptions } from './google/sign-in'
+export type { LoginAddressesOption } from './login-addresses/composition'
+export type { AddressProofRenderer } from './login-addresses/proof-mail'
 export { hashVerificationIdentifier, resetPasswordIdentifier } from './verification-identifier'

@@ -29,6 +29,7 @@ const COVERAGE_MEDIUM = [
   'packages/i18n',
   'packages/flows',
   'packages/infer',
+  'packages/instructions',
   'packages/tasks',
   'packages/comments',
   'packages/notifications',

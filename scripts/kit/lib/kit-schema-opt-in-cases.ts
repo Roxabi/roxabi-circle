@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { getManifest, type SchemaFixtures, sqlNames } from './kit-schema-self-test'
 import type { SelfTestSuite } from './self-test'
 
-/** Opt-in sets appended to a fresh default (`core,audit`) Product: `oidc_provider`, `login_addresses`. */
+/** Opt-in sets appended to a fresh default (`core,audit`) Product: `oidc_provider`, `login_addresses`, `instructions`. */
 export function testOptInSets(
   suite: SelfTestSuite,
   fx: SchemaFixtures,
@@ -29,6 +29,56 @@ export function testOptInSets(
     const evidence = rows.better_auth_oidc_fresh_login?.productFile
     assert.ok(provider && evidence && provider < evidence)
     inventory(oidc, defaultSeed, 'core,audit,oidc_provider')
+  })
+
+  const instructions = copy(defaultApp, 'case2-instructions')
+  suite.test('2i instruction history omitted without opt-in', () => {
+    seed(instructions)
+    assert.equal(getManifest(instructions).modules.instruction_history, undefined)
+    assert.equal(getManifest(instructions).modules.instruction_trials, undefined)
+    assert.equal(getManifest(instructions).modules.instruction_selection, undefined)
+  })
+  suite.test('2i instructions opt-in appends its modules', () => {
+    const db = new Database(':memory:')
+    try {
+      const applied = sqlNames(join(instructions, 'migrations'))
+      for (const file of applied)
+        db.exec(readFileSync(join(instructions, 'migrations', file), 'utf8'))
+      seed(instructions, '--modules', 'core,audit,instructions')
+      const added = sqlNames(join(instructions, 'migrations')).filter(
+        (file) => !applied.includes(file),
+      )
+      assert.equal(added.length, 3)
+      const files = added.map((file) => join('migrations', file))
+      const { modules } = getManifest(instructions)
+      assert.deepEqual(
+        [
+          modules.instruction_history?.productFile,
+          modules.instruction_trials?.productFile,
+          modules.instruction_selection?.productFile,
+        ],
+        files,
+      )
+      for (const file of files) db.exec(readFileSync(join(instructions, file), 'utf8'))
+      assert.deepEqual(db.query('SELECT count(*) AS n FROM kit_instruction_revisions').get(), {
+        n: 0,
+      })
+      assert.deepEqual(db.query('SELECT count(*) AS n FROM kit_instruction_trials').get(), {
+        n: 0,
+      })
+      assert.deepEqual(db.query('SELECT count(*) AS n FROM kit_instruction_selections').get(), {
+        n: 0,
+      })
+      assert.deepEqual(db.query('SELECT count(*) AS n FROM kit_instruction_defaults').get(), {
+        n: 0,
+      })
+      assert.deepEqual(db.query('SELECT count(*) AS n FROM kit_instruction_pins').get(), {
+        n: 0,
+      })
+      inventory(instructions, defaultSeed, 'core,audit,instructions')
+    } finally {
+      db.close()
+    }
   })
 
   const addresses = copy(defaultApp, 'case2-login-addresses')

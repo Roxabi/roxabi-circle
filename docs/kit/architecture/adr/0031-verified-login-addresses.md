@@ -3,6 +3,7 @@ title: 'ADR-0031 — Verified login addresses on one stable User'
 status: accepted
 normative: true
 date: 2026-12-13
+amended: 2026-12-14
 axial: false
 related:
   - docs/kit/architecture/adr/0001-primary-axis-packages-compose-apps.md
@@ -21,9 +22,8 @@ summary: 'Verified login addresses on one stable User; the Kit owns proof and pr
 
 ## Status
 
-Accepted 2026-12-13. Binding on every change that implements login addresses. Only the schema set
-and the read-only server checks ship; [Implementation state](#implementation-state) separates the
-target from current behavior.
+Binding on every change that implements login addresses. The [implementation](#implementation-state)
+is opt-in. Applying the schema alone never enables the holder operations or secondary sign-in.
 
 ## Context
 
@@ -31,7 +31,7 @@ A person may control several email addresses, such as a work and a personal addr
 to sign in to the same User through either one and to choose which one receives recovery mail,
 without losing an existing way to sign in and without changing their Organization access.
 
-Today a User has one address, `user.email`. The Kit owns everything that reads or writes it for
+Without the opt-in, sign-in uses `user.email`. The Kit owns everything that reads or writes it for
 sign-in: User creation (password sign-up, magic-link sign-up, admitted Google Users), Google
 account linking and password recovery, all in `@kit/auth`. A Product cannot keep an independent
 address book for sign-in: the Kit's writers and lookups would ignore it, so uniqueness, the
@@ -151,7 +151,9 @@ secondary of the same User and records the promoted address as the primary. Ever
 has exactly one primary per User.
 
 The batch is conditioned on the target still being a verified secondary of that User. If it is
-not, after a concurrent promotion or a deletion, nothing is written. Concurrent promotions each
+not, after a concurrent promotion or a deletion, nothing is written. The same conditional write
+requires that there be no live recovery reservation for this User (D7). A recovery in progress
+refuses the change without partial state; the holder can retry. Concurrent promotions each
 leave a consistent account; the last to commit decides the primary.
 
 Promotion leaves the User, its Accounts and their provider ownership, memberships, Roles,
@@ -160,7 +162,9 @@ address (D7).
 
 ### D6 — Kit interface
 
-The holder operations are Kit endpoints on the Better Auth mount, so the Kit throttle, origin
+Holder operations require the ownership and request modules together. An incomplete set
+refuses promotion with a generic server error before any change. These operations are Kit
+endpoints on the Better Auth mount, so the Kit throttle, origin
 checks and session resolution apply ([ADR-0002](./0002-session-hmac-interim-vs-better-auth.md)
 D5). They accept only the holder's own browser session. They refuse API keys, hosted MCP tokens
 and any request under Impersonation or Organization representation
@@ -198,13 +202,14 @@ spelling, routes and response shapes in the `@kit/auth` README. The refusal code
 
 | Code                        | When                                                             |
 | --------------------------- | ---------------------------------------------------------------- |
-| `PRIMARY_NOT_VERIFIED`      | `request` for another address while the primary is unverified    |
+| `PRIMARY_NOT_VERIFIED`      | `request` for another address or `promote` before primary proof  |
 | `ADDRESS_INVALID`           | the address is not syntactically valid                           |
 | `ADDRESS_ALREADY_HELD`      | `request` for an address the holder holds under verified control |
 | `ADDRESS_PROOF_SEND_FAILED` | the proof send was refused or failed; nothing is recorded        |
 | `ADDRESS_PROOF_INVALID`     | expired, consumed, superseded or mismatched proof                |
 | `ADDRESS_UNAVAILABLE`       | another User held the address when the proof completed           |
 | `ADDRESS_NOT_SECONDARY`     | the promotion target is not a verified secondary of the holder   |
+| `RECOVERY_IN_PROGRESS`      | a reset handoff for that User temporarily prevents promotion     |
 
 The throttle's HTTP 429 and Better Auth's `SESSION_NOT_FRESH` keep their meaning.
 
@@ -251,6 +256,14 @@ sign-in, magic links and a Google Account linked while it was primary keep reach
 `google_email_mismatch` remains for a linked Google identity whose email is not a verified
 address of its User. Reset mail goes to the new primary. A reset link already sent to the former
 primary stays valid until it expires; it grants nothing that address does not already grant.
+
+**Order at handoff.** A final read of the primary cannot order an external send against a
+promotion. Instead, recovery reserves the User in one write conditional on the recipient still
+being the primary and the stored reset still belonging to this User and being unexpired. If
+promotion commits first, the obsolete send is cancelled, never redirected. If recovery reserves
+first, promotion is refused while the reservation lives. Handoff checks the token's stored
+expiry again and sends nothing at or after expiry. Each handoff releases only its own
+reservation when the port returns or fails. The guarantee covers handoff, not arrival.
 
 The session and `/api/me` report the primary. The OpenID provider's `email` claim is the primary
 and changes after a promotion under the same `sub`.
@@ -304,9 +317,8 @@ D4–D8 together. There is no partial activation: no resolution without proof an
 management without resolution. The opt-in refuses construction without `emailPort` and
 `emailConfig`.
 
-Implementing changes may land before the opt-in exists, inert: schema and read-only server checks
-may ship first and report primaries only. Endpoints, resolution and purpose tags exist only
-behind the opt-in, in the release that ships the whole lifecycle.
+The schema and read-only server checks can be used without the opt-in. Holder endpoints,
+secondary resolution and purpose tags require the opt-in.
 
 The schema is a new opt-in schema set in the catalog, not part of `core`
 ([ADR-0008](./0008-kit-schema-identity-product-compose.md) D4). A Deployment that never adopts the
@@ -345,6 +357,9 @@ is now a secondary gets `google_email_mismatch` until the opt-in returns.
 - **Server checks** throw on a store failure. An App must not read a failure as "free".
 - **No partial state.** A refused send records nothing verified. A failed proof or promotion
   writes nothing, and a competing proof or promotion loses without partial state.
+- **Interrupted delivery.** A reservation left behind blocks that User's promotion until one
+  reset token lifetime after the token's stored expiry. A mail still in transit then carries an
+  expired link. Normal release allows an earlier retry; no other User's promotion waits.
 - **No leaks.** Errors and logs carry stable codes and User ids, never an address, token or link.
 
 ### D11 — Proof obligations
@@ -361,6 +376,8 @@ synthetic Google fixtures, without a real identity, provider call or send:
 - the real Kit mount with two verified addresses: the same User id through password sign-in and
   magic link on both, sign-up on and off, password mode off and a disabled User;
 - a reset through each address reaching only the current primary, before and after a promotion;
+- promotion and recovery ordered both ways, including a refused promotion during handoff,
+  expiry before handoff and release after a failed send;
 - an existing Google Account after a switch, an unlinked secondary and another User's address;
 - a single-address consumer with the opt-in off, unchanged;
 - the staging allowlist and From pin refusing a proof send.
@@ -385,31 +402,12 @@ request.
 
 ## Implementation state
 
-This record is the target. At acceptance, the Kit ships:
-
-- one address per User in `user.email`, unique as stored, without a normalized constraint in the
-  database;
-- Better Auth lookups by that column for password sign-in, magic links and resets, with password
-  reset mail sent to `user.email`;
-- Google sign-in that refuses an existing User whose address differs from the verified Google
-  email (`google_email_mismatch`), and first-time linking by that address;
-- Better Auth's change-email route not enabled, and no verification e-mail configured;
-- magic-link verification of an unverified User that removes its Accounts and sessions before
-  setting `emailVerified` (Better Auth);
-- no secondary, pending request, proof, promotion, server check, purpose tag, schema set or opt-in.
-
-go-silex/unkillable-kit#723 adds the opt-in `login_addresses` schema set, which enforces D3 rules
-1 and 2 and the supported set in the database for every writer, and the read-only server checks
-of D6. Apart from that constraint, where a Deployment applies the set, and those checks, the items
-above still hold: no Kit code writes a secondary yet. The Example App adopts the set and uses the
-checks to find an existing User before provisioning or inviting; a match grants no authority.
-
-go-silex/unkillable-kit#724 adds the `login_address_requests` module, proof mail with the
-`address-proof` purpose, and the holder operations list, request and prove, composed only
-internally. There is no public opt-in, resolution or promotion yet. The `@kit/auth` README
-documents the operations as not yet activatable.
-
-The `@kit/auth` README documents only shipped behavior and gains each part when it ships.
+`@kit/auth/factory` exposes the lifecycle through `createBetterAuth` with
+`loginAddresses: { enabled: true }`. The `login_addresses` set contains the ownership and
+request modules. The Example App uses the set and server checks for provisioning and
+invitations, without enabling the lifecycle. Finding a holder grants no access.
+See the [consumer instructions](../../../../packages/auth/README.md#login-addresses-opt-in-schema-set)
+for the operations, compatibility check and rollout order.
 
 ## Known limits
 

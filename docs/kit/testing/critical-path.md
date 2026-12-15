@@ -137,7 +137,7 @@ no IP network syscalls when `strace` is available.
 
 ### Browser E2E (CP-E2E)
 
-`bun run test:e2e:ci` covers form login and HttpOnly cookie across reload, Organization invitation and RBAC, task updates, logout, and overlay keyboard interaction. The Kit workflow observes pushes to `main` and dispatches. It is not a PR gate.
+`bun run test:e2e:ci` covers form login and HttpOnly cookie across reload, Organization invitation and RBAC, task updates, logout, and overlay keyboard interaction. Chromium runs on manual dispatch only, not on push or PR.
 
 ### Gaps known (honest backlog — force tests when code lands)
 

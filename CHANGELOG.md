@@ -4,16 +4,56 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 
 ## Unreleased
 
-### Dependencies
+### Automation instructions
 
-- Update Better Auth to 1.7.30 (go-silex/unkillable-kit#579). Better Auth's cookie and
-  `getSession` modules and Better Call's signed-cookie code are unchanged from 1.7.28. The OIDC
-  logout plugin accepts the after-commit queue entries of core 1.7.30.
-- **Product action:** When OIDC is enabled, the provider now requires `better-auth`,
-  `@better-auth/core` and `@better-auth/oauth-provider` at exactly `1.7.30`; otherwise the first
-  auth request fails. Raise each App's `better-auth` range to `^1.7.30` and regenerate the Product
-  lock with Bun 1.4.5; keep the inherited `@better-auth/core` override and Better Auth's exact
-  `better-call` dependency.
+- Added `@kit/instructions` with the opt-in `instructions` schema set and its first module,
+  `instruction_history` (ADR-0032). Server code declares Automations, then lists, reads and
+  appends immutable instruction revisions per Organization and Automation; an append commits
+  only against the current head. An optional precondition and a planned form let the App guard
+  the append or record it in the same D1 batch. Products that do not adopt the set are
+  unaffected.
+- **Product action:** Products that adopted the `instructions` set get its second module,
+  `instruction_trials` (`0039_instruction_trials.sql`), at their next schema sync. Apply it
+  before deploying code that calls `runInstructionTrial`, `readInstructionTrial` or
+  `listInstructionTrials`. Products that do not adopt the set are unaffected.
+- `@kit/instructions` runs bounded trials of a revision (ADR-0032 D5): at most 5 per
+  Organization and UTC day across all Automations, reserved atomically before any inference,
+  through the definition's Profile only with log collection off and token ceilings. Only a valid,
+  bounded output records success evidence for that Organization, Automation and revision; no
+  content is stored or logged. An optional precondition guards the reservation, and
+  `TRIAL_UNCONFIRMED` names the trial to read after an interruption.
+- **Product action:** Products that adopted the `instructions` set get its third module,
+  `instruction_selection` (`0040_instruction_selection.sql`), at their next schema sync. Apply it
+  before deploying code that activates revisions or admits pins. Products that do not adopt the
+  set are unaffected.
+- `@kit/instructions` activates and rolls back revisions (ADR-0032 D6): a compare-and-set on the
+  selection version of one Organization and Automation, accepted only for a revision with a
+  stored successful trial in that scope, with an optional precondition and a planned form whose
+  App write commits exactly with the activation. Admission pins (D7) freeze, under the caller's
+  admission key, the Active revision at commit or the explicitly versioned Product default;
+  `resolveInstructionPin` returns that content on every replay, retry or resume, and never
+  substitutes another.
+- `@kit/infer` exports `configuredProfile`, the server profile rule `complete` applies, without
+  a call. `complete` now refuses a missing gateway id or a malformed profile entry with
+  `CONFIG_INVALID` before any call.
+
+### Authentication
+
+- **Product action:** To adopt verified login addresses, run the read-only compatibility
+  check, apply the `login_addresses` set (0036 and 0037) and deploy to every Worker sharing
+  the auth D1. Verify routing, then set `loginAddresses: { enabled: true }` on all Better Auth
+  mounts together. Products that leave the option off need no change.
+- A signed-in User can verify a second address and make it primary. Both addresses keep the
+  same User and sign-in methods, including an existing Google link. Password recovery goes
+  only to the current verified primary. Proof and recovery mail carry a `purpose` on
+  `EmailPort.send`; neither purpose permits a send or changes transport restrictions.
+
+### CI
+
+- The Kit temporarily runs Chromium journeys on manual dispatch only. The clean quickstart
+  still runs on pushes to `main`. Product workflows are unchanged.
+
+## unkillable-kit/v0.35.0 — 2026-12-14
 
 ### Authentication
 
@@ -81,6 +121,17 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 - **Product action:** None unless a part warns. Then raise that App's count in
   `config/product/coverage-partitions.txt` (up to 6) or recalibrate its
   `config/product/coverage-file-weights.json` entry before the part times out.
+- Re-running only the failed jobs of a CI run is still unsupported, but no longer fails without
+  explanation. At a later attempt, a coverage merge refusal for a missing part, and a Root or
+  Tooling join refusal for a missing receipt or a failed producer, keep their cause and add that a
+  rerun of only the failed jobs cannot pass: use "Re-run all jobs" (`gh run rerun` without
+  `--failed`) on the same SHA. Evidence from earlier attempts is still never reused, and a
+  complete later attempt joins normally (go-silex/unkillable-kit#527).
+- The Root Better Auth self-test runs its release-input cases as their own Tooling task,
+  `test:root-gate-better-auth:inputs`, apart from `test:root-gate-better-auth:issuers`, so CI
+  can place them on different shards. The non-issuer probe's request matrix runs against an
+  in-process listener through the same check, and one mounted Core run remains for each
+  refusal. `better-auth:check` is unchanged (go-silex/unkillable-kit#590).
 
 ### Slack
 
@@ -93,6 +144,29 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 - **Product action:** None unless the method is passed by reference where the caller supplies a
   second argument, such as `addresses.map(slack.checkChannelAudience)`. Then wrap it as
   `(input) => slack.checkChannelAudience(input)`.
+
+### Dependencies
+
+- Update Wrangler to 4.172.1 with regenerated Worker declarations for every Kit Worker
+  (go-silex/unkillable-kit#580). The workerd 1.20261207.1 declarations add the
+  `federated_credentials` binding types (`AwsCredentialBinding`, `GcpCredentialBinding`,
+  `AnthropicCredentialBinding` and `OpenAiCredentialBinding`), type `TextEncoder.encode()` as
+  returning `Uint8Array<ArrayBuffer>`, and remove `PubSubMessage` and `JsonWebKeyWithKid`.
+  Worker uploads now include source maps by default only when the Worker enables
+  observability: the alerts Worker (`apps/example-alerts`), which disables it, no longer uploads
+  them, and the other Kit Workers are unchanged. Set `upload_source_maps = true` to keep them.
+  Wrangler configuration is unchanged.
+- **Product action:** If a Product Worker App commits its Wrangler declarations and checks them
+  with `wrangler types --check`, run `bun run types` in that App after the upgrade and commit the
+  result. Apps scaffolded by the Kit generate their declarations before each `typecheck`.
+- Separately from the Wrangler update, refresh the Kit Bun dependency group with 26 of its 27
+  updates and regenerate `bun.lock` with the pinned Bun (go-silex/unkillable-kit#734). Package
+  D1 tests now run on Miniflare 5.20261208.1 and workerd 1.20261208.1. Lefthook stays at
+  version 2.2.2, as 2.3.2 passes hook arguments to the shell unescaped. Better Auth is unchanged.
+- The Kit patch of `@hono/zod-openapi` moves to 1.6.4, whose patched module is byte-identical
+  to that of 1.6.3; Worker entry bundles still hold only the English Zod locale.
+- **Product action:** A Product App that pins `@hono/zod-openapi` to exactly 1.6.3 no longer gets
+  the Kit patch. Update it to 1.6.4 to keep the smaller Worker bundle.
 
 ## unkillable-kit/v0.34.1 — 2026-12-12
 

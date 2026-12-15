@@ -2,6 +2,7 @@ import { join } from 'node:path'
 import {
   type ReceiptIdentity,
   readReceipt,
+  rerunGuidance,
   validateIdentity,
   validateResults,
 } from './lib/root-gate-receipt'
@@ -48,9 +49,9 @@ export function joinShards(
   expected: ReceiptIdentity,
   { workspaces, partitions }: CoverageSelection,
 ) {
-  if (!entries.includes('root-core.json') || entries.length !== shards.length + 1) {
-    fail('expected Core plus one receipt per selected coverage workspace')
-  }
+  const refusal = 'expected Core plus one receipt per selected coverage workspace'
+  if (!entries.includes('root-core.json')) fail(rerunGuidance(refusal, expected.runAttempt))
+  if (entries.length !== shards.length + 1) fail(refusal)
   validateReceipt(readReceipt(join(dir, 'root-core.json'), 'core receipt'), 'core', tasks, expected)
   const missing = new Set(workspaces)
   for (const file of shards) {
@@ -76,6 +77,7 @@ export function joinShards(
     validateReceipt(receipt, 'coverage', tasks, expected)
   }
   if (missing.size) {
-    fail(`coverage receipts missing from the selected workspace bar: ${[...missing].join(', ')}`)
+    const refusal = `coverage receipts missing from the selected workspace bar: ${[...missing].join(', ')}`
+    fail(rerunGuidance(refusal, expected.runAttempt))
   }
 }

@@ -172,10 +172,12 @@ export function personalOAuth(options: SlackHuddlesOptions) {
     async call<T>(
       grant: HuddleGrant,
       run: (call: HuddleCall, subject: HuddleSubject) => Promise<SlackOutcome<T>>,
+      signal?: AbortSignal,
     ): Promise<SlackOutcome<T>> {
       const access = await open(grant)
       if (!access) return permanent('secret_unavailable')
       const call: HuddleCall = async (method, form) => {
+        if (signal?.aborted) return retryable('network_error')
         try {
           if (!(await options.isActive(access.subject)))
             return permanent('installation_unavailable')
@@ -183,7 +185,13 @@ export function personalOAuth(options: SlackHuddlesOptions) {
           return retryable('provider_unavailable')
         }
         return outcome(
-          await callSlack(options.fetch, method, { kind: 'bot', token: access.token }, { form }),
+          await callSlack(
+            options.fetch,
+            method,
+            { kind: 'bot', token: access.token },
+            { form },
+            signal,
+          ),
         )
       }
       return run(call, access.subject)

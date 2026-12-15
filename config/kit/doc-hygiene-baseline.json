@@ -29,11 +29,6 @@
     "maxLineBytes": 550,
     "fileBytes": 46366
   },
-  "docs/kit/auth-abuse-response.md": {
-    "overLimitLines": 4,
-    "maxLineBytes": 663,
-    "fileBytes": 16576
-  },
   "docs/kit/ci-app-setup.md": {
     "overLimitLines": 10,
     "maxLineBytes": 750,
@@ -70,14 +65,14 @@
     "fileBytes": 19596
   },
   "docs/kit/product-consumer-contract.md": {
-    "overLimitLines": 112,
+    "overLimitLines": 115,
     "maxLineBytes": 1393,
-    "fileBytes": 173051
+    "fileBytes": 177221
   },
   "docs/kit/standards/stack.md": {
-    "overLimitLines": 53,
+    "overLimitLines": 54,
     "maxLineBytes": 838,
-    "fileBytes": 60384
+    "fileBytes": 60909
   },
   "docs/kit/testing/coverage.md": {
     "overLimitLines": 7,
@@ -87,7 +82,7 @@
   "docs/kit/testing/critical-path.md": {
     "overLimitLines": 89,
     "maxLineBytes": 3706,
-    "fileBytes": 264622
+    "fileBytes": 264600
   },
   "docs/kit/testing/ops-model.md": {
     "overLimitLines": 10,
@@ -97,7 +92,7 @@
   "docs/kit/testing/ownership.md": {
     "overLimitLines": 15,
     "maxLineBytes": 1286,
-    "fileBytes": 19741
+    "fileBytes": 19731
   },
   "docs/kit/testing/risk-tiers.md": {
     "overLimitLines": 6,

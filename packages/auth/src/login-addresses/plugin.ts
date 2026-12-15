@@ -1,7 +1,6 @@
 /**
- * Holder operations on the Better Auth mount (ADR-0031 D4, D6, D8): `list`, `request` and `prove`.
- * Composed only through the internal Kit composition; no public option reaches them before the
- * whole lifecycle ships (ADR-0031 D9).
+ * Holder operations on the Better Auth mount (ADR-0031 D4–D6, D8): `list`, `request`, `prove` and
+ * `promote`. Composed only by the `loginAddresses` opt-in, with the rest of the lifecycle (D9).
  *
  * Each accepts only the holder's own browser session: a request with an `Authorization` header,
  * under Impersonation or under Organization representation is refused. Errors and logs carry
@@ -14,15 +13,17 @@ import {
   APIError,
   createAuthEndpoint,
   freshSessionMiddleware,
+  requestPasswordReset,
   sessionMiddleware,
 } from 'better-auth/api'
 import { generateRandomString } from 'better-auth/crypto'
 import * as z from 'zod'
 import type { AuthEmailConfig, AuthEmailPort } from '../auth-email'
-import { hashApiKey } from '../keys'
+import { emailBudgetKey } from '../policy/email-budget'
 import { BA_THROTTLE_LIMIT, BA_THROTTLE_WINDOW_MS } from '../repos/ba-throttle'
 import type { KitRepoDb } from '../repos/db-type'
 import { assertRateLimit } from '../repos/rate-limit'
+import { promoteLoginAddress } from './promotion'
 import {
   ADDRESS_PROOF_EXPIRES_IN_SEC,
   type AddressProofRenderer,
@@ -40,16 +41,13 @@ import { loginAddressKey } from './schema'
 /** Proof sends per holder per {@link BA_THROTTLE_WINDOW_MS}, across addresses and sessions (D8). */
 export const LOGIN_ADDRESS_PROOF_LIMIT = 5
 
-export type LoginAddressProofOptions = {
-  /** Dedicated proof renderer; the Kit template otherwise. `emailConfig.render` never gets a proof. */
-  renderProof?: AddressProofRenderer
-}
-
 type Dependencies = {
   db: KitRepoDb
   emailPort: AuthEmailPort
   emailConfig: AuthEmailConfig
   tokenHref: TokenHrefPolicy
+  /** Dedicated proof renderer; the Kit template otherwise. `emailConfig.render` never gets a proof. */
+  renderProof: AddressProofRenderer | undefined
 }
 
 type HolderContext = {
@@ -90,21 +88,36 @@ async function holderState(db: KitRepoDb, userId: string) {
 const ATOM = "[a-z0-9!#$%&'*+/=?^_`{|}~-]+"
 const LABEL = '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
 /**
- * The only syntax a proof is sent to (D6 `ADDRESS_INVALID`): a dot-atom local part of at most 64
- * characters, `@`, and a host of two or more letter, digit and hyphen labels, at most 254 in all.
- * Quoted local parts and address literals are not supported. It is a subset of both the D3
- * supported set and the transport's mailbox check.
+ * The Kit's mail syntax: a dot-atom local part of at most 64 characters, `@`, and a host of two or
+ * more letter, digit and hyphen labels, at most 254 in all. Quoted local parts and address literals
+ * are not supported. It is a subset of both the D3 supported set and the transport's mailbox check.
  */
 const SUPPORTED_ADDRESS = new RegExp(
   `^(?=.{1,254}$)(?=[^@]{1,64}@)${ATOM}(?:\\.${ATOM})*@${LABEL}(?:\\.${LABEL})+$`,
   'i',
 )
+/**
+ * The e-mail check of the Better Auth routes the opt-in signs in through, taken from its reset
+ * route: password sign-in and magic links apply the same Zod `email()`.
+ */
+const SIGN_IN_ADDRESS = requestPasswordReset.options.body.shape.email
+
+/**
+ * The stored form (D3) of a new login address, for request and promote (D6 `ADDRESS_INVALID`):
+ * trimmed, then held to both the mail syntax and the sign-in routes' check before lower-casing, so
+ * every address a holder proves or promotes reaches password sign-in, magic links and reset (D7).
+ * `null` for any other address, held or not.
+ */
+function loginAddressInput(email: string): string | null {
+  const trimmed = email.trim()
+  return SUPPORTED_ADDRESS.test(trimmed) && SIGN_IN_ADDRESS.safeParse(trimmed).success
+    ? loginAddressKey(trimmed)
+    : null
+}
 
 /** The normalized address the holder may request now, and its kind (D3, D4 items 1 and 2). */
 async function requestable(db: KitRepoDb, userId: string, email: string) {
-  // D3 trims before anything else.
-  const trimmed = email.trim()
-  const address = SUPPORTED_ADDRESS.test(trimmed) ? loginAddressKey(trimmed) : null
+  const address = loginAddressInput(email)
   if (address === null) throw refuse('BAD_REQUEST', 'ADDRESS_INVALID', 'The address is not valid')
   // Read before any send, so a store without the request module sends nothing (D10).
   const own = await holderState(db, userId)
@@ -144,8 +157,12 @@ async function spendProofBudgets(db: KitRepoDb, userId: string, address: string)
       LOGIN_ADDRESS_PROOF_LIMIT,
       BA_THROTTLE_WINDOW_MS,
     )
-    const recipient = `ba-auth-email:${await hashApiKey(address)}`
-    await assertRateLimit(db, recipient, BA_THROTTLE_LIMIT, BA_THROTTLE_WINDOW_MS)
+    await assertRateLimit(
+      db,
+      await emailBudgetKey(address),
+      BA_THROTTLE_LIMIT,
+      BA_THROTTLE_WINDOW_MS,
+    )
   } catch (error) {
     if (!(error instanceof AppError && error.code === 'RATE_LIMITED')) throw error
     const { retryAfterSeconds } = (error.details ?? {}) as { retryAfterSeconds?: number }
@@ -157,7 +174,7 @@ async function spendProofBudgets(db: KitRepoDb, userId: string, address: string)
   }
 }
 
-export function loginAddressProofPlugin(options: LoginAddressProofOptions, deps: Dependencies) {
+export function loginAddressProofPlugin(deps: Dependencies) {
   const { db } = deps
   return {
     id: 'kit-login-address-proofs',
@@ -190,7 +207,7 @@ export function loginAddressProofPlugin(options: LoginAddressProofOptions, deps:
               email: address,
               url,
               emailConfig: deps.emailConfig,
-              render: options.renderProof,
+              render: deps.renderProof,
               ...deps.tokenHref,
             })
           } catch {
@@ -231,6 +248,42 @@ export function loginAddressProofPlugin(options: LoginAddressProofOptions, deps:
             throw refuse('CONFLICT', 'ADDRESS_UNAVAILABLE', 'The address is not available')
           }
           throw refuse('BAD_REQUEST', 'ADDRESS_PROOF_INVALID', 'The proof is not valid')
+        },
+      ),
+      promoteLoginAddress: createAuthEndpoint(
+        '/login-addresses/promote',
+        {
+          method: 'POST',
+          use: [freshSessionMiddleware],
+          requireHeaders: true,
+          body: z.object({ email: z.string() }),
+        },
+        async (ctx) => {
+          const userId = await holder(ctx, db)
+          // Request's syntax: an address no holder could add is refused, even one held before.
+          const address = loginAddressInput(ctx.body.email)
+          if (!address) throw refuse('BAD_REQUEST', 'ADDRESS_INVALID', 'The address is not valid')
+          // The state request reads: without both modules of the set, nothing is promoted (D9, D10).
+          const own = await holderState(db, userId)
+          if (!own.primary.verified) {
+            throw refuse('FORBIDDEN', 'PRIMARY_NOT_VERIFIED', 'Verify the primary address first')
+          }
+          if (own.secondaries.some((held) => held.address === address)) {
+            // The write checks every condition again; this read only answers clearly.
+            const outcome = await promoteLoginAddress(db, { userId, address, now: Date.now() })
+            if (outcome.ok)
+              return ctx.json({ address: outcome.address, kind: 'primary', verified: true })
+            if (outcome.reason === 'recovery-in-progress') {
+              // Temporary: a reset is being handed to its primary; nothing was written (D7).
+              throw refuse('CONFLICT', 'RECOVERY_IN_PROGRESS', 'A password reset is in progress')
+            }
+          }
+          // Not, or no longer, a secondary of this verified holder. Never says who holds it (D6).
+          throw refuse(
+            'CONFLICT',
+            'ADDRESS_NOT_SECONDARY',
+            'The address is not a verified secondary',
+          )
         },
       ),
     },

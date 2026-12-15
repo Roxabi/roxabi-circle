@@ -2,7 +2,7 @@ import { AppError } from '@kit/core'
 import { and, eq, gt, sql } from 'drizzle-orm'
 import { BA_BASE_PATH } from '../better-auth-base-path'
 import type { BetterAuthLike } from '../better-auth-port'
-import { hashApiKey } from '../keys'
+import { emailBudgetKey } from '../policy/email-budget'
 import { issuedSessionCookieName } from '../request/effective-session-cookie'
 import { parseCookie } from '../session'
 import { rateLimitBuckets } from '../tenancy-schema'
@@ -263,10 +263,8 @@ async function spendSession(db: KitRepoDb, input: BaThrottleInput): Promise<void
 }
 
 /**
- * Bucket of the e-mail Better Auth looks up: its JSON `email` field, lower-cased as
- * `findUserByEmail` does, not trimmed. Anything unreadable is a 400 here, so no e-mail-budget POST
- * reaches Better Auth uncharged. The key is a SHA-256 pseudonym: fixed size, no address in clear,
- * but guessable from a list of addresses.
+ * Bucket of the e-mail Better Auth looks up: its JSON `email` field ({@link emailBudgetKey}).
+ * Anything unreadable is a 400 here, so no e-mail-budget POST reaches Better Auth uncharged.
  */
 async function emailBucket(request: Request): Promise<string> {
   let email: unknown
@@ -281,5 +279,5 @@ async function emailBucket(request: Request): Promise<string> {
   if (typeof email !== 'string' || email.length === 0 || email.length > MAX_EMAIL_LENGTH) {
     throw AppError.validation('This auth request needs one readable email')
   }
-  return `ba-auth-email:${await hashApiKey(email.toLowerCase())}`
+  return emailBudgetKey(email)
 }

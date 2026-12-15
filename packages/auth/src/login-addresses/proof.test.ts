@@ -18,6 +18,7 @@ import {
   loginAddressRows,
   storeWithLoginAddresses,
 } from '../test/login-address-stores'
+import type { LoginAddressesOption } from './composition'
 
 const invalid = { code: 'ADDRESS_PROOF_INVALID' }
 
@@ -102,7 +103,7 @@ describe('login address proof on the Kit mount', () => {
     expect((await mount.requestAddress(second, 'ada.work@example.test')).status).toBe(200)
   })
 
-  it('sends a proof only to the supported dot-atom syntax', async () => {
+  it('sends a proof only to the syntax of mail and of the installed sign-in routes', async () => {
     const sqlite = storeWithLoginAddresses()
     const mount = loginAddressMount(sqlite)
     const ada = await mount.holder('ada@example.test')
@@ -124,17 +125,23 @@ describe('login address proof on the Kit mount', () => {
       '"ada"@example.test',
       'ada@[192.0.2.1]',
       `${'a'.repeat(65)}@example.test`,
+      // Dot-atom mail syntax that Better Auth's sign-in, magic-link and reset routes refuse.
+      'ada/work@example.test',
+      'ada=work@example.test',
     ]) {
       const reply = await mount.requestAddress(ada.cookie, email)
       expect(reply, email).toMatchObject({ status: 400, body: { code: 'ADDRESS_INVALID' } })
     }
+    // Refused before any mail, request or address.
     expect(mount.sent).toEqual([])
-    // Every dot-atom character is supported, and the address is stored lower-cased.
+    expect(sqlite.prepare('SELECT count(*) FROM login_address_request').pluck().get()).toBe(0)
+    expect(loginAddressRows(sqlite).map((row) => row.address)).toEqual(['ada@example.test'])
+    // An apostrophe and a tag are in both, and the address is stored lower-cased.
     expect(
-      await mount.requestAddress(ada.cookie, "O'Hara+tag/x=y@Mail-1.Example.TEST"),
+      await mount.requestAddress(ada.cookie, " O'Hara+Tag@Mail-1.Example.TEST "),
     ).toMatchObject({
       status: 200,
-      body: { pending: { address: "o'hara+tag/x=y@mail-1.example.test" } },
+      body: { pending: { address: "o'hara+tag@mail-1.example.test" } },
     })
   })
 
@@ -279,8 +286,12 @@ describe('login address proof on the Kit mount', () => {
   })
 })
 
-describe('default composition', () => {
-  it('createBetterAuth mounts no address operation', async () => {
+describe('without the opt-in', () => {
+  it.each([
+    ['no loginAddresses option', {}],
+    ['enabled false', { loginAddresses: { enabled: false } as unknown as LoginAddressesOption }],
+    ['enabled "true"', { loginAddresses: { enabled: 'true' } as unknown as LoginAddressesOption }],
+  ])('createBetterAuth mounts no address operation (%s)', async (_, option) => {
     const sqlite = storeWithLoginAddresses()
     const mount = loginAddressMount(sqlite)
     const ada = await mount.holder('ada@example.test')
@@ -290,11 +301,13 @@ describe('default composition', () => {
       baseURL: origin,
       trustedOrigins: [origin],
       useSecureCookies: false,
+      ...option,
     })
     for (const [method, path] of [
       ['GET', '/login-addresses'],
       ['POST', '/login-addresses/request'],
       ['POST', '/login-addresses/prove'],
+      ['POST', '/login-addresses/promote'],
     ] as const) {
       const response = await plain.handler(
         new Request(`${origin}/api/auth${path}`, {
