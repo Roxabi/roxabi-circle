@@ -445,6 +445,22 @@ test('second fixture value', () => expect(value).toBe(2))
   assert.equal(JSON.parse(readFileSync(coverageReceipt, 'utf8')).complete, true)
   rmSync(coverageReceipt)
 
+  // Partitioning the Product App should leave no overloaded ordinary group on a full selection.
+  // Model slow runner timings, reserving 90 s of the DAG for setup, artifacts, and the join.
+  const slowSeconds: Record<string, number> = {
+    'apps/example-api': 140,
+    'apps/example-web': 110,
+    'packages/auth': 70,
+    'packages/ui': 40,
+    'packages/mcp': 30,
+  }
+  const ordinaryPlan = JSON.parse(checked(gate('--coverage-plan'))) as { workspaces: string[] }[]
+  assert.ok(ordinaryPlan.length <= 3, 'the full Kit bar must fit in three ordinary jobs')
+  for (const { workspaces } of ordinaryPlan) {
+    const seconds = workspaces.reduce((sum, ws) => sum + (slowSeconds[ws] ?? 4), 0)
+    assert.ok(seconds <= 210, `ordinary group leaves no DAG headroom: ${seconds} s`)
+  }
+
   // The actual Product loader and both planners share the declaration bounds.
   for (const count of [2, 4, 5, 6]) {
     put('config/product/coverage-partitions.txt', `${app} ${count}\n`)

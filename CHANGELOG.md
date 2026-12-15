@@ -4,6 +4,12 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 
 ## Unreleased
 
+### CI
+
+- Root coverage rebalances ordinary groups using recent Kit workspace timings. The full Kit
+  bar uses three groups instead of two. Product Apps, partitions and omissions determine the
+  inherited job count. The five-minute timeout, coverage floors and required receipts are unchanged.
+
 ### Example App
 
 - The command palette reuses downloaded notes while it stays open. Reopening it or changing
@@ -14,6 +20,11 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 - Pre-push shares the available CPUs between concurrent validation lanes. Web Apps and
   starters use a shared three-second Testing Library wait limit that Product Apps can
   import into their test setup (go-silex/unkillable-kit#777).
+
+### Tooling
+
+- On macOS without ripgrep, the banlist no longer flags allowed `/api/me` references in the
+  Example App. Direct calls outside the allowed files still fail the check.
 
 ## unkillable-kit/v0.36.0 — 2026-12-15
 
