@@ -9,6 +9,12 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 - The command palette reuses downloaded notes while it stays open. Reopening it or changing
   notes refreshes the results on the next search (go-silex/unkillable-kit#768).
 
+### Testing
+
+- Pre-push shares the available CPUs between concurrent validation lanes. Web Apps and
+  starters use a shared three-second Testing Library wait limit that Product Apps can
+  import into their test setup (go-silex/unkillable-kit#777).
+
 ## unkillable-kit/v0.36.0 — 2026-12-15
 
 ### Dependencies

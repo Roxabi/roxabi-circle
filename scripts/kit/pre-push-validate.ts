@@ -30,9 +30,15 @@ function exitStatus({
   return signalCode ? 128 + constants.signals[signalCode] : 1
 }
 
-function runLane(bun: string, lane: 'validate:full' | 'validate:tooling', fd: number = output) {
+function runLane(
+  bun: string,
+  lane: 'validate:full' | 'validate:tooling',
+  fd: number = output,
+  affinity: string[] = [],
+) {
   // Share a descriptor so a lane's stdout and stderr retain their order under Lefthook.
-  return Bun.spawn([bun, 'run', lane], { stdin: 'ignore', stdout: fd, stderr: fd }).exited
+  return Bun.spawn([...affinity, bun, 'run', lane], { stdin: 'ignore', stdout: fd, stderr: fd })
+    .exited
 }
 
 // Git ends each record with a newline; a deletion names the source `(delete)` with the null
@@ -118,6 +124,42 @@ function checkedTempRoot(): string | undefined {
   }
 }
 
+// Reserve four logical CPUs for tooling, which starts four tasks at a time. Pin the lane
+// launchers rather than just Vitest: every descendant inherits the same CPU set, including
+// parallel checkout readers and tooling tasks that start their own subprocesses.
+const toolingCpus = 4
+
+function splitAffinity(processors: number) {
+  const taskset = resolveTool('taskset')
+  if (!taskset) return
+  const listing = Bun.spawnSync([taskset, '-pc', String(process.pid)], { stderr: 'ignore' })
+  if (listing.exitCode !== 0) return
+  const text = listing.stdout.toString()
+  const colon = text.lastIndexOf(':')
+  if (colon < 0) return
+  const list = text.slice(colon + 1).trim()
+  const cpus: number[] = []
+  for (const part of list.split(',')) {
+    const range = /^(\d+)(?:-(\d+))?$/.exec(part)
+    if (!range) return
+    const first = Number(range[1])
+    const last = Number(range[2] ?? range[1])
+    if (
+      !Number.isSafeInteger(last) ||
+      first <= (cpus.at(-1) ?? -1) ||
+      last < first ||
+      last - first + 1 > processors - cpus.length
+    )
+      return
+    for (let cpu = first; cpu <= last; cpu += 1) cpus.push(cpu)
+  }
+  if (cpus.length !== processors) return
+  return {
+    full: [taskset, '-c', cpus.slice(0, -toolingCpus).join(',')],
+    tooling: [taskset, '-c', cpus.slice(-toolingCpus).join(',')],
+  }
+}
+
 async function runBothLanes(bun: string): Promise<number> {
   const count = Bun.spawnSync(
     [bun, '-e', 'console.log(require("node:os").availableParallelism())'],
@@ -130,17 +172,22 @@ async function runBothLanes(bun: string): Promise<number> {
   const processors = count.exitCode === 0 && /^[0-9]+$/.test(rawCount) ? rawCount : 'not read'
   let fullStatus: number
   let toolingStatus: number
-  if (processors !== 'not read' && Number(processors) >= 8) {
+  const canOverlap = processors !== 'not read' && Number(processors) >= 8
+  const affinity = canOverlap ? splitAffinity(Number(processors)) : undefined
+  if (affinity) {
     const tempRoot = checkedTempRoot()
     if (!tempRoot) return 1
     console.log(`pre-push: processor count ${processors}: both lanes at once`)
+    console.log(
+      `pre-push: CPU split: validate:full ${Number(processors) - toolingCpus}, validate:tooling ${toolingCpus}`,
+    )
     const dir = mkdtempSync(join(tempRoot, 'pre-push-lanes-'))
     try {
       const held = join(dir, 'tooling')
       const fd = openSync(held, 'w', 0o600)
       try {
-        const tooling = runLane(bun, 'validate:tooling', fd)
-        const full = runLane(bun, 'validate:full')
+        const tooling = runLane(bun, 'validate:tooling', fd, affinity.tooling)
+        const full = runLane(bun, 'validate:full', output, affinity.full)
         fullStatus = await full
         toolingStatus = await tooling
       } finally {
@@ -151,6 +198,7 @@ async function runBothLanes(bun: string): Promise<number> {
       rmSync(dir, { recursive: true, force: true })
     }
   } else {
+    if (canOverlap) console.log('pre-push: cannot split CPU affinity with taskset')
     console.log(`pre-push: processor count ${processors}: one lane after the other`)
     fullStatus = await runLane(bun, 'validate:full')
     toolingStatus = await runLane(bun, 'validate:tooling')

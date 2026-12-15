@@ -147,8 +147,8 @@ import {
   validArgv,
 } from './lib/physical-path'
 const gateCli = ['--no-env-file', '--config=config/kit/bunfig.gates.toml', '--no-install']
-function runLane(bun, lane, fd = output) {
-  return Bun.spawn([bun, 'run', lane], { stdin: 'ignore', stdout: fd, stderr: fd }).exited
+function runLane(bun, lane, fd = output, affinity = []) {
+  return Bun.spawn([...affinity, bun, 'run', lane], { stdin: 'ignore', stdout: fd, stderr: fd }).exited
 }
 function deletesOnly(git, stdin) {
   if (!stdin.endsWith('\\n')) return false
@@ -177,8 +177,8 @@ async function runBothLanes(bun) {
     },
   )
   if (!tempRoot) return 1
-  const tooling = runLane(bun, 'validate:tooling', fd)
-  const full = runLane(bun, 'validate:full')
+  const tooling = runLane(bun, 'validate:tooling', fd, affinity.tooling)
+  const full = runLane(bun, 'validate:full', output, affinity.full)
   fullStatus = await full
   toolingStatus = await tooling
   fullStatus = await runLane(bun, 'validate:full')
