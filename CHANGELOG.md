@@ -14,6 +14,13 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
   auth request fails. Raise each App's `better-auth` range to `^1.7.30` and regenerate the Product
   lock with Bun 1.4.5; keep the inherited `@better-auth/core` override and Better Auth's exact
   `better-call` dependency.
+- Update Wrangler to 4.173.1 with regenerated Worker declarations for every Kit Worker
+  (go-silex/unkillable-kit#748). Only the workerd version in the header changes to 1.20261208.1;
+  no types are added or removed. Kit Worker uploads and configuration are unchanged.
+  Wrangler now requires Node.js 22.19.0 or later. The Kit already uses Node.js 26.
+- **Product action:** If a Product Worker App commits its Wrangler declarations and checks them
+  with `wrangler types --check`, run `bun run types` in that App after the upgrade and commit the
+  result. Apps scaffolded by the Kit generate their declarations before each `typecheck`.
 
 ### Automation instructions
 
