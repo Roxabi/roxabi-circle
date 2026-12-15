@@ -3,7 +3,13 @@ import { readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { run, tempDir } from './self-test'
 
-type AlertStep = { id?: string; if?: string; run?: string; uses?: string }
+type AlertStep = {
+  id?: string
+  if?: string
+  run?: string
+  uses?: string
+  with?: Record<string, string>
+}
 type Context = { [name: string]: string | boolean | Context }
 type Artifact = { name: string; expired: boolean; workflow_run: { id: number } }
 
@@ -56,9 +62,8 @@ export function deployAlertCases(
   function slot(runId: string, name: string, pinned = '') {
     return evaluate(group, {
       github: { run_id: runId },
-      inputs: { expected_sha: pinned },
-      matrix: { branch: 'main' },
-      needs: { verify: { outputs: { main_alert: name } } },
+      inputs: { branch: 'main', expected_sha: pinned },
+      needs: { verify: { outputs: { marker: name } } },
     })
   }
 
@@ -120,6 +125,18 @@ export function deployAlertCases(
     const timeout = Bun.which('timeout') ?? Bun.which('gtimeout')
     if (timeout) symlinkSync(timeout, join(tmp, 'timeout'))
     else writeFileSync(join(tmp, 'timeout'), '#!/bin/bash\nshift\nexec "$@"\n', { mode: 0o755 })
+    const download = steps.find(({ id }) => id === 'download')
+    for (const attempt of ['1', '2']) {
+      const context = {
+        needs: { verify: { outputs: { artifact_id: '42' } } },
+        github: { run_attempt: attempt },
+      }
+      assert.equal(
+        evaluate(download?.with?.['artifact-ids'] ?? '', context),
+        '42',
+        `attempt ${attempt} must download the producer's handoff`,
+      )
+    }
     const firstSlot = slot('10', marker)
     assert.equal(slot('20', marker), firstSlot, 'the same branch and SHA must serialize')
     assert.notEqual(slot('20', `deploy-verify-alert-main-${'d'.repeat(40)}`), firstSlot)

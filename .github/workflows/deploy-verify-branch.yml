@@ -1,0 +1,219 @@
+name: Verify one deploy branch
+
+on:
+  workflow_call:
+    inputs:
+      branch:
+        type: string
+        required: true
+      expected_sha:
+        type: string
+        required: false
+    secrets:
+      slack_bot_token:
+        required: false
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  verify:
+    name: deploy/${{ inputs.branch }}
+    # Not ubuntu-slim: it stops a job at 15 minutes.
+    runs-on: ubuntu-latest
+    # Above the 60-minute ceiling of timeoutMinutes, plus setup.
+    timeout-minutes: 75
+    # A pinned dispatch gets its own group: it never replaces the queued verification of a promotion.
+    concurrency:
+      group: deploy-verify-${{ inputs.branch }}${{ inputs.expected_sha && '-pinned' || '' }}
+      cancel-in-progress: false
+    # The downloader can be retried without rerunning this producer.
+    outputs:
+      artifact_id: ${{ steps.handoff.outputs.artifact-id }}
+      marker: ${{ steps.verify.outputs.marker }}
+    env:
+      SOURCE_BRANCH: ${{ inputs.branch }}
+    steps:
+      # Resolve the current tip inside the branch's concurrency group. A branch can disappear
+      # after discovery; only a 404 is "not configured".
+      - name: Resolve deploy/${{ inputs.branch }}
+        id: deploy
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if out="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/deploy/${SOURCE_BRANCH}" \
+            --include --jq '[.ref, .object.sha] | @tsv' 2>/dev/null)"; then
+            IFS=$'\t' read -r ref sha <<<"${out##*$'\n'}"
+            if [[ "$ref" != "refs/heads/deploy/${SOURCE_BRANCH}" || ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error title=Deploy verify::GitHub did not return an exact deploy/${SOURCE_BRANCH} ref and commit SHA"
+              exit 1
+            fi
+            echo "sha=${sha}" >>"$GITHUB_OUTPUT"
+          elif [[ ${out%%$'\n'*} =~ ^HTTP/[0-9.]+\ 404([[:space:]]|$) ]]; then
+            echo "::notice title=Deploy verify: no config::deploy/${SOURCE_BRANCH} does not exist; nothing verified."
+          else
+            echo "::error title=Deploy verify::could not read deploy/${SOURCE_BRANCH} from the GitHub API"
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.deploy.outputs.sha != ''
+        with:
+          ref: ${{ steps.deploy.outputs.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Is Deploy verify configured on deploy/${{ inputs.branch }}?
+        id: cfg
+        if: steps.deploy.outputs.sha != ''
+        run: |
+          set -euo pipefail
+          if [ ! -e config/product/deploy-verify.json ] && [ ! -L config/product/deploy-verify.json ]; then
+            echo "::notice title=Deploy verify: no config::deploy/${SOURCE_BRANCH} has no config/product/deploy-verify.json; nothing verified."
+            exit 0
+          fi
+          if [ ! -f scripts/kit/deploy-verify.ts ]; then
+            echo "::error title=Deploy verify missing on deploy/${SOURCE_BRANCH}::config/product/deploy-verify.json is present but scripts/kit/deploy-verify.ts is not: promote the kit upgrade that ships it."
+            exit 1
+          fi
+          echo "configured=true" >>"$GITHUB_OUTPUT"
+
+      # no-cache: a cached Bun may have been written by code that was never promoted.
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        if: steps.cfg.outputs.configured == 'true'
+        with:
+          bun-version-file: package.json
+          no-cache: true
+
+      - name: Verify deploy/${{ inputs.branch }} is served
+        id: verify
+        if: steps.cfg.outputs.configured == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOY_SHA: ${{ steps.deploy.outputs.sha }}
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          GATE_RUN_ID: ${{ github.event.workflow_run.id }}
+          ALERT_FILE: ${{ runner.temp }}/deploy-verify-alert.txt
+        run: bun --no-env-file --config=config/kit/bunfig.gates.toml scripts/kit/deploy-verify.ts
+
+      # This job holds no Slack token: the alert job posts what it hands over.
+      - name: Hand the alert over
+        id: handoff
+        if: failure() && steps.verify.outputs.alert == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deploy-verify-handoff-${{ inputs.branch }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/deploy-verify-alert.txt
+          retention-days: 1
+          if-no-files-found: error
+
+  alert:
+    needs: verify
+    if: ${{ !cancelled() && needs.verify.result == 'failure' && needs.verify.outputs.artifact_id != '' }}
+    name: alert deploy/${{ inputs.branch }}
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    # A pending alert can be replaced only by another for the same branch and SHA.
+    # A pinned check posts independently and does not contend for that slot.
+    concurrency:
+      group: ${{ format('deploy-verify-post-{0}-{1}', inputs.branch, !inputs.expected_sha && needs.verify.outputs.marker || github.run_id) }}
+      cancel-in-progress: false
+    env:
+      SOURCE_BRANCH: ${{ inputs.branch }}
+      MARKER: ${{ needs.verify.outputs.marker }}
+    steps:
+      - name: Receive the alert of deploy/${{ inputs.branch }}
+        id: download
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.verify.outputs.artifact_id }}
+          path: ${{ runner.temp }}/deploy-verify-handoff
+
+      # The handoff is data from a job that ran promoted code.
+      - name: Check the alert handed over
+        id: handoff
+        env:
+          ALERT_FILE: ${{ steps.download.outputs.download-path }}/deploy-verify-alert.txt
+        run: |
+          set -euo pipefail
+          if [[ ! -f "$ALERT_FILE" || -L "$ALERT_FILE" || ! "$MARKER" =~ ^deploy-verify-alert-${SOURCE_BRANCH}-[0-9a-f]{40}$ ]]; then
+            echo "::error title=Deploy verify::invalid alert handoff for deploy/${SOURCE_BRANCH}."
+            exit 1
+          fi
+          echo "alert=true" >>"$GITHUB_OUTPUT"
+
+      - name: Check for an earlier successful post
+        id: prior
+        if: steps.handoff.outputs.alert == 'true' && !inputs.expected_sha
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          deadline=$((SECONDS + 60))
+          lookup() {
+            local left=$((deadline - SECONDS))
+            (( left > 0 )) && timeout "${left}s" gh api "$1" 2>/dev/null
+          }
+          if ! ids="$(lookup "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=${MARKER}&per_page=100" \
+            | jq -r --arg name "$MARKER" '.artifacts[] | select(.name == $name and .expired == false)
+                | .workflow_run.id | numbers | select(. > 0 and . == floor)')"; then
+            echo "::warning title=Deploy verify::cannot read earlier alerts; posting anyway."
+            exit 0
+          fi
+          [[ -n "$ids" ]] || exit 0
+          if ! workflow="$(lookup "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            | jq -e '.workflow_id | numbers')"; then
+            echo "::warning title=Deploy verify::cannot identify this workflow; posting anyway."
+            exit 0
+          fi
+          while IFS= read -r run; do
+            if lookup "repos/${GITHUB_REPOSITORY}/actions/runs/${run}" \
+              | jq -e --argjson workflow "$workflow" \
+                '.workflow_id == $workflow and .event == "workflow_run"' >/dev/null; then
+              echo "posted=true" >>"$GITHUB_OUTPUT"
+              echo "::notice title=Deploy verify::this branch and SHA were already alerted."
+              break
+            fi
+          done <<<"$ids"
+
+      - name: Post the Slack alert
+        id: slack
+        if: steps.handoff.outputs.alert == 'true' && steps.prior.outputs.posted != 'true'
+        env:
+          SLACK_BOT_TOKEN: ${{ secrets.slack_bot_token }}
+          CHANNEL: ${{ vars.SLACK_CHANNEL_BUGS_ALERT }}
+          ALERT_FILE: ${{ steps.download.outputs.download-path }}/deploy-verify-alert.txt
+        run: |
+          set -euo pipefail
+          if [ -z "${SLACK_BOT_TOKEN:-}" ] || [ -z "${CHANNEL:-}" ]; then
+            echo "::warning title=Deploy verify: no Slack alert::secret SLACK_FLINT_BOT_TOKEN or variable SLACK_CHANNEL_BUGS_ALERT is not set; this failed run is the alert."
+            exit 0
+          fi
+          body="$(jq -n --arg ch "$CHANNEL" --rawfile t "$ALERT_FILE" \
+            '{channel: $ch, text: $t, unfurl_links: false, unfurl_media: false}')"
+          # The token goes to curl on stdin (printf is a builtin): never in argv, never echoed.
+          if ! resp="$(printf 'header = "Authorization: Bearer %s"\n' "$SLACK_BOT_TOKEN" \
+            | curl --disable --silent --show-error --max-time 30 --proto =https --config - \
+              --header 'Content-Type: application/json; charset=utf-8' \
+              --data-binary "$body" https://slack.com/api/chat.postMessage)"; then
+            echo "::warning title=Deploy verify: no Slack alert::chat.postMessage could not be reached; this failed run is the alert."
+            exit 0
+          fi
+          if ! jq -e '.ok == true' >/dev/null <<<"$resp"; then
+            error="$(jq -r '.error // "unreadable answer"' <<<"$resp" 2>/dev/null | tr -cd 'a-z_' | head -c 80 || true)"
+            echo "::warning title=Deploy verify: no Slack alert::chat.postMessage answered ${error:-an unreadable answer}; this failed run is the alert."
+            exit 0
+          fi
+          echo "posted=true" >>"$GITHUB_OUTPUT"
+
+      # Only a run whose YAML is the default branch's records a marker that later runs trust.
+      - name: Record the alert for this branch and SHA
+        if: github.event_name == 'workflow_run' && steps.slack.outputs.posted == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.MARKER }}
+          path: ${{ steps.download.outputs.download-path }}/deploy-verify-alert.txt
+          retention-days: 90
+          if-no-files-found: error

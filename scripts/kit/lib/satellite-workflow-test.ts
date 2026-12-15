@@ -120,13 +120,20 @@ export async function verifyWorkflowCases(
   check: (name: string, body: () => void) => Promise<void>,
 ) {
   type Step = { id?: string; if?: string; run?: string; uses?: string }
-  const { jobs } = workflow(root, 'deploy-verify') as {
+  const { jobs: caller } = workflow(root, 'deploy-verify') as {
     jobs: {
       evaluated: { steps: Step[] }
-      verify: { if: string; strategy: { matrix: { branch: string } }; steps: Step[] }
+      verify: { if: string; strategy: { matrix: { branch: string } }; uses: string }
+    }
+  }
+  assert.equal(caller.verify.uses, './.github/workflows/deploy-verify-branch.yml')
+  const { jobs: branch } = workflow(root, 'deploy-verify-branch') as {
+    jobs: {
+      verify: { steps: Step[] }
       alert: { concurrency: { group: string }; steps: Step[] }
     }
   }
+  const jobs = { evaluated: caller.evaluated, ...branch }
   const tmp = tempDir('verify-workflow-')
   const log = join(tmp, 'calls.log')
   const outputs = join(tmp, 'github-output')
@@ -182,10 +189,10 @@ export async function verifyWorkflowCases(
         assert.equal(r.outputs, `branches=${expected}\n`)
         const branches = r.outputs.trim().slice('branches='.length)
         const context = { needs: { evaluated: { outputs: { branches } } } }
-        const allocate = workflowValue(jobs.verify.if, context) === 'true'
+        const allocate = workflowValue(caller.verify.if, context) === 'true'
         assert.equal(allocate, expected !== '[]')
         if (allocate) {
-          const matrix = workflowValue(jobs.verify.strategy.matrix.branch, context, true)
+          const matrix = workflowValue(caller.verify.strategy.matrix.branch, context, true)
           assert.deepEqual(JSON.parse(matrix), JSON.parse(expected))
         }
       }

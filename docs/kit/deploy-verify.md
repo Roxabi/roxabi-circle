@@ -199,6 +199,8 @@ to the Deploy verify run and, when there is one, the Deploy gate run.
   reads no marker: it posts whenever it fails, and labels its alert as a pinned check.
 - When the earlier alerts cannot be read, or the lookup takes more than 60 seconds, the run posts
   anyway: a duplicate beats a miss.
+- Each branch can alert at its own deadline without waiting for another branch. If the alert job
+  is retried, it reads the same handoff artifact while that artifact is retained.
 - Unpinned alerts for a branch and SHA share one slot from the final marker lookup through recording
   the post. A newer handoff can replace a pending one only for the same branch and SHA. A delayed
   handoff skips posting if the preceding job recorded the alert.
@@ -217,10 +219,9 @@ to the Deploy verify run and, when there is one, the Deploy gate run.
   and `actions: read`, and the checkout keeps no credential: nothing in it can write to `deploy/*`.
 - The Slack token never reaches a job that runs promoted code. The verification job hands the
   alert text to a separate alert job as a same-run artifact kept one day. It passes the marker
-  name as a job output.
-  The alert job checks nothing out and runs no repository code. It accepts only a marker named
-  after its branch and a 40-character SHA and reads the alert text as data; its posting step
-  alone reads the token and passes it to `curl` on stdin.
+  name and artifact ID as job outputs. The alert job checks nothing out and runs no repository
+  code. It accepts only a marker named after its branch and a 40-character SHA and reads the
+  alert text as data; its posting step alone reads the token and passes it to `curl` on stdin.
 - Health answers, the config and API answers are untrusted. Log lines are made inert as workflow
   commands, annotations carry no value read from them, and the alert text escapes them.
 - The dispatch branch input selects a fixed matrix value and is never interpolated into a script;
