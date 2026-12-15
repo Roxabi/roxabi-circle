@@ -36,7 +36,8 @@ const lefthook = `pre-push:
 `
 const hookSource = readFileSync(join(root, laneScript), 'utf8')
 const spawnLane =
-  "Bun.spawn([...affinity, bun, 'run', lane], { stdin: 'ignore', stdout: fd, stderr: fd })\n    .exited"
+  "Bun.spawn(argv, { stdin: 'ignore', stdout: fd, stderr: fd, env: laneEnv(affinity) }).exited"
+const laneArgv = "[...(affinity?.prefix ?? []), bun, 'run', lane]"
 const hookDiagnostic = 'the pre-push lane script must invoke both lanes and the tooling selector'
 
 function put(tree: string, path: string, content: string, mode?: number) {
@@ -393,25 +394,21 @@ function matrix() {
   )
   mutateHook(
     'shared launcher runs plan instead of lanes',
-    "[...affinity, bun, 'run', lane]",
-    "[...affinity, bun, 'run', lane, '--', '--plan']",
+    laneArgv,
+    laneArgv.replace("'run', lane", "'run', lane, '--', '--plan'"),
   )
   mutateHook('shared launcher resolves without running lanes', spawnLane, 'Promise.resolve(0)')
   mutateHook(
     'shared launcher executes no-op argv',
-    "[...affinity, bun, 'run', lane]",
-    "[...affinity, bun, '-e', '']",
+    laneArgv,
+    laneArgv.replace("'run', lane", "'-e', ''"),
   )
   mutateHook(
     'shared launcher suppresses the child exit status',
     spawnLane,
     `${spawnLane}.then(() => 0)`,
   )
-  mutateHook(
-    'launcher must use resolved Bun',
-    "[...affinity, bun, 'run', lane]",
-    "[...affinity, 'bun', 'run', lane]",
-  )
+  mutateHook('launcher must use resolved Bun', laneArgv, laneArgv.replace('bun,', "'bun',"))
   mutateHook('gate must resolve Bun from checkout', "resolveTool('bun', cwd)", "'bun'")
   mutateHook('processor count must use resolved Bun', "[bun, '-e',", "['bun', '-e',")
   mutateHook(
@@ -652,15 +649,23 @@ sleep "\${FIXTURE_SCAN_HOLD:-0}"
   const assertOutput = (out: string, text: string) => assert.ok(out.includes(text), out)
 
   assertOutput(
-    push('probe', true, { FIXTURE_SCAN_HOLD: '0.3' }),
+    push('probe', true, { FIXTURE_SCAN_HOLD: '0.3', VITEST_MAX_WORKERS: '6' }),
     `pre-push: processor count 8: both lanes at once\npre-push: CPU split: validate:full 4, validate:tooling 4\n${fullBlock}${toolingBlock}${summary(0, 0)}`,
   )
+  assert.equal(readFileSync(join(meet, 'full.workers'), 'utf8'), '3')
+  assert.equal(readFileSync(join(meet, 'tooling.workers'), 'utf8'), '3')
   assertOutput(
-    push('split', true, { FIXTURE_PROCESSORS: '12', FIXTURE_AFFINITY: '2-7,12-17' }),
+    push('split', true, {
+      FIXTURE_PROCESSORS: '12',
+      FIXTURE_AFFINITY: '2-7,12-17',
+      VITEST_MAX_WORKERS: '6',
+    }),
     `pre-push: processor count 12: both lanes at once\npre-push: CPU split: validate:full 8, validate:tooling 4\n${fullBlock}${toolingBlock}${summary(0, 0)}`,
   )
   assert.equal(readFileSync(join(meet, 'full.cpus'), 'utf8'), '2,3,4,5,6,7,12,13')
   assert.equal(readFileSync(join(meet, 'tooling.cpus'), 'utf8'), '14,15,16,17')
+  assert.equal(readFileSync(join(meet, 'full.workers'), 'utf8'), '6')
+  assert.equal(readFileSync(join(meet, 'tooling.workers'), 'utf8'), '3')
   assertOutput(
     push('affinity-mismatch', true, { FIXTURE_PROCESSORS: '12' }),
     `pre-push: cannot split CPU affinity with taskset\npre-push: processor count 12: one lane after the other\n${fullBlock}${toolingBlock}${summary(0, 0)}`,
@@ -672,9 +677,11 @@ sleep "\${FIXTURE_SCAN_HOLD:-0}"
     `${fullBlock}${toolingBlock}${summary(0, 7)}`,
   )
   assertOutput(
-    push('few', true, { FIXTURE_PROCESSORS: '6' }),
+    push('few', true, { FIXTURE_PROCESSORS: '6', VITEST_MAX_WORKERS: '6' }),
     `pre-push: processor count 6: one lane after the other\n${fullBlock}${toolingBlock}${summary(0, 0)}`,
   )
+  assert.equal(readFileSync(join(meet, 'full.workers'), 'utf8'), '6')
+  assert.equal(readFileSync(join(meet, 'tooling.workers'), 'utf8'), '6')
   assertOutput(
     push('few-full-fails', false, { FIXTURE_PROCESSORS: '7', FIXTURE_FULL: '7' }),
     `${toolingBlock}${summary(7, 0)}`,

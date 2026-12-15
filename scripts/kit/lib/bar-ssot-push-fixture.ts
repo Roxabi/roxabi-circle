@@ -43,6 +43,7 @@ if (argv[0] === 'run') {
     }
     writeFileSync(join(env.MEET, name + '.cpus'), env.FIXTURE_LANE_CPUS)
   }
+  writeFileSync(join(env.MEET, name + '.workers'), env.VITEST_MAX_WORKERS ?? '')
   mark(name + '.ended')
   process.exit(Number(env['FIXTURE_' + name.toUpperCase()] ?? 0))
 }

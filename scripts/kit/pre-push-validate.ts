@@ -30,15 +30,28 @@ function exitStatus({
   return signalCode ? 128 + constants.signals[signalCode] : 1
 }
 
+type LaneAffinity = { prefix: string[]; processors: number }
+
+function laneEnv(affinity: LaneAffinity | null) {
+  const requested = process.env.VITEST_MAX_WORKERS
+  if (!(affinity && requested)) return
+  // Vitest applies this override after resolving its affinity-aware default. Keep a
+  // smaller override, but if needed reserve a CPU for the runner as the default does.
+  const ceiling = affinity.processors - 1
+  if (Number.parseInt(requested, 0) > ceiling) {
+    return { ...process.env, VITEST_MAX_WORKERS: String(ceiling) }
+  }
+}
+
 function runLane(
   bun: string,
   lane: 'validate:full' | 'validate:tooling',
   fd: number = output,
-  affinity: string[] = [],
+  affinity: LaneAffinity | null = null,
 ) {
+  const argv = [...(affinity?.prefix ?? []), bun, 'run', lane]
   // Share a descriptor so a lane's stdout and stderr retain their order under Lefthook.
-  return Bun.spawn([...affinity, bun, 'run', lane], { stdin: 'ignore', stdout: fd, stderr: fd })
-    .exited
+  return Bun.spawn(argv, { stdin: 'ignore', stdout: fd, stderr: fd, env: laneEnv(affinity) }).exited
 }
 
 // Git ends each record with a newline; a deletion names the source `(delete)` with the null
@@ -155,8 +168,14 @@ function splitAffinity(processors: number) {
   }
   if (cpus.length !== processors) return
   return {
-    full: [taskset, '-c', cpus.slice(0, -toolingCpus).join(',')],
-    tooling: [taskset, '-c', cpus.slice(-toolingCpus).join(',')],
+    full: {
+      prefix: [taskset, '-c', cpus.slice(0, -toolingCpus).join(',')],
+      processors: processors - toolingCpus,
+    },
+    tooling: {
+      prefix: [taskset, '-c', cpus.slice(-toolingCpus).join(',')],
+      processors: toolingCpus,
+    },
   }
 }
 
@@ -179,7 +198,7 @@ async function runBothLanes(bun: string): Promise<number> {
     if (!tempRoot) return 1
     console.log(`pre-push: processor count ${processors}: both lanes at once`)
     console.log(
-      `pre-push: CPU split: validate:full ${Number(processors) - toolingCpus}, validate:tooling ${toolingCpus}`,
+      `pre-push: CPU split: validate:full ${affinity.full.processors}, validate:tooling ${affinity.tooling.processors}`,
     )
     const dir = mkdtempSync(join(tempRoot, 'pre-push-lanes-'))
     try {

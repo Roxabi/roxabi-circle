@@ -74,19 +74,20 @@ and a lane writes there.
 It then runs `validate:full` and, unless the selector skips it, the tooling lane. When the push
 can use at least eight logical processors and `taskset` can read that CPU set, the hook runs the
 lanes at once: four CPUs for tooling and the rest for `validate:full`, with no overlap.
-Descendants inherit their lane's CPU set, so Vitest sizes its workers to the lane rather than
-the push, and nested task batches cannot compete for the other lane's CPUs. With 12 visible CPUs,
-that is eight for `validate:full` and four for tooling. With fewer than eight, an unreadable
-count, or no usable affinity list (including systems without `taskset`), the lanes run in
-series on the push's whole CPU set. The hook prints the count it read. Each lane runs to its end
-whatever the other returns and prints as one block, `validate:full` first; one failure refuses
-the push. When every record Git passes deletes a remote ref, the push sends no object of this
-repository and the lane script runs no lane; the upstream guard and the secret scan still run.
-Any other record, no record, an invalid ref name or a missing remote name keeps both lanes.
-A SHA-256 record keeps the checkout check, which refuses it. The lanes check this repository's
-checkout only: the submodule commits that a recursive push sends are not validated by these
-lanes, before or after this skip;
-Git pushes them from the submodule repository, which runs its own hooks if it has any installed.
+Descendants inherit their lane's CPU set, so Vitest sizes its default worker pool to the lane,
+and nested task batches cannot compete for the other lane's CPUs. In this mode, the hook caps
+an inherited `VITEST_MAX_WORKERS` at the lane's CPU count minus one, without raising a lower
+limit. With 12 visible CPUs, `validate:full` sees eight and tooling sees four. With fewer than
+eight, an unreadable count, or no usable affinity list (including systems without `taskset`),
+the lanes run in series on the push's whole CPU set. The hook prints the count it read. Each
+lane runs to its end whatever the other returns and prints as one block, `validate:full` first;
+one failure refuses the push. When every record Git passes deletes a remote ref, the push sends
+no object of this repository and the lane script runs no lane; the upstream guard and the
+secret scan still run. Any other record, no record, an invalid ref name or a missing remote
+name keeps both lanes. A SHA-256 record keeps the checkout check, which refuses it. The lanes
+check this repository's checkout only: the submodule commits that a recursive push sends are
+not validated by these lanes, before or after this skip. Git pushes them from the submodule
+repository, which runs its own hooks if it has any installed.
 
 The two lanes then share one checkout while `validate:full` writes into it: build outputs,
 coverage and Wrangler state. So a tooling self-test works on fixtures and on
