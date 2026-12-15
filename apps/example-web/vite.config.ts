@@ -81,8 +81,9 @@ export default defineConfig(({ mode }) => {
     plugins: [react(), tailwindcss(), spaCspPlugin(), ipv6LoopbackGuard()],
     server: {
       // Loopback only: `true` would listen on every network interface. `localhost` can
-      // bind [::1] alone, which would break http://127.0.0.1:5173; `ipv6LoopbackGuard`
-      // keeps http://localhost:5173 on this server.
+      // bind [::1] alone, which would break http://127.0.0.1:5173. `ipv6LoopbackGuard`
+      // checks at start that nothing holds [::1]:5173, so http://localhost:5173 falls
+      // back to this server.
       host: '127.0.0.1',
       port: 5173,
       strictPort: true,

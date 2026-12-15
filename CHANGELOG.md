@@ -78,7 +78,9 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
   reach it. `bun run dev` refuses to start when another server already holds port 5173 on
   `[::1]`, as it did before.
 - **Product action:** A Product web App whose Vite config sets `server.host: true` exposes its
-  dev server to the local network; set it to `'127.0.0.1'`.
+  dev server to the local network. Set it to `'127.0.0.1'` and add the start guard from
+  `apps/example-web/vite.config.ts` (`kit-ipv6-loopback-guard`); without it,
+  `http://localhost:<port>` can reach another server already listening on `[::1]`.
 
 ## unkillable-kit/v0.35.0 — 2026-12-14
 
