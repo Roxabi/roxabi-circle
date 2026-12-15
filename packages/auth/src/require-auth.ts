@@ -1,8 +1,69 @@
-import { AppError } from '@kit/core'
-import { apiKeyPrefix, parseBearer, verifyApiKey } from './keys'
-import type { SessionPort } from './session-port'
+export type ApiKeyScope = 'read' | 'write' | 'admin'
 
-export type AuthMethod = 'session' | 'api_key'
+/** Where a key may authenticate: the App's routes (`rest`) or the hosted MCP key route (`mcp`). */
+export type ApiKeySurface = 'rest' | 'mcp'
+
+const SURFACE_ENTRY = 'surface:'
+
+function isScope(entry: string): entry is ApiKeyScope {
+  return entry === 'read' || entry === 'write' || entry === 'admin'
+}
+
+function surfaceOf(entry: string): ApiKeySurface | undefined {
+  if (entry === 'surface:rest') return 'rest'
+  if (entry === 'surface:mcp') return 'mcp'
+  return undefined
+}
+
+/** The stored entries, or `null` when any is neither a scope nor a known surface. */
+function knownEntries(value: unknown): string[] | null {
+  const entries = typeof value === 'string' && value ? value.split(',') : []
+  return entries.every((entry) => isScope(entry) || surfaceOf(entry) !== undefined) ? entries : null
+}
+
+/** Unknown or malformed stored values grant no scopes. Surface entries are not scopes. */
+export function parseApiKeyScopes(value: string): ApiKeyScope[] {
+  return knownEntries(value)?.filter(isScope) ?? []
+}
+
+/**
+ * The surfaces a stored `scopes` value allows. A value without any `surface:` entry predates
+ * surfaces and allows `rest` only; a value with one allows exactly the surfaces it names, and
+ * none when any entry is unknown.
+ */
+export function parseApiKeySurfaces(value: string): ApiKeySurface[] {
+  if (typeof value !== 'string' || !value.split(',').some((e) => e.startsWith(SURFACE_ENTRY)))
+    return ['rest']
+  const entries = knownEntries(value)
+  if (!entries) return []
+  return [...new Set(entries.map(surfaceOf).filter((surface) => surface !== undefined))]
+}
+
+/**
+ * The stored `scopes` value of a new key: its scopes, then the surfaces it may use. The Product
+ * chooses the surfaces, including its default for new keys; at least one of each is required.
+ */
+export function encodeApiKeyScopes(
+  scopes: readonly ApiKeyScope[],
+  surfaces: readonly ApiKeySurface[],
+): string {
+  if (!(Array.isArray(scopes) && scopes.length && scopes.every(isScope))) {
+    throw new TypeError('API key scopes must be read, write or admin')
+  }
+  if (
+    !(
+      Array.isArray(surfaces) &&
+      surfaces.length &&
+      surfaces.every((surface) => surface === 'rest' || surface === 'mcp')
+    )
+  ) {
+    throw new TypeError('API key surfaces must be rest or mcp')
+  }
+  return [
+    ...new Set(scopes),
+    ...[...new Set(surfaces)].map((surface) => `${SURFACE_ENTRY}${surface}`),
+  ].join(',')
+}
 
 export type SessionAuthIdentity = {
   subject: string
@@ -15,110 +76,7 @@ export type ApiKeyAuthIdentity = {
   subject: string
   method: 'api_key'
   organizationId: string
+  scopes: ApiKeyScope[]
 }
 
 export type AuthIdentity = SessionAuthIdentity | ApiKeyAuthIdentity
-
-/** Row shape from storage lookup; org may be absent until package runtime rejects it (D11). */
-export type ApiKeyRecord = {
-  subject: string
-  keyHash: string
-  revokedAt: number | null
-  expiresAt: number | null
-  organizationId?: string | null
-}
-
-export type DualAuthPorts = {
-  /** Full request headers for BA getSession (preferred over cookie-only). */
-  headers?: Headers
-  /** Required — apps inject createBetterAuthSessionPort (ADR-0002 BA-only). */
-  sessions: SessionPort
-  findApiKeyByPrefix: (prefix: string) => Promise<ApiKeyRecord | null>
-}
-
-/**
- * ADR-0003 D11 — after credential verification, org id must be non-empty.
- * Returns normalized id or null (missing, null, blank, whitespace-only).
- */
-export function normalizeApiKeyOrganizationId(value: string | null | undefined): string | null {
-  if (value == null) return null
-  const trimmed = value.trim()
-  return trimmed.length > 0 ? trimmed : null
-}
-
-/**
- * Pure dual-path auth: Bearer sk_ or session cookie.
- * Bearer wins when both are present.
- */
-export async function resolveDualAuth(
-  authorization: string | null | undefined,
-  cookieHeader: string | null | undefined,
-  ports: DualAuthPorts,
-): Promise<AuthIdentity | null> {
-  const sessions = ports.sessions
-  const bearer = parseBearer(authorization)
-  if (bearer) {
-    let prefix: string
-    try {
-      prefix = apiKeyPrefix(bearer)
-    } catch {
-      throw AppError.unauthorized()
-    }
-    const row = await ports.findApiKeyByPrefix(prefix)
-    if (!row || row.revokedAt != null) throw AppError.unauthorized()
-    if (row.expiresAt != null && row.expiresAt <= Date.now()) throw AppError.unauthorized()
-    const ok = await verifyApiKey(bearer, row.keyHash)
-    if (!ok) throw AppError.unauthorized()
-    // ADR-0003 D11 — subject-global / unbound keys are forbidden unconditionally.
-    const organizationId = normalizeApiKeyOrganizationId(row.organizationId)
-    if (!organizationId) {
-      throw AppError.unauthorized()
-    }
-    return {
-      subject: row.subject,
-      method: 'api_key',
-      organizationId,
-    }
-  }
-
-  const payload = await sessions.resolveSession({
-    cookieHeader,
-    headers: ports.headers,
-  })
-  if (payload) return { subject: payload.sub, method: 'session', sessionId: payload.sessionId }
-
-  return null
-}
-
-export type RequireAuthContext = {
-  req: {
-    header: (name: string) => string | undefined
-    /** Hono raw Request — used to forward Headers to BA getSession. */
-    raw?: { headers: Headers }
-  }
-  set: (key: 'subject' | 'authMethod' | 'keyOrganizationId' | 'sessionId', value: string) => void
-}
-
-export function createRequireAuth<C extends RequireAuthContext>(
-  getPorts: (c: C) => DualAuthPorts | Promise<DualAuthPorts>,
-): (c: C, next: () => Promise<void>) => Promise<void> {
-  return async (c, next) => {
-    const ports = await getPorts(c)
-    const cookieHeader = c.req.header('cookie') ?? null
-    const headers =
-      ports.headers ?? (c.req.raw?.headers ? new Headers(c.req.raw.headers) : undefined)
-    const auth = await resolveDualAuth(c.req.header('authorization') ?? null, cookieHeader, {
-      ...ports,
-      headers,
-    })
-    if (!auth) throw AppError.unauthorized()
-    c.set('subject', auth.subject)
-    c.set('authMethod', auth.method)
-    if (auth.method === 'api_key') {
-      c.set('keyOrganizationId', auth.organizationId)
-    } else {
-      c.set('sessionId', auth.sessionId)
-    }
-    await next()
-  }
-}

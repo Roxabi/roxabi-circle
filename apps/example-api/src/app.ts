@@ -1,18 +1,18 @@
 import { OpenAPIHono } from '@hono/zod-openapi'
 import { applySecurityHeaders, originGuard, securityHeaders } from '@kit/auth/hono'
 import { AppError, toApiErrorBody } from '@kit/core'
-import { cors } from 'hono/cors'
 import type { ContentfulStatusCode } from 'hono/utils/http-status'
 import { defaultHook, securitySchemes } from './lib/openapi'
-import { corsAllowlist } from './lib/session-env'
+import { authorization } from './middleware/authorization'
 import { withBetterAuth } from './middleware/better-auth'
+import { corsMiddleware } from './middleware/cors'
 import { withDb } from './middleware/db'
 import { onError } from './middleware/error-handler'
-import { impersonationGate } from './middleware/impersonation'
 import { requestIdMiddleware } from './middleware/request-id'
 import { adminAuditRoutes } from './routes/admin-audit'
 import { adminUsersRoutes } from './routes/admin-users'
 import { authRoutes } from './routes/auth'
+import { changelogRoutes } from './routes/changelog'
 import { demoRoutes } from './routes/demo'
 import { flowsRoutes } from './routes/flows'
 import { healthRoutes } from './routes/health'
@@ -24,10 +24,14 @@ import { mcpIdentityRoutes } from './routes/mcp-identity'
 import { meRoutes } from './routes/me'
 import { modulesRoutes } from './routes/modules'
 import { notesRoutes } from './routes/notes'
+import { notificationDestinationRoutes } from './routes/notification-destinations'
 import { notificationsAdminRoutes } from './routes/notifications/admin'
 import { notificationsInboxRoutes } from './routes/notifications/inbox'
 import { notificationsUserRoutes } from './routes/notifications/user'
+import { organizationRepresentationRoutes } from './routes/organization-representation'
 import { orgsRoutes } from './routes/orgs'
+import { representationJournalRoutes } from './routes/representation-journal'
+import { slackRoutes } from './routes/slack'
 import { tasksRoutes } from './routes/tasks'
 import { uploadsRoutes } from './routes/uploads'
 import type { AppEnv } from './types'
@@ -38,32 +42,14 @@ export type { AppEnv }
 export function createApp() {
   const app = new OpenAPIHono<AppEnv>({ defaultHook })
 
-  app.use('*', requestIdMiddleware)
-  app.use('*', securityHeaders)
-  app.use(
-    '*',
-    cors({
-      origin: (origin, c) => {
-        const list = corsAllowlist(c.env)
-        if (!origin) return list[0]
-        return list.includes(origin) ? origin : null
-      },
-      credentials: true,
-      allowHeaders: [
-        'Content-Type',
-        'Authorization',
-        'x-request-id',
-        'X-Org-Id',
-        'X-Impersonation-Id',
-      ],
-      // SPA must be able to read Retry-After on 429 (credentials + expose).
-      exposeHeaders: ['x-request-id', 'Retry-After'],
-    }),
-  )
-  app.use('*', originGuard)
-  app.use('*', withDb)
-  app.use('*', withBetterAuth)
-  app.use('*', impersonationGate)
+  authorization.middleware(app, () => {
+    app.use('*', requestIdMiddleware)
+    app.use('*', securityHeaders)
+    app.use('*', corsMiddleware)
+    app.use('*', originGuard)
+    app.use('*', withDb)
+    app.use('*', withBetterAuth)
+  })
   app.onError((err, c) => onError(err, c))
   app.notFound((c) => {
     const requestId = c.get('requestId') || 'req_unknown'
@@ -75,12 +61,17 @@ export function createApp() {
   // routes → services → repos (secondary axis)
   app.route('/', healthRoutes)
   app.route('/', authRoutes)
+  app.route('/', changelogRoutes)
   app.route('/', notificationsUserRoutes)
+  app.route('/', slackRoutes)
   app.route('/', notificationsInboxRoutes)
   app.route('/', notificationsAdminRoutes)
+  app.route('/', notificationDestinationRoutes)
   app.route('/', adminUsersRoutes)
   app.route('/', adminAuditRoutes)
   app.route('/', impersonationRoutes)
+  app.route('/', organizationRepresentationRoutes)
+  app.route('/', representationJournalRoutes)
   app.route('/', meRoutes)
   app.route('/', mcpIdentityRoutes)
   app.route('/', modulesRoutes)

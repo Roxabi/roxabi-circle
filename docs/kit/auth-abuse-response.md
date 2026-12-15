@@ -5,10 +5,10 @@
 
 ## What protects auth endpoints
 
-| Control | Store | Notes |
-|---------|--------|--------|
-| Rate limit | **D1** `rate_limit_buckets` | Floor-aligned fixed window; **shared across Workers isolates** |
-| Audit trail | **D1** `audit_events` | Append-only; list API super_admin only |
+| Control     | Store                       | Notes                                                          |
+| ----------- | --------------------------- | -------------------------------------------------------------- |
+| Rate limit  | **D1** `rate_limit_buckets` | Floor-aligned fixed window; **shared across Workers isolates** |
+| Audit trail | **D1** `audit_events`       | Append-only; list API super_admin only                         |
 
 In-memory Maps are **not** used. Multi-isolate safety = shared D1 counters.
 
@@ -16,18 +16,55 @@ In-memory Maps are **not** used. Multi-isolate safety = shared D1 counters.
 
 The kit D1 limiter is the **only** Better Auth limiter. `createBetterAuth` pins Better Auth's own limiter off (`rateLimit: { enabled: false }`): it is memory per isolate, keyed `ip|path`, and on only when `NODE_ENV` is `production`. Pinning it off also turns off the rate-limit rules plugins declare (magic link's 5 / 60 s, for instance).
 
-A product mounts Better Auth per the [Better Auth mount contract](./product-consumer-contract.md#better-auth-mount): the organization-route deny, then `throttleBetterAuthRequest` (`@kit/auth/repos/ba-throttle`), then `auth.handler`. Deny by default holds for the **address bucket** only. The e-mail and session-ending sets are kit lists:
+A Product mounts Better Auth per the [Better Auth mount contract](./product-consumer-contract.md#better-auth-mount):
+the organization-route deny, then `throttleBetterAuthRequest` (`@kit/auth/repos/ba-throttle`),
+then `auth.handler` and settlement of the final response. The Kit lists apply as follows:
 
-- **Exempt:** `GET /api/auth/get-session` and `GET /api/auth/ok`, exact match. Any other method or path variant spends budget.
-- **Address bucket:** every other request, so an endpoint Better Auth or a plugin adds spends it the day it ships.
-- **E-mail bucket (kit list):** `POST` to `sign-in/email`, `sign-in/magic-link`, `request-password-reset` and `send-verification-email`. These share one budget per address named in the body. The e-mail is read from the JSON body and lower-cased, as Better Auth does. An unreadable e-mail is a **400** before Better Auth.
-- **Session bucket:** every request that carries a session, except the session-ending `POST`s (kit list: `sign-out`, `revoke-session`, `revoke-sessions`, `revoke-other-sessions`), keyed by the session id. A second session of the same account has its own budget, so it cannot block the owner's password change.
+- **Exempt:** exact `GET /api/auth/get-session` and `GET /api/auth/ok`.
+- **Google start bucket:** exact `POST /api/auth/sign-in/social` with `application/json`,
+  JSON `provider: "google"` and no `idToken` property. Classification reads at most 64 KiB.
+- **Google callback bucket:** exact `GET /api/auth/callback/google`, charged before Better Auth
+  handles OAuth state. A full callback bucket returns 429 independently of the address bucket.
+- **Address bucket:** every other non-exempt request, including oversized or invalid JSON,
+  other providers, `idToken` requests, `link-social`, callback POSTs and path variants.
+  Organization routes return `404` before any throttle charge.
+- **E-mail bucket (kit list):** `POST` to `sign-in/email`, `sign-in/magic-link`,
+  `request-password-reset` and `send-verification-email`. These share one budget per
+  address named in the body, lower-cased. An unreadable e-mail is a **400** before Better Auth.
+- **Recovery send (with `loginAddresses: { enabled: true }`).** Under ADR-0031, a password
+  reset named through a User's verified secondary also spends, after admission, the e-mail
+  budget of the primary it is sent to. Resets through any of the User's addresses can then lock
+  out its primary for the window, as naming the primary would. A full primary budget sends
+  nothing; the reset answer stays generic.
+- **Session bucket:** non-exempt requests that carry a session, including Google start and
+  callback, except session-ending `POST`s (kit list: `sign-out`, `revoke-session`,
+  `revoke-sessions`, `revoke-other-sessions`). Each session has its own budget.
 
-A product that enables another Better Auth plugin gets the address and session buckets on its endpoints. An endpoint that names an account by e-mail (email OTP, for instance) gets the e-mail bucket only once a kit PR adds it to the list.
+The source charge uses two D1 operations. The redirect branch creates no session and makes
+no Google API call: it inserts one D1 verification row and issues a signed state cookie.
+The throttle may read a session for its separate session bucket. The callback verifies state
+before calling Google: one lookup, up to two on hash misses, expiry cleanup as applicable,
+and a delete for valid state.
+An oversized Google start can use the ordinary budget as before, so one address
+may fund up to 40 dedicated starts plus 20 ordinary charges in one window.
 
-Trusted internal operations instead use `throttleBetterAuthActorRequest` before handling their synthetic request. The caller authenticates a stable actor server-side and separately authorizes the operation; model output and caller-controlled headers are not actor authority. This is not a raw HTTP auth mount. It spends an isolated actor source bucket, not an IP or session bucket, while using the same exemptions and e-mail policy. A shared recipient budget can deny both native and internal requests, regardless of actor. Missing or blank actor identity is rejected.
+Only exact `POST /api/auth/sign-in/email` can repay its IP charge: after admission, a 2xx/3xx
+final response issuing a new session cookie triggers one guarded D1 UPDATE in the original
+window. A full bucket rejects admission and is not reopened on request. E-mail and session,
+sign-up and magic-link charges are never repaid. Magic-link verification may sign up a User
+when public signup is enabled. On refund store error, preserve the response and charge;
+the Kit warns `ba_address_refund_failed`.
 
-Drift detector: `apps/example-api/src/auth-throttle.test.ts` enumerates `auth.api` for the plugin set of `example-api`. It fails when an endpoint whose body may name an e-mail (a key matching `email`, or a body whose keys cannot be read) is neither budgeted nor listed with a reason, and when an endpoint that names a sign-out or a revocation is neither session-ending nor listed. It checks the lists, not the charge. The charges are proved by `packages/auth/src/repos/ba-throttle.test.ts` and by the rotating-address cases of `auth-throttle.test.ts`. A product with other plugins runs the same enumeration on its own instance.
+New plugin endpoints follow the same rules. An endpoint that names an account by e-mail (e.g. email OTP) gets an e-mail bucket only once a kit PR lists it.
+
+Trusted internal operations instead use `throttleBetterAuthActorRequest` before handling their
+synthetic request. The caller authenticates a stable actor server-side and separately authorizes
+the operation; model output and caller-controlled headers are not actor authority. This is not a
+raw HTTP auth mount. It spends an isolated actor source bucket, not an IP or session bucket, while
+using the same exemptions and e-mail policy. A shared recipient budget can deny both native and
+internal requests, regardless of actor. Missing or blank actor identity is rejected.
+
+In `apps/example-api/src/auth-throttle.test.ts`, the endpoint inventory detects e-mail and session-ending paths missing from the lists. Its HTTP cases and `packages/auth/src/repos/ba-throttle.test.ts` check the charges. A Product with other plugins runs the inventory against its own instance.
 
 ### Fixed window + ~2× burst
 
@@ -36,23 +73,42 @@ Across a window boundary, a client may briefly send up to **~2×** the configure
 
 ### Defaults (code constants)
 
-| Surface | Typical key | Limit / window |
-|---------|-------------|----------------|
-| Better Auth, any request but the two session reads | `ba-auth:{ip}` (IPv4 address or normalized IPv6 /64) · `ba-auth:no-platform-ip` without a platform address | 20 / 15 min |
-| Better Auth, trusted internal actor | `ba-auth-actor:{actorId}` | 20 / 15 min, per server-verified actor |
-| Better Auth, e-mail sign-in / mail sends | `ba-auth-email:{sha256(lower-cased e-mail)}` | 20 / 15 min, shared by the 4 paths |
-| Better Auth, session holder | `ba-auth-session:{sessionId}`, one budget per session, not per account | 20 / 15 min |
-| Admin create user | `admin-user-create:{actor}` | 20 / 1 h |
-| Invite create | `invite-create:{orgId}` | 20 / 1 h |
-| Invite accept | `invite-accept:ip:{ip}` · `invite-accept:sub:{subject}` without a platform address | 30 / 1 h |
-| API key mint | `mint:{subject}` | (see me.ts) |
-| Demo email / feedback | subject keys | (see routes) |
+| Surface                                  | Typical key                                                                                    | Limit / window                         |
+| ---------------------------------------- | ---------------------------------------------------------------------------------------------- | -------------------------------------- |
+| Better Auth, address                     | `ba-auth:{ip}` (IPv4 or normalized IPv6 /64); `ba-auth:no-platform-ip` without a valid address | 20 / 15 min                            |
+| Better Auth, Google redirect start       | `ba-auth-start:{ip}` · same address rules and fallback as `ba-auth:`                           | 40 / 15 min                            |
+| Better Auth, Google callback             | `ba-auth-callback:{ip}` · same address rules and fallback as `ba-auth:`                        | 40 / 15 min                            |
+| Better Auth, trusted internal actor      | `ba-auth-actor:{actorId}`                                                                      | 20 / 15 min, per server-verified actor |
+| Better Auth, e-mail sign-in / mail sends | `ba-auth-email:{sha256(lower-cased e-mail)}`                                                   | 20 / 15 min, shared by the 4 paths     |
+| Better Auth, login address proof         | `ba-auth-address-proof:{userId}`                                                               | 5 / 15 min, per holder                 |
+| Better Auth, session holder              | `ba-auth-session:{sessionId}`, per session, not account                                        | 20 / 15 min                            |
+| Admin create user                        | `admin-user-create:{actor}`                                                                    | 20 / 1 h                               |
+| Invite create                            | `invite-create:{orgId}`                                                                        | 20 / 1 h                               |
+| Invite accept                            | `invite-accept:ip:{ip}` · `invite-accept:sub:{subject}` without a platform address             | 30 / 1 h                               |
+| API key mint                             | `mint:{subject}`                                                                               | (see me.ts)                            |
+| Demo email / feedback                    | subject keys                                                                                   | (see routes)                           |
 
-Better Auth limits are kit constants (`BA_THROTTLE_LIMIT`, `BA_THROTTLE_WINDOW_MS` in `@kit/auth/repos/ba-throttle`): tighten them through a kit PR or a Cloudflare edge rule, per the [mount contract](./product-consumer-contract.md#better-auth-mount). The others are constants in `apps/example-api` (no env overrides in this epic).
+Better Auth limits are Kit constants (`BA_THROTTLE_LIMIT`, `BA_GOOGLE_OAUTH_LIMIT` and
+`BA_THROTTLE_WINDOW_MS` in `@kit/auth/repos/ba-throttle`): tighten them through a Kit PR
+or a Cloudflare edge rule, per the [mount contract](./product-consumer-contract.md#better-auth-mount).
+With login addresses enabled, list, request, prove and promote spend the address and session
+budgets. After validation and before sending or recording, request also spends the holder's
+proof budget (`LOGIN_ADDRESS_PROOF_LIMIT`), then the `ba-auth-email` bucket of the requested
+address, shared with the four paths above. Neither is repaid. A promotion refused with
+`RECOVERY_IN_PROGRESS` is waiting for a reset handoff, not a budget refill. Retry after the
+send finishes. If the Worker stopped during delivery, the reservation lasts until one reset
+token lifetime after the token's expiry.
+The others are constants in `apps/example-api` (no env overrides in this epic).
 
 ### Client address (`clientIp`)
 
-`clientIp` (`@kit/auth/repos/rate-limit`) validates `cf-connecting-ip` and returns a bucket key, else `null`. IPv4 keeps its dotted-decimal address; IPv4-mapped IPv6 uses the same IPv4 key. Other IPv6 literals are normalized to their /64, so addresses and equivalent spellings in one /64 share a bucket. This applies to both Better Auth and invitation acceptance. The header is an identity **only behind the Cloudflare edge**, which overwrites it. Elsewhere it is caller-chosen or absent. Local `wrangler dev` keeps a header the caller sends and sets the socket peer's address otherwise. Other runtimes may send none, or anything. `X-Forwarded-For` is never read.
+`clientIp` (`@kit/auth/repos/rate-limit`) validates `cf-connecting-ip` and returns a bucket key,
+else `null`. IPv4 keeps its dotted-decimal address; IPv4-mapped IPv6 uses the same IPv4 key. Other
+IPv6 literals are normalized to their /64, so addresses and equivalent spellings in one /64 share
+a bucket. This applies to both Better Auth and invitation acceptance. The header is an identity
+**only behind the Cloudflare edge**, which overwrites it. Elsewhere it is caller-chosen or absent.
+Local `wrangler dev` keeps a header the caller sends and sets the socket peer's address otherwise.
+Other runtimes may send none, or anything. `X-Forwarded-For` is never read.
 
 For operator lookup, an IPv6 key uses four lowercase hexadecimal hextets without leading zeroes, including explicit zero hextets, followed by `::/64`: for example, `2001:db8:0:0::/64`.
 
@@ -62,15 +118,42 @@ On rollout, existing raw IPv6 keys are not migrated: the new /64 key starts a fr
 
 ### Residual risks (accepted)
 
-| Risk | Why accepted | Removal condition |
-|------|--------------|-------------------|
-| **Cross-site address lockout.** Any page can make a visitor's browser send 20 GETs to `/api/auth/*`, one `<img>` tag each, on any path, including one that does not exist. `originGuard` passes safe methods and Better Auth checks no origin on GET, so each one spends `ba-auth:{ip}`. That visitor and everyone sharing the IPv4 NAT or IPv6 /64 bucket are then locked out of every non-exempt Better Auth request for the window: sign-in, sign-out, session revocation, magic-link verify and password reset included. A top-level navigation also carries the `SameSite=Lax` cookie and spends the visitor's session bucket | The address bucket is the only per-source cap on credential-less endpoints; no account state changes and the lockout ends with the window | A Fetch-Metadata gate that answers cross-site non-navigation requests before any charge |
-| **Address sharing and rotation.** Everyone behind one IPv4 NAT or within one IPv6 /64 shares a bucket and can lock out others. A client able to rotate across IPv4 addresses or IPv6 /64 prefixes can spend a separate budget per address or prefix | The e-mail bucket bounds account-targeted guessing and mail sends; session-bound password checks are bounded per session. Token endpoints need a token Better Auth issued | A trusted stronger client identity or additional edge controls |
-| **Known-e-mail lockout.** 20 requests per 15 min naming a known e-mail, even from one address, lock that account out of sign-in, magic link, password reset and verification mail for the window. Rotating addresses lets an attacker lock a whole staff list. The 429 and its log carry `{code, status}` only, not the bucket | The budget is what stops password guessing and mail bombing across rotating addresses (Roxabi/roxabi-boilerplate-cf#394) | A proof-of-work or CAPTCHA step that lets the owner through; the bucket class in the 429 log |
-| **Alias mail bombing.** `+tag` and dot variants are distinct keys, each with its own e-mail budget, yet reach one inbox. `sign-in/magic-link` mails any syntactically valid address and checks the account only at verify, so mail to one inbox is bounded by the number of aliases times the number of source addresses | Alias rules are provider-specific; mail goes only to the inbox named | A mailbox-normalised e-mail key |
-| **Off-edge address source.** Only the Cloudflare edge overwrites `cf-connecting-ip`. A caller that reaches the Worker another way can choose valid IPv4 addresses or IPv6 prefixes per request, so for an attacker the address bucket fails open. Callers that send no valid header share `ba-auth:no-platform-ip`: 20 requests per 15 min block all of them. A cross-zone Cloudflare subrequest carries a Cloudflare address, shared by every caller behind it | Kit deploys run behind the Cloudflare edge; the e-mail and session buckets still bind | A trusted address source on the other runtime |
-| **E-mail pseudonym.** The e-mail key is an unsalted SHA-256: guessable from a list of addresses, not an anonymisation | Fixed-size key, no address in clear | A keyed hash (HMAC) if the table leaves the trust boundary |
-| **Retention.** Expired `rate_limit_buckets` rows are deleted only when the same key is charged again. A `ba-auth-email:` row is written for any address submitted, account or not, so a third party's address typed once stays in D1 indefinitely, next to the clear-text IPv4 addresses or IPv6 prefixes of `ba-auth:` and `invite-accept:ip:` keys. A flood across many keys grows the table | Out of scope of Roxabi/roxabi-boilerplate-cf#394 | A periodic purge |
+- **Cross-site address lockout.** Cross-site GETs can exhaust a shared network's
+  address budget until the window ends. The exact Google GET spends only the
+  callback address budget. Top-level navigation can carry the `SameSite=Lax`
+  cookie and spend the session budget. A Fetch-Metadata gate could reject
+  cross-site non-navigation requests before any charge.
+- **Address sharing and rotation.** Users behind a NAT or in one IPv6 /64 can
+  lock one another out; each new IPv4 address or /64 has its own budget. E-mail
+  and session limits still bound account-targeted guessing and mail sends, and
+  token endpoints require a token issued by Better Auth. Stronger client
+  identity or edge controls can reduce this risk.
+- **Known-e-mail lockout.** Twenty requests naming a known e-mail lock out
+  sign-in, magic link, password reset and verification mail for the window.
+  The shared budget stops guessing and mail bombing across addresses
+  (Roxabi/roxabi-boilerplate-cf#394). The 429 and its log carry `{code, status}`,
+  not the bucket. A proof-of-work or CAPTCHA step could let the owner through.
+- **Alias mail bombing.** Provider-specific `+tag` and dot variants may share
+  an inbox but have separate budgets. Magic-link requests can send to any
+  syntactically valid address; verification checks the account later. A
+  mailbox-normalized key could limit mail across aliases.
+- **Off-edge address source.** Only the Cloudflare edge overwrites
+  `cf-connecting-ip`. Without a valid address, ordinary, Google start and
+  callback requests share their respective `no-platform-ip` buckets. Cross-zone
+  subrequests share a Cloudflare address. E-mail and session limits still
+  apply; another runtime needs its own trusted address source.
+- **E-mail pseudonym.** Unsalted SHA-256 avoids storing e-mail in clear but is
+  guessable from a list of addresses. Use a keyed hash if the table leaves the
+  trust boundary.
+
+**Retention.** An hourly [purge](./product-consumer-contract.md#configuration-without-forking-kit-files)
+deletes up to 500 rows whose window started at least 25 h ago. A row stores no
+window length, so the purge allows the maximum 24 h window plus 1 h for an
+in-flight charge. On schedule, clear-text addresses and e-mail hashes can stay
+up to 26 h, even for a 15-minute window. Missed runs, more than 500 expiries
+(`rate_limit_purge_capped`), disabled crons, `wrangler dev`, and D1 Time Travel
+can retain rows longer. Storing each row's window end would let the purge
+remove it sooner.
 
 ### Fail-closed
 
@@ -78,13 +161,13 @@ If D1 is unavailable during a rate-limit check, the request fails with **500 `IN
 
 ## Audit events
 
-| Action | When |
-|--------|------|
-| `user.created` | Admin create-user; invite-path shell provision |
-| `platform_role.set` | Platform role assigned on create |
-| `membership.add` | Membership insert (admin create / invite accept) |
-| `first_login` | First BA session create (password, magic, or set-password) — idempotent per user |
-| `invite.accept` | Invitation accepted |
+| Action              | When                                                                             |
+| ------------------- | -------------------------------------------------------------------------------- |
+| `user.created`      | Admin create-user; invite-path shell provision                                   |
+| `platform_role.set` | Platform role assigned on create                                                 |
+| `membership.add`    | Membership insert (admin create / invite accept)                                 |
+| `first_login`       | First BA session create (password, magic, or set-password) — idempotent per user |
+| `invite.accept`     | Invitation accepted                                                              |
 
 Payloads use **allowlisted meta** only (no passwords, tokens, Authorization, cookie bodies).
 
@@ -100,29 +183,45 @@ GET /api/admin/audit-events?limit=50&cursor=
 
 ### Residual risk: best-effort write
 
-Audit insert runs **after** the domain mutation. If audit write fails, the domain change stays committed and a structured log is emitted:
+Example API `appendAudit` failures leave completed mutations committed and log:
 
 ```json
 { "level": "error", "msg": "audit_append_failed", "action": "...", "requestId": "..." }
 ```
 
-Alert on elevated `audit_append_failed` rate. Full outbox / SIEM is out of scope.
+Alert on elevated `audit_append_failed` rates. Kit account enable/disable and notification destination creation/deletion batch mutations with audit. Full outbox / SIEM is out of scope.
 
 ## Response playbook
 
 Run the SQL of this playbook from the product API app as `bunx wrangler d1 execute <db> --remote --env <env> --command "<sql>"`, as the [rollback runbook](./deploy-cloudflare.md) does. Without `--remote`, wrangler queries the local `.wrangler` database and still reports success.
 
-1. **Identify spray** — 429 spikes on auth; note `cf-connecting-ip` / client IP. The 429 log carries `{code, status}` only, so read the live Better Auth buckets in D1: `SELECT bucket_key, count, window_start_ms FROM rate_limit_buckets WHERE bucket_key LIKE 'ba-auth%' AND window_start_ms > unixepoch() * 1000 - 900000 ORDER BY count DESC LIMIT 50`. The filter keeps the current window: `900000` is `BA_THROTTLE_WINDOW_MS` (15 minutes), so change it with that constant. Rows of an older window are expired, and they stay until their key is charged again. A full `ba-auth:no-platform-ip` means requests arrive without a platform address (off Cloudflare).
-2. **Confirm limits** — the same IPv4 address or IPv6 /64 should share a D1 counter across isolates (if not, check D1 binding / migration applied). IPv4 addresses behind the same NAT also share a counter. One account locked out of sign-in from many addresses points at its `ba-auth-email:` row; one session locked out points at its `ba-auth-session:` row. `ba-auth-email:` keys are hashes, so compute the lower-case hex SHA-256 of the lower-cased e-mail to find one.
+1. **Identify spray** — on auth 429 spikes, note `cf-connecting-ip`. The log has only `{code, status}`; query live D1 buckets:
+   `SELECT bucket_key, count, window_start_ms FROM rate_limit_buckets WHERE bucket_key LIKE 'ba-auth%' AND window_start_ms > unixepoch() * 1000 - 900000 ORDER BY count DESC LIMIT 50`.
+   Match `900000` to `BA_THROTTLE_WINDOW_MS` (15 minutes). A full `no-platform-ip` bucket means missing or invalid `cf-connecting-ip`: check ingress.
+2. **Confirm limits** — all requests on the same IPv4 address or IPv6 /64 share each budget
+   across isolates (if not, check the D1 binding and migration). On a Google sign-in 429,
+   check `ba-auth-start:` for qualifying starts and `ba-auth-callback:` for GET callbacks;
+   other starts spend `ba-auth:`. The session budget also applies. For `ba-auth-email:`,
+   match the lowercase hex SHA-256 of the lowercase e-mail.
 3. **Inspect audit** — `GET /api/admin/audit-events` with a **super_admin session cookie** (not an API key) for create-user, role, invite, first_login anomalies.
-4. **Contain** — disable public signup (`ALLOW_PUBLIC_SIGNUP` off). A password reset alone does not contain a compromised account. It ends no session (`createBetterAuth` leaves `revokeSessionsOnPasswordReset` unset), and a live session mints `sk_` keys (`POST /api/keys`) and MCP tickets. Disable the account's password first. Then end its sessions and revoke its API keys and MCP grants. Send a set-password link (`POST /api/admin/users/<user-id>/resend-welcome`) last. The kit does not ship tested commands for these steps yet: Roxabi/roxabi-boilerplate-cf#408 tracks the runbook.
+4. **Contain** — turn off `ALLOW_PUBLIC_SIGNUP` and disable the affected account. Disable and
+   password reset revoke sessions (`revokeSessionsOnPasswordReset: true` for reset). Both, plus
+   signed-in password changes, retire earlier hosted MCP grants; re-enable does not restore them.
+   To retire grants and end web sessions, see
+   [Retire hosted grants](../../packages/mcp/README.md#retire-hosted-grants). Revoke API keys
+   separately. Send the set-password link (`POST /api/admin/users/<user-id>/resend-welcome`) last.
 
    While the account's e-mail bucket is full, its self-service reset (`request-password-reset`) spends that bucket and gets 429 until the window ends.
 5. **Tighten** — lower code constants and redeploy; optional CF WAF / Rate Limiting for edge volume.
-6. **Product forks** — mount Better Auth per the [Better Auth mount contract](./product-consumer-contract.md#better-auth-mount). Never add a product-side throttle path list: the e-mail and session-ending lists change through a kit PR. Never send caller input directly to `auth.api.*` or `auth.fetch`: those calls do not charge buckets themselves. Trusted internal operations must use the actor admission contract and enforce their own authentication and authorization.
+6. **Product forks** — mount Better Auth per the
+   [Better Auth mount contract](./product-consumer-contract.md#better-auth-mount). Never add a
+   product-side throttle path list: the e-mail and session-ending lists change through a kit PR.
+   Never send caller input directly to `auth.api.*` or `auth.fetch`: those calls do not charge
+   buckets themselves. Trusted internal operations must use the actor admission contract and
+   enforce their own authentication and authorization.
 
 ## Related
 
-- ADR-0002 Better Auth only  
-- Frame/spec: product tracker  
+- ADR-0002 Better Auth only
+- Frame/spec: product tracker
 - Environments and example staging: [`docs/kit/environments.md`](./environments.md)

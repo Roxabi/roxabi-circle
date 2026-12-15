@@ -1,14 +1,15 @@
 import { auditEvents } from '@kit/auth/schema'
 import { AppError, takeListPage } from '@kit/core'
 import type { ListQuery } from '@kit/types'
-import { and, desc, eq, lt, or, sql } from 'drizzle-orm'
-import { z } from 'zod'
+import { and, desc, eq, or, sql } from 'drizzle-orm'
+import * as z from 'zod'
 import {
   kitNotificationDeploymentRules as deployment,
   kitNotificationOrganizationRules as organization,
   kitNotificationUserRules as user,
 } from '../drizzle-schema'
-import { pageInput, ruleAudit, scopeSchema, selectorFrom, selectorValue } from './audit'
+import { ruleAudit, scopeSchema, selectorFrom, selectorValue } from './audit'
+import { before, pageInput } from './page'
 import type { AuditRow, Db, RuleRow, RuleScope } from './types'
 import {
   channelKeySchema,
@@ -25,12 +26,16 @@ const ruleSchema = z.strictObject({
   enabled: z.boolean(),
   locked: z.boolean(),
 })
+type RuleInsert = typeof deployment.$inferInsert
+type SharedRuleTable = { $inferSelect: typeof deployment.$inferSelect }
+
 function config(scope: RuleScope) {
   if (scope.level === 'organization')
     return {
-      table: organization as unknown as typeof deployment,
+      table: organization satisfies SharedRuleTable,
       owner: eq(organization.orgId, scope.orgId),
-      ownerValue: { orgId: scope.orgId },
+      row: (shared: RuleInsert) =>
+        ({ ...shared, orgId: scope.orgId }) satisfies typeof organization.$inferInsert,
       target: [
         organization.orgId,
         organization.selectorKind,
@@ -40,15 +45,16 @@ function config(scope: RuleScope) {
     }
   if (scope.level === 'user')
     return {
-      table: user as unknown as typeof deployment,
+      table: user satisfies SharedRuleTable,
       owner: eq(user.userId, scope.userId),
-      ownerValue: { userId: scope.userId },
+      row: (shared: RuleInsert) =>
+        ({ ...shared, userId: scope.userId }) satisfies typeof user.$inferInsert,
       target: [user.userId, user.selectorKind, user.selectorValue, user.channel],
     }
   return {
     table: deployment,
     owner: undefined,
-    ownerValue: {},
+    row: (shared: RuleInsert) => shared,
     target: [deployment.selectorKind, deployment.selectorValue, deployment.channel],
   }
 }
@@ -68,12 +74,7 @@ export async function listRules(db: Db, inputScope: RuleScope, inputQuery: ListQ
   const scope = parseRepositoryInput(scopeSchema, inputScope)
   const { table, owner } = config(scope)
   const { limit, cursor } = pageInput(inputQuery)
-  const seek =
-    cursor &&
-    or(
-      lt(table.createdAt, cursor.createdAt),
-      and(eq(table.createdAt, cursor.createdAt), lt(table.id, cursor.id)),
-    )
+  const seek = before(sql<number>`${table.createdAt}`, sql<string>`${table.id}`, cursor)
   const rows = await db
     .select()
     .from(table)
@@ -99,7 +100,7 @@ export async function putRule(
   )
     throw AppError.validation('Invalid rule')
   const audit = ruleAudit(inputAudit, scope, rule.id, 'notification.rule.set')
-  const { table, owner, ownerValue, target } = config(scope)
+  const { table, owner, row, target } = config(scope)
   const value = selectorValue(rule.selector)
   const natural = and(
     owner,
@@ -109,17 +110,18 @@ export async function putRule(
   )
   const mutation = db
     .insert(table)
-    .values({
-      id: rule.id,
-      selectorKind: rule.selector.kind,
-      selectorValue: value,
-      channel: rule.channel,
-      enabled: rule.enabled,
-      locked: rule.locked,
-      createdAt: now,
-      updatedAt: now,
-      ...ownerValue,
-    })
+    .values(
+      row({
+        id: rule.id,
+        selectorKind: rule.selector.kind,
+        selectorValue: value,
+        channel: rule.channel,
+        enabled: rule.enabled,
+        locked: rule.locked,
+        createdAt: now,
+        updatedAt: now,
+      }),
+    )
     .onConflictDoUpdate({
       target,
       set: { enabled: rule.enabled, locked: rule.locked, updatedAt: now },

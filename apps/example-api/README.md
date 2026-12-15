@@ -1,0 +1,51 @@
+# @kit/example-api
+
+This Worker API demonstrates kit composition; it is not a product template.
+See [start a product](../../docs/kit/playbooks/start-product.md#architecture-default--compose-do-not-clone).
+
+## Source map
+
+- `src/routes/` and `src/middleware/`: HTTP routes and guards.
+- `src/services/`, `src/repos/`, `src/db/`: services and persistence.
+- `src/flows-run/`, `src/jobs/`, `src/notifications-delivery/`: execution and delivery.
+- `src/lib/`, `src/messages/`, `src/seed/`, `src/test/`: helpers, messages, fixtures and tests.
+- `src/index.ts` and `src/app.ts`: entry and application composition.
+
+## Composition
+
+- Kit dependencies: `@kit/api-client`, `@kit/auth`, `@kit/comments`, `@kit/core`, `@kit/db`, `@kit/email`,
+  `@kit/flows`, `@kit/i18n`, `@kit/infer`, `@kit/notifications`, `@kit/storage`, `@kit/tasks`, `@kit/types`.
+  Live `infer` uses `@kit/infer` (`gatewayInferPort`); profile names are the granted model ids. Driver tests keep `inferMock`.
+- Example consumer: `apps/example-web`.
+- Organization representation uses stable App ID `example-api`. Applying migrations does not
+  enable it. The local demo seed creates an enabled row when none exists; reseeding preserves
+  any explicit disablement. Confirm and start use a personal session; explicit return shares
+  `/api/impersonation/stop`. Example reads do not renew inactivity.
+
+### Security-audit retention
+
+The Example Deployment keeps security-audit events and subject representation journal
+entries for the lifetime of its Deployment database. There is no separate journal expiry
+or scheduled deletion for either record set. Use synthetic data for the local demo and
+discard its database when the demo ends. Returning, signing out, leaving an Organization
+or disabling representation does not delete retained history. Products must document
+and implement their own Deployment's security-audit retention before opting in.
+
+## Local development
+
+- Configure `.dev.vars` first: see the [quickstart](../../README.md#quickstart).
+- Prepare local data: `bun run --filter @kit/example-api db:migrate`, then `bun run --filter @kit/example-api db:seed`.
+- Start locally without a Cloudflare account: `bun run --filter @kit/example-api dev`.
+  Workers AI is unavailable locally; inference calls fail with `CONFIG_INVALID` when not configured.
+- To use remote Workers AI, configure an AI Gateway and log in to Cloudflare, then run
+  `bun run --filter @kit/example-api dev:ai` instead.
+- To try representation, sign in as the seeded Staff Agent, open Members in Acme Client and
+  represent Team Owner. After returning, sign in as Team Owner to read the personal journal
+  in Settings. No hosted Deployment is opted in by the local seed.
+- Test: `bun run --filter @kit/example-api test`
+- Typecheck: `bun run --filter @kit/example-api typecheck`
+
+## Where to add
+
+- Routes: `src/routes/`; mount them in `src/app.ts`.
+- Tests: `src/test/` and colocated tests in `src/`.

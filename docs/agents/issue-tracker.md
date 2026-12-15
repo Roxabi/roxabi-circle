@@ -42,7 +42,7 @@ Reads use `gh`:
 
 ## Pull requests as a triage surface
 
-**PRs as a request surface: no.** A pull request is the landing surface, not an intake queue. Merge follows a current exact-head authorization receipt plus the maintained checks. The `reviewed` and `deps-automerge` labels are hints, not authorization. See [`docs/kit/testing.md`](../kit/testing.md) § *Merge residual* and [`docs/kit/ci-app-setup.md`](../kit/ci-app-setup.md).
+**PRs as a request surface: no.** A pull request is the landing surface, not an intake queue. Merge follows a current exact-head authorization receipt plus the maintained checks. The `reviewed` and `deps-automerge` labels are hints, not authorization. See [`docs/kit/testing.md`](../kit/testing/ops-model.md) § _Merge residual_ and [`docs/kit/ci-app-setup.md`](../kit/ci-app-setup.md).
 
 ## When a skill says "publish to the issue tracker"
 
@@ -56,26 +56,28 @@ Run `gh issue view <number> --comments`.
 
 ## Labels
 
-The triage vocabulary is exactly these seven labels (`reviewed`, `deps-automerge`, and type labels are separate,
+The triage vocabulary is exactly these eight labels (`reviewed`, `deps-automerge`, and type labels are separate,
 below). They are not authorization. `issue-triage` exits 1 on a label the repository does not carry, so a clone without them
 cannot be triaged. This table is the only list of their names and colours; create them once per
 repository (kit and every product). `size:` is the only source of the review tier — see
 [Tier](#tier).
 
-| Role | Label | Colour |
-|---|---|---|
-| Size / tier | `size:S` | `bfd4f2` |
-| Size / tier | `size:F-lite` | `fbca04` |
-| Size / tier | `size:F-full` | `d93f0b` |
-| Priority | `P0-critical` | `b60205` |
-| Priority | `P1-high` | `d93f0b` |
-| Priority | `P2-medium` | `fbca04` |
-| Priority | `P3-low` | `0e8a16` |
+| Role        | Label         | Colour   |
+| ----------- | ------------- | -------- |
+| Size / tier | `size:S`      | `bfd4f2` |
+| Size / tier | `size:M`      | `fbca04` |
+| Size / tier | `size:L`      | `d93f0b` |
+| Size / tier | `size:XL`     | `b60205` |
+| Priority    | `P0-critical` | `b60205` |
+| Priority    | `P1-high`     | `d93f0b` |
+| Priority    | `P2-medium`   | `fbca04` |
+| Priority    | `P3-low`      | `0e8a16` |
 
 ```bash
 gh label create 'size:S' --color bfd4f2 --force
-gh label create 'size:F-lite' --color fbca04 --force
-gh label create 'size:F-full' --color d93f0b --force
+gh label create 'size:M' --color fbca04 --force
+gh label create 'size:L' --color d93f0b --force
+gh label create 'size:XL' --color b60205 --force
 gh label create 'P0-critical' --color b60205 --force
 gh label create 'P1-high' --color d93f0b --force
 gh label create 'P2-medium' --color fbca04 --force
@@ -92,13 +94,24 @@ external tracker — is a product surface, not this vocabulary: never use it in 
 The `size:` label is the **only** source of the review tier τ. Do not infer τ from the diff size,
 the issue title, or a spec file.
 
-| Label | τ | What it costs |
-|---|---|---|
-| `size:S` | S | No SC→Test matrix in the PR body; no decision brief. |
-| `size:F-lite` | F-lite | SC→Test matrix required in the PR body; `/feature` writes a decision brief (what, why, chosen solution, pros, cons, rejected alternatives) into the issue before publishing. |
-| `size:F-full` | F-full | Same as F-lite, with the full review panel. |
+| Label     | τ   | κ    | What it costs                                                                                                                                                                                                                               |
+| --------- | --- | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `size:S`  | S   | 1–3  | No SC→Test matrix or decision brief. One independent reviewer, at most one round.                                                                                                                                                           |
+| `size:M`  | M   | 4–6  | SC→Test matrix in the PR body; native `/feature` writes the decision brief. One independent reviewer, at most two rounds.                                                                                                                   |
+| `size:L`  | L   | 7    | Same as M. One independent reviewer plus one targeted reviewer per affected risk axis: authentication and authorization, Organization isolation, migrations, and external effects (real sends, payments, production). At most three rounds. |
+| `size:XL` | XL  | 8–10 | Never implemented. Before any branch or worktree, split into child issues of at most L with `issue-triage create --parent "#N"`. The XL issue stays the parent and is never delivered itself.                                               |
 
-No `size:` label → τ = `F-lite`, and say so out loud: a silent default is the failure
+Review rules for all tiers:
+
+1. Review starts on the draft PR head, never on plans, slices, candidates, local diffs or claims before the PR exists. An open framing decision goes to the operator (`grilling`) or `codebase-design`, not a reviewer.
+2. The reviewer checks the diff against the issue's acceptance criteria, not the framing.
+3. A round is one full review of a head by the tier's reviewers, followed by its corrections.
+4. After corrections, the same reviewers run a closing check: read only the delta since the reviewed head, confirm every blocking finding is fixed, and bind their verdict to the new head. This is not a new round unless the delta leaves or introduces a blocking defect. Non-blocking remarks become known limits or follow-up issues, not another fix loop.
+5. Write a witness (falsifying) test only for a blocking finding that can occur in normal use.
+6. The round counter belongs to the PR; renaming or re-prefixing rounds does not reset it. At the tier's bound, the operator decides whether to redesign, split, abandon, or merge with an explicitly accepted and recorded risk exception.
+7. R-advisor, elon and R-architect run only when the operator explicitly asks.
+
+No `size:` label → τ = `M`, and say so out loud: a silent default is the failure
 `issue-triage` exists to prevent. The tier is derived from the body by the κ rubric in
 `issue-triage`; κ is advisory, the label is the record. A body edit that changes a κ input
 (scope, acceptance, unknowns) re-opens the tier: re-assert it with `issue-triage set`, or say in a
@@ -153,13 +166,13 @@ A `Blocked by:` line in the body is not a relation.
 
 Wayfinding labels are not triage vocabulary and never replace `size:` or priority:
 
-| Wayfinding label | Colour |
-|---|---|
-| `wayfinder:map` | `5319e7` |
-| `wayfinder:research` | `c5def5` |
-| `wayfinder:grilling` | `d4c5f9` |
+| Wayfinding label      | Colour   |
+| --------------------- | -------- |
+| `wayfinder:map`       | `5319e7` |
+| `wayfinder:research`  | `c5def5` |
+| `wayfinder:grilling`  | `d4c5f9` |
 | `wayfinder:prototype` | `fef2c0` |
-| `wayfinder:task` | `e4e669` |
+| `wayfinder:task`      | `e4e669` |
 
 ```bash
 gh label create 'wayfinder:map' --color 5319e7 --force
@@ -173,7 +186,7 @@ gh label create 'wayfinder:task' --color e4e669 --force
 
 A follow-up deferred out of issue A is a **sibling** of A under their shared parent, blocked-by A
 — never a child of A. This keeps the epic's fan-out flat instead of building a nested cascade.
-Planned decomposition (epic → phase) *is* parent/child; post-hoc deferral is not.
+Planned decomposition (epic → phase) _is_ parent/child; post-hoc deferral is not.
 
 Create that sibling through `issue-triage`, with `--parent` set to A's parent (omit it when A has
 none) and `--blocked-by` set to A. Never `--parent` A.

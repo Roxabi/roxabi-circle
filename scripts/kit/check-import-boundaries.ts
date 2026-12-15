@@ -8,40 +8,61 @@
  *   R4 example-web ↛ cloudflare:workers (and WORKER_BAR_IMPORTS)
  *   R5 non-SPA apps (example-api and apps/* except *-web) ↛ @kit/auth/react
  *       (SPA password forms: example-web and apps/*-web may import)
+ *   R6 hosted authority internals are private; the MCP shell imports the dispatch subpath only
+ *      test code (*.test.*, *.spec.*, *.test-support.*) may import hosted authority;
+ *      production code cannot import *.test-support.* (even with an exemption)
+ *      R6 follows exact and wildcard workspace package.json exports for test-support targets
+ *   R7 Package code, tests and fixtures included, names no Kit App by literal path
+ *      (`apps/<name>` of config/kit/zero-edit-zones.json); comments count, nothing exempts it
+ *   every rule reads each file under packages/ and apps/ that Git tracks, that HEAD holds or
+ *      that Git would track, whatever its directories are named; a listed directory link is
+ *      walked; a directory named like tool output or dependencies is never walked
  *   exemptions require reason; invalid config → exit 2
  *
- * Does NOT prove: runtime/DI purity, non-literal dynamic imports,
- * full tsconfig alias graph, product-owned graphs, R5 routes↛repos.
+ * Does NOT prove: runtime/DI purity, non-literal dynamic imports, App paths built at runtime
+ * (R7), full tsconfig alias graph, product-owned graphs, R5 routes↛repos, an untracked file that
+ * an ignore rule covers (nothing commits it), a directory link or submodule named like tool
+ * output or dependencies, or the directories so named inside one.
  *
  * Env: IMPORT_BOUNDARY_ROOT — override monorepo root (self-test harness).
- * Exit: 0 clean · 1 violations · 2 bad exemptions config
+ * Exit: 0 clean · 1 violations · 2 bad exemptions config, zones or file listing (no Git work
+ * tree, or a root below the top of one)
  */
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
-import { dirname, join, normalize, relative, resolve, sep } from 'node:path'
+import {
+  existsSync,
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  type Stats,
+  statSync,
+} from 'node:fs'
+import { basename, dirname, join, normalize, posix, relative, resolve, sep } from 'node:path'
+import { checkoutInventory, gitOutput, isOverlayLive } from './lib/checkout-ls-files.ts'
+import { kitAppNames, LEFTOVER_DIRECTORIES } from './lib/kit-apps'
+
+const NOT_SOURCE_DIRS = new Set(['.git', ...LEFTOVER_DIRECTORIES])
 
 // Harness override for self-test temp trees (scripts run outside Turbo task graph).
 const ROOT = resolve(process.env.IMPORT_BOUNDARY_ROOT ?? join(import.meta.dirname, '../..'))
 
 const SOURCE_EXT = new Set(['.ts', '.tsx', '.js', '.mjs', '.cts', '.mts'])
-const SKIP_DIRS = new Set([
-  'node_modules',
-  'dist',
-  '.wrangler',
-  'coverage',
-  '.git',
-  '.turbo',
-  'build',
-])
+// R7 also reads the helpers a Package test can load (ADR-0027 D9).
+const CODE_EXT = new Set([...SOURCE_EXT, '.cjs', '.jsx'])
+// A network URL names no checkout file; a `file:` URL is read as the path it holds. A bounded
+// scheme keeps the scan linear on long lines.
+const NETWORK_URL = /\b(?!file:)[a-z][a-z0-9+.-]{0,31}:\/\/[^\s'"`]*/gi
 
 /** Bare specifiers forbidden under apps/example-web (R4). */
 const WORKER_BAR_IMPORTS = new Set(['cloudflare:workers', 'cloudflare:email'])
 
 const KIT_EXEMPTIONS_REL = join('config', 'kit', 'import-boundary-exemptions.txt')
 const PRODUCT_EXEMPTIONS_REL = join('config', 'product', 'import-boundary-exemptions.txt')
+const ZONES_REL = join('config', 'kit', 'zero-edit-zones.json')
 
 type Zone = 'package' | 'example-web' | 'example-api' | 'other-app' | 'outside'
 
-type WorkspaceEntry = { name: string; absDir: string; zone: Zone }
+type WorkspaceEntry = { name: string; absDir: string; zone: Zone; exports: unknown }
 
 type ImportHit = {
   file: string
@@ -59,32 +80,99 @@ function isSourceFile(name: string): boolean {
   return SOURCE_EXT.has(name.slice(dot))
 }
 
-function walkSources(dir: string, out: string[]): void {
-  if (!existsSync(dir)) return
-  let entries: string[]
+/** R7 reads every Package code file: a test or fixture may not reach an omittable Kit App either. */
+function isCodeFile(name: string): boolean {
+  const dot = name.lastIndexOf('.')
+  return dot >= 0 && CODE_EXT.has(name.slice(dot))
+}
+
+/**
+ * The files every rule reads: each one under `packages/` and `apps/` that Git tracks, that HEAD
+ * holds (a staged removal is not pushed) or that Git would track, whatever its directories are
+ * named. Generated output is what the ignore rules keep untracked; a tracked file is source even
+ * under an ignored name. Git runs with the gate's environment, as the other gate scanners do
+ * (`gateEnv` keeps the checkout's Git config).
+ */
+async function checkoutFiles(root: string): Promise<{ files: string[] } | { error: string }> {
   try {
-    entries = readdirSync(dir)
-  } catch {
-    return
-  }
-  for (const ent of entries) {
-    if (SKIP_DIRS.has(ent)) continue
-    const abs = join(dir, ent)
-    let st: ReturnType<typeof statSync>
-    try {
-      st = statSync(abs)
-    } catch {
-      continue
+    const prefix = gitOutput(root, 'git', process.env, ['rev-parse', '--show-prefix']).toString()
+    if (prefix.trim()) return { error: `${root} is not the top of its Git work tree` }
+    const files = new Set<string>()
+    for (const entry of await checkoutInventory(root, {
+      untracked: true,
+      pathspecs: ['packages', 'apps'],
+    })) {
+      if (isOverlayLive(entry)) addListed(join(root, entry.path), files)
     }
-    if (st.isDirectory()) walkSources(abs, out)
-    else if (st.isFile() && isSourceFile(ent)) out.push(abs)
+    return { files: [...files] }
+  } catch (error) {
+    return { error: (error as Error).message }
   }
 }
 
-function loadPackageName(pkgJsonPath: string): string | null {
+/** Walk live directory links and submodules, excluding tool output. */
+function addListed(abs: string, files: Set<string>): void {
+  let st: Stats
+  let isFile: boolean
   try {
-    const raw = JSON.parse(readFileSync(pkgJsonPath, 'utf8')) as { name?: string }
-    return typeof raw.name === 'string' && raw.name.length > 0 ? raw.name : null
+    const disk = lstatSync(abs)
+    st = disk.isSymbolicLink() ? statSync(abs) : disk
+    isFile = st.isFile()
+  } catch {
+    return
+  }
+  if (isFile) files.add(abs)
+  if (!st.isDirectory() || NOT_SOURCE_DIRS.has(basename(abs))) return
+  let entries: string[]
+  try {
+    entries = readdirSync(abs)
+  } catch {
+    return
+  }
+  for (const ent of entries) addListed(join(abs, ent), files)
+}
+
+/**
+ * R7: a literal path into `apps/<kit app>` (ADR-0027 D9): after normalization it starts at the Kit
+ * root, directly, after `/` or `../` steps, or after the checkout's absolute path. So `apps//x`,
+ * `apps/./x`, `apps/y/../x` and `../../apps/x` name `apps/x`; a network URL or a Package-local
+ * `./fixtures/apps/x` does not. Lexical: a path built at runtime or escaped escapes it.
+ */
+function kitAppPathViolations(root: string, kitApps: string[], listed: string[]): Violation[] {
+  const names = kitApps.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')
+  const kitApp = new RegExp(`^(?:/|(?:\\.\\./)*)(apps/(?:${names}))(?:/|$)`)
+  const checkout = `${realpathSync(root).split(sep).join('/')}/`
+  const kitAppIn = (text: string): string | undefined => {
+    for (const [run] of text.replace(NETWORK_URL, ' ').matchAll(/[\w./-]+/g)) {
+      if (!run.includes('apps/')) continue
+      const path = posix.normalize(run)
+      const hit = kitApp.exec(path.startsWith(checkout) ? path.slice(checkout.length) : path)?.[1]
+      if (hit) return hit
+    }
+  }
+  const violations: Violation[] = []
+  for (const abs of listed) {
+    const file = relPosix(root, abs)
+    if (!(file.startsWith('packages/') && isCodeFile(basename(abs)))) continue
+    readFileSync(abs, 'utf8')
+      .split('\n')
+      .forEach((text, i) => {
+        const hit = kitAppIn(text)
+        if (hit) violations.push({ file, line: i + 1, specifier: hit, rule: 'R7' })
+      })
+  }
+  return violations
+}
+
+function loadPackageManifest(pkgJsonPath: string): { name: string; exports: unknown } | null {
+  try {
+    const raw = JSON.parse(readFileSync(pkgJsonPath, 'utf8')) as {
+      name?: unknown
+      exports?: unknown
+    }
+    return typeof raw?.name === 'string' && raw.name.length > 0
+      ? { name: raw.name, exports: raw.exports }
+      : null
   } catch {
     return null
   }
@@ -104,8 +192,8 @@ function pushWorkspaceDirs(
   for (const dir of readdirSync(parent)) {
     const absDir = join(parent, dir)
     if (!statSync(absDir).isDirectory()) continue
-    const name = loadPackageName(join(absDir, 'package.json'))
-    if (name) entries.push({ name, absDir, zone: zoneOf(dir) })
+    const manifest = loadPackageManifest(join(absDir, 'package.json'))
+    if (manifest) entries.push({ ...manifest, absDir, zone: zoneOf(dir) })
   }
 }
 
@@ -242,7 +330,7 @@ function extractImports(content: string, file: string): ImportHit[] {
   const lines = scan.split('\n')
   const pushOnLine = (line: string, lineNo: number, re: RegExp) => {
     re.lastIndex = 0
-    for (;;) {
+    while (true) {
       const m = re.exec(line)
       if (m === null) break
       if (isInsideQuotes(line, m.index)) continue
@@ -428,6 +516,81 @@ function resolvedAbsTarget(resolved: ResolveResult): string | null {
   return null
 }
 
+const R6_TEST_IMPORTER = /\.(?:test|spec|test-support)\.[cm]?[jt]sx?$/
+const R6_TEST_SUPPORT_TARGET = /\.test-support(?:\.[cm]?[jt]sx?)?$/
+
+function hasTestSupportTarget(target: unknown, match?: string): boolean {
+  if (typeof target === 'string') {
+    return R6_TEST_SUPPORT_TARGET.test(
+      match === undefined ? target : target.replaceAll('*', () => match),
+    )
+  }
+  if (target === null || typeof target !== 'object') return false
+  return Object.values(target).some((value) => hasTestSupportTarget(value, match))
+}
+
+function patternExportsTestSupport(map: Record<string, unknown>, subpath: string): boolean {
+  let bestKey = ''
+  let bestStar = -1
+  for (const key in map) {
+    if (!key.startsWith('./')) continue
+    const star = key.indexOf('*')
+    if (star < 0 || key.indexOf('*', star + 1) !== -1 || subpath.length < key.length) continue
+    // Node prefers the longest prefix, then the longest key (most specific suffix).
+    if (star < bestStar || (star === bestStar && key.length <= bestKey.length)) continue
+    if (!(subpath.startsWith(key.slice(0, star)) && subpath.endsWith(key.slice(star + 1)))) continue
+    bestKey = key
+    bestStar = star
+  }
+  if (bestStar === -1) return false
+  const suffixLength = bestKey.length - bestStar - 1
+  const match = subpath.slice(bestStar, subpath.length - suffixLength)
+  return hasTestSupportTarget(map[bestKey], match)
+}
+
+function workspaceExportsTestSupport(entry: WorkspaceEntry, specBare: string): boolean {
+  const subpath = `.${specBare.slice(entry.name.length)}`
+  const exports = entry.exports
+  if (exports !== null && typeof exports === 'object' && !Array.isArray(exports)) {
+    const map = exports as Record<string, unknown>
+    if (Object.hasOwn(map, subpath)) return hasTestSupportTarget(map[subpath])
+    if (subpath !== '.') return patternExportsTestSupport(map, subpath)
+    if (Object.keys(map).some((key) => key.startsWith('.'))) return false
+  }
+  // A string or a condition-only object is shorthand for the root export.
+  return subpath === '.' && hasTestSupportTarget(exports)
+}
+
+function hostedAuthorityViolation(
+  hit: ImportHit,
+  specBare: string,
+  resolved: ResolveResult,
+  root: string,
+): Violation | null {
+  if (R6_TEST_IMPORTER.test(hit.file)) return null
+  const absTarget = resolvedAbsTarget(resolved)
+  const dispatchPackage =
+    specBare === '@kit/auth/hosted-dispatch' || specBare.startsWith('@kit/auth/hosted-dispatch/')
+  const target = absTarget && stripSpecifierSuffix(relPosix(root, absTarget))
+  if (
+    (target && R6_TEST_SUPPORT_TARGET.test(target)) ||
+    (resolved.kind === 'workspace' && workspaceExportsTestSupport(resolved.entry, specBare))
+  )
+    return { ...hit, rule: 'R6' }
+  const internal =
+    target &&
+    /^packages\/auth\/src\/(?:request\/(?:hosted-dispatch|hosted-routes|request-authorization)|snapshot(?:\/hosted-principal)?)(?:\.[cm]?[jt]s)?$/.test(
+      target,
+    )
+  if (!(dispatchPackage || internal)) return null
+  if (
+    hit.file.startsWith('packages/auth/src/') ||
+    (dispatchPackage && hit.file.startsWith('packages/mcp/src/hosted/'))
+  )
+    return null
+  return { ...hit, rule: 'R6' }
+}
+
 function classify(
   hit: ImportHit,
   importerZone: Zone,
@@ -436,6 +599,8 @@ function classify(
   workspace: WorkspaceEntry[],
 ): Violation | null {
   const specBare = stripSpecifierSuffix(hit.specifier)
+  const hosted = hostedAuthorityViolation(hit, specBare, resolved, root)
+  if (hosted) return hosted
   if (importerZone === 'example-web' && WORKER_BAR_IMPORTS.has(specBare)) {
     return { ...hit, rule: 'R4' }
   }
@@ -453,52 +618,83 @@ function classify(
   return null
 }
 
-export function scanRoot(root: string = ROOT): {
-  violations: Violation[]
-  exemptionErrors: string[]
-  filesScanned: number
-} {
-  const workspace = loadWorkspaceMap(root)
-  const exemptions = loadExemptions(root)
-  if (!exemptions.ok) {
-    return { violations: [], exemptionErrors: exemptions.errors, filesScanned: 0 }
+function fileImportViolations(
+  abs: string,
+  root: string,
+  workspace: WorkspaceEntry[],
+  exempt: Set<string>,
+): Violation[] {
+  const importerZone = zoneOfPath(abs, root)
+  if (importerZone === 'outside') return []
+  let content: string
+  try {
+    content = readFileSync(abs, 'utf8')
+  } catch {
+    return []
   }
-
-  const files: string[] = []
-  walkSources(join(root, 'packages'), files)
-  walkSources(join(root, 'apps'), files)
-
+  const rel = relPosix(root, abs)
   const violations: Violation[] = []
-
-  for (const abs of files) {
-    const rel = relPosix(root, abs)
-    if (exemptions.paths.has(rel)) continue
-
-    const importerZone = zoneOfPath(abs, root)
-    if (importerZone === 'outside') continue
-
-    let content: string
-    try {
-      content = readFileSync(abs, 'utf8')
-    } catch {
-      continue
-    }
-
-    for (const hit of extractImports(content, rel)) {
-      const resolved = resolveSpecifier(hit.specifier, abs, workspace)
-      const v = classify(hit, importerZone, resolved, root, workspace)
-      if (v) violations.push(v)
-    }
+  for (const hit of extractImports(content, rel)) {
+    const resolved = resolveSpecifier(hit.specifier, abs, workspace)
+    const v = classify(hit, importerZone, resolved, root, workspace)
+    if (v && (v.rule === 'R6' || !exempt.has(rel))) violations.push(v)
   }
-
-  return { violations, exemptionErrors: [], filesScanned: files.length }
+  return violations
 }
 
-function main(): void {
+type ScanResult = {
+  violations: Violation[]
+  exemptionErrors: string[]
+  zonesError: string | null
+  listError: string | null
+  filesScanned: number
+}
+
+export async function scanRoot(root: string = ROOT): Promise<ScanResult> {
+  const none: ScanResult = {
+    violations: [],
+    exemptionErrors: [],
+    zonesError: null,
+    listError: null,
+    filesScanned: 0,
+  }
+  let kitApps: string[]
+  try {
+    kitApps = kitAppNames(join(root, ZONES_REL))
+  } catch (e) {
+    return { ...none, zonesError: `${ZONES_REL}: ${e instanceof Error ? e.message : String(e)}` }
+  }
+  const workspace = loadWorkspaceMap(root)
+  const exemptions = loadExemptions(root)
+  if (!exemptions.ok) return { ...none, exemptionErrors: exemptions.errors }
+  const listed = await checkoutFiles(root)
+  if ('error' in listed) return { ...none, listError: listed.error }
+
+  const files = listed.files.filter((abs) => isSourceFile(basename(abs)))
+  const violations = kitAppPathViolations(root, kitApps, listed.files)
+  for (const abs of files)
+    violations.push(...fileImportViolations(abs, root, workspace, exemptions.paths))
+
+  return { ...none, violations, filesScanned: files.length }
+}
+
+async function main(): Promise<void> {
   const started = performance.now()
   console.log(`import-boundary — root=${ROOT}`)
 
-  const { violations, exemptionErrors, filesScanned } = scanRoot(ROOT)
+  const { violations, exemptionErrors, zonesError, listError, filesScanned } = await scanRoot(ROOT)
+
+  if (zonesError) {
+    console.error(`CONFIG: ${zonesError}`)
+    console.error('\nimport-boundary: R7 cannot name the Kit Apps (exit 2)')
+    process.exit(2)
+  }
+
+  if (listError) {
+    console.error(`CONFIG: ${listError}`)
+    console.error('\nimport-boundary: cannot list the checkout files (exit 2)')
+    process.exit(2)
+  }
 
   if (exemptionErrors.length > 0) {
     for (const e of exemptionErrors) console.error(`CONFIG: ${e}`)
@@ -529,5 +725,5 @@ function main(): void {
 }
 
 if (import.meta.main) {
-  main()
+  await main()
 }

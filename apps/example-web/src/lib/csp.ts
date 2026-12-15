@@ -11,19 +11,21 @@ export function spaConnectSrc(apiBase: string | undefined): string[] {
   return connect
 }
 
-/** HTTP CSP. Do not put `ws:`/`wss:` here — same-origin HMR is `'self'`; blanket WS is a prod hole. */
-export function buildSpaCsp(apiBase: string | undefined): string {
-  const connect = spaConnectSrc(apiBase).join(' ')
-  return [
+/** CSP for both delivery mechanisms. Keep blanket ws: and wss: out of the production policy. */
+export function buildSpaCsp(apiBase: string | undefined) {
+  const sources = spaConnectSrc(apiBase).join(' ')
+  const meta = [
     "default-src 'self'",
     "script-src 'self'",
     "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data:",
+    `img-src ${sources} data:`,
+    `media-src ${sources}`,
     "font-src 'self'",
-    `connect-src ${connect}`,
-    "frame-ancestors 'none'",
+    `connect-src ${sources}`,
     "base-uri 'self'",
     "form-action 'self'",
     "object-src 'none'",
   ].join('; ')
+  // Browsers reject frame-ancestors in a meta element; enforce it in the HTTP response.
+  return { meta, header: `${meta}; frame-ancestors 'none'` }
 }

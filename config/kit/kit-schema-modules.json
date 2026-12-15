@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "source_root": "apps/example-api/migrations",
+  "source_root": "packages/db/kit-schema",
   "modules": [
     {
       "id": "init",
@@ -133,6 +133,102 @@
       "file": "0024_impersonation.sql",
       "set": "core",
       "kitSha256": "6ff6a4e5ee69496fe6f0d535f87965b30b5dd9a78c13356ec8d2f975ee29faf3"
+    },
+    {
+      "id": "account_state",
+      "file": "0025_account_state.sql",
+      "set": "core",
+      "kitSha256": "85a6504ee9df48a7cc438ff77d3027f794f9ac3e6059c75af97f6953ef82659c"
+    },
+    {
+      "id": "api_keys_scopes",
+      "file": "0026_api_keys_scopes.sql",
+      "set": "core",
+      "kitSha256": "5f027ff014888d093632763f4aa61c2597cff85849b6ee753ac51a4baddfea94"
+    },
+    {
+      "id": "better_auth_oidc_provider",
+      "file": "0027_better_auth_oidc_provider.sql",
+      "set": "oidc_provider",
+      "kitSha256": "c2faba31520094e0ca6f851fbd7b0108a797001389ca3ae73f49121799976a60"
+    },
+    {
+      "id": "better_auth_oidc_fresh_login",
+      "file": "0028_better_auth_oidc_fresh_login.sql",
+      "set": "oidc_provider",
+      "kitSha256": "f1264c7f7172dd7f0829b409621e32300594ff856938266c5b3c6e900f510e38"
+    },
+    {
+      "id": "credential_generation",
+      "file": "0029_credential_generation.sql",
+      "set": "core",
+      "kitSha256": "ec2882a1615deb00d502c8692c11ff3b810f644f773f576ff7fbd62b01119419"
+    },
+    {
+      "id": "slack",
+      "file": "0030_slack.sql",
+      "set": "slack",
+      "kitSha256": "37f40865348ac49993d10c77f5627d6bc890333e345dd0f6cd44c59349440f2a"
+    },
+    {
+      "id": "notification_retry_deadline",
+      "file": "0031_notification_retry_deadline.sql",
+      "set": "notifications",
+      "kitSha256": "c8f7a9bd1666084750b151b07e1189dc369eb5246f60a447548b487a5741bed9"
+    },
+    {
+      "id": "session_credential_generation",
+      "file": "0032_session_credential_generation.sql",
+      "set": "core",
+      "kitSha256": "428950ddaa231f9932430243755399022af1e1e95cc185dd6083bb5c6b2c57a6"
+    },
+    {
+      "id": "organization_representation",
+      "file": "0033_organization_representation.sql",
+      "set": "core",
+      "kitSha256": "61a79390b19f49c6d961870a17f37b0183c403e7460925f0b7f9e212e5e60aa1"
+    },
+    {
+      "id": "organization_representation_confirmation",
+      "file": "0034_organization_representation_confirmation.sql",
+      "set": "core",
+      "kitSha256": "1bb0a8ad10b4d6a7fa191a535277bcb0695fea83d02d343fa9b896b1f796ff7f"
+    },
+    {
+      "id": "otel",
+      "file": "0035_otel.sql",
+      "set": "otel",
+      "kitSha256": "23f97be6ffc7d3ab620c2f721a4c98cf0e66674d2793d35fbafcc8f8aeb97b64"
+    },
+    {
+      "id": "login_addresses",
+      "file": "0036_login_addresses.sql",
+      "set": "login_addresses",
+      "kitSha256": "1c53dc07d20419739aa35759d4e9623b03a92240b614be234edaf1a2225cc08c"
+    },
+    {
+      "id": "login_address_requests",
+      "file": "0037_login_address_requests.sql",
+      "set": "login_addresses",
+      "kitSha256": "9ae31643b6ce2802bd9a92463e5462ec84a6bb55d7a3e7e4a41424b96768a600"
+    },
+    {
+      "id": "instruction_history",
+      "file": "0038_instruction_history.sql",
+      "set": "instructions",
+      "kitSha256": "01dafd6ec152268692e2b856fbc8fc3080ee2825f7d6ccea074b1f0935a8f869"
+    },
+    {
+      "id": "instruction_trials",
+      "file": "0039_instruction_trials.sql",
+      "set": "instructions",
+      "kitSha256": "1ccc61ffc5b353ff841c31e2120f1c543783d4448b84c2b06ebcd3d65dcca8b5"
+    },
+    {
+      "id": "instruction_selection",
+      "file": "0040_instruction_selection.sql",
+      "set": "instructions",
+      "kitSha256": "2958bdf159bd0d2e58cf3bc828b2d44ab1eac79646f7a97a3f166126487e1252"
     }
   ]
 }

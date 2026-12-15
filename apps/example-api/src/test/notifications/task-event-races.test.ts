@@ -1,13 +1,13 @@
+import { upsertOrgModule } from '@kit/auth/repos/platform-modules'
 import { kitNotificationDeliveries, kitNotifications } from '@kit/notifications/schema'
+import * as tasksRepo from '@kit/tasks/repos'
 import { eq } from 'drizzle-orm'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { upsertOrgModule } from '../../repos/platform-modules'
-import * as tasksRepo from '../../repos/tasks'
 import { notifyTaskMutation } from '../../services/notifications/task-producer'
 import { createTaskNotificationService } from '../../services/notifications/task-service'
 import { recordTaskLinkMutation, recordTaskMutation } from '../../services/task-audit'
 import { createRecordingNotificationRuntime } from '../notification-runtime'
-import { createNotificationFixture, type NotificationFixture } from './fixture'
+import { createNotificationFixture, type NotificationFixture } from './fixture.test-support'
 
 let f: NotificationFixture
 const orgId = 'org_acme'

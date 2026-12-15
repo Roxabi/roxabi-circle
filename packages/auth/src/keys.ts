@@ -31,9 +31,13 @@ export function generateApiKey(): string {
   return `sk_${body}`
 }
 
+export function hasApiKeyFormat(plaintext: string): boolean {
+  return plaintext.startsWith('sk_') && plaintext.length >= 12
+}
+
 /** Stable prefix for DB index lookup (not secret enough alone — always pair with hash). */
 export function apiKeyPrefix(plaintext: string): string {
-  if (!plaintext.startsWith('sk_') || plaintext.length < 12) {
+  if (!hasApiKeyFormat(plaintext)) {
     throw new Error('invalid api key format for prefix')
   }
   return plaintext.slice(0, 12)
@@ -41,8 +45,14 @@ export function apiKeyPrefix(plaintext: string): string {
 
 export function parseBearer(header: string | null | undefined): string | null {
   if (!header) return null
-  const m = /^Bearer\s+(.+)$/i.exec(header.trim())
+  // The token starts at its first non-space character, so the match cannot backtrack (linear time).
+  const m = /^Bearer\s+(\S.*)$/i.exec(header.trim())
   return m?.[1]?.trim() || null
+}
+
+/** A Bearer in the Kit's key namespace; any other Bearer token is not a Kit credential. */
+export function hasKitKeyBearer(header: string | null | undefined): boolean {
+  return parseBearer(header)?.startsWith('sk_') === true
 }
 
 /**

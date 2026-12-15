@@ -9,24 +9,33 @@ import {
   type ModuleOp,
   ORG_ROLE_KEYS,
   type OrgRoleKey,
-  systemRoleGrantSeed,
+  systemRoleDefaultAccess,
 } from '@kit/auth'
+import * as orgRolesRepo from '@kit/auth/repos/org-roles'
+import * as orgsRepo from '@kit/auth/repos/orgs'
 import { AppError } from '@kit/core'
 import { FLOWS_MODULE_ID } from '@kit/flows'
 import type { DrizzleD1Database } from 'drizzle-orm/d1'
 import type { schema } from '../db/schema'
 import { isKitModuleId, KIT_MODULE_IDS } from '../lib/kit-modules'
-import * as orgRolesRepo from '../repos/org-roles'
-import * as orgsRepo from '../repos/orgs'
 import * as platformModulesService from './platform-modules'
 
 type Db = DrizzleD1Database<typeof schema>
 
-const SYSTEM_ROLE_NAMES: Record<OrgRoleKey, string> = {
-  owner: 'Owner',
-  admin: 'Admin',
-  member: 'Member',
-  reader: 'Reader',
+export const systemRoleDefaults = {
+  names: {
+    owner: 'Owner',
+    admin: 'Admin',
+    member: 'Member',
+    reader: 'Reader',
+  },
+  moduleIds: KIT_MODULE_IDS,
+  access(roleKey: OrgRoleKey, moduleId: string): ModuleAccess {
+    if (moduleId === FLOWS_MODULE_ID) {
+      return roleKey === 'owner' || roleKey === 'admin' ? 'write' : 'disabled'
+    }
+    return systemRoleDefaultAccess(roleKey)
+  },
 }
 
 function newRoleId(): string {
@@ -42,19 +51,9 @@ function slugRoleKey(input: string): string {
     .slice(0, 48)
 }
 
-/**
- * Idempotent seed: create missing system roles + missing grants only.
- * Does **not** re-upsert existing grants (avoids hot-path write amplification).
- */
+/** Explicit provisioning only: create missing system roles and grants without changing existing ones. */
 export async function ensureSystemRoles(db: Db, organizationId: string): Promise<void> {
   const now = Date.now()
-  // V0: FLOWS_ADMIN_ROLES (owner|admin) only — do not auto-write for member/reader (Roxabi/roxabi-boilerplate-cf#29 review).
-  const seed = systemRoleGrantSeed(KIT_MODULE_IDS).map((row) => {
-    if (row.moduleId !== FLOWS_MODULE_ID) return row
-    if (row.roleKey === 'owner' || row.roleKey === 'admin')
-      return { ...row, access: 'write' as const }
-    return { ...row, access: 'disabled' as const }
-  })
   for (const roleKey of ORG_ROLE_KEYS) {
     let role = await orgRolesRepo.findRoleByKey(db, organizationId, roleKey)
     if (!role) {
@@ -63,7 +62,7 @@ export async function ensureSystemRoles(db: Db, organizationId: string): Promise
         id,
         organizationId,
         key: roleKey,
-        name: SYSTEM_ROLE_NAMES[roleKey],
+        name: systemRoleDefaults.names[roleKey],
         isSystem: true,
         createdAt: now,
       })
@@ -72,24 +71,19 @@ export async function ensureSystemRoles(db: Db, organizationId: string): Promise
     if (!role) continue
     const existing = await orgRolesRepo.listGrantsForRole(db, role.id)
     const have = new Set(existing.map((g) => g.moduleId))
-    for (const row of seed.filter((s) => s.roleKey === roleKey)) {
-      if (have.has(row.moduleId)) continue
+    for (const moduleId of systemRoleDefaults.moduleIds) {
+      if (have.has(moduleId)) continue
       await orgRolesRepo.upsertGrant(db, {
         organizationId,
         roleId: role.id,
-        moduleId: row.moduleId,
-        access: row.access,
+        moduleId,
+        access: systemRoleDefaults.access(roleKey, moduleId),
       })
     }
   }
 }
 
-export async function listRolesWithGrants(
-  db: Db,
-  organizationId: string,
-  options?: { readOnly?: boolean },
-) {
-  if (!options?.readOnly) await ensureSystemRoles(db, organizationId)
+export async function listRolesWithGrants(db: Db, organizationId: string) {
   const roles = await orgRolesRepo.listRolesForOrg(db, organizationId)
   const grants = await orgRolesRepo.listGrantsForRoles(
     db,
@@ -123,7 +117,6 @@ export async function createCustomRole(
     actorRoleKey: string
   },
 ) {
-  await ensureSystemRoles(db, input.organizationId)
   const key = slugRoleKey(input.key)
   if (!key || isOrgRoleKey(key)) {
     throw AppError.fieldErrors('Invalid custom role key', {
@@ -193,7 +186,6 @@ export async function setRoleGrant(
     actorRoleKey: string
   },
 ) {
-  await ensureSystemRoles(db, input.organizationId)
   const role = await orgRolesRepo.findRoleById(db, input.organizationId, input.roleId)
   if (!role) throw AppError.notFound('Role not found')
   if (role.isSystem) throw AppError.forbidden('System role grants are immutable')
@@ -249,7 +241,6 @@ async function grantsMapForRoleKey(
   organizationId: string,
   roleKey: string,
 ): Promise<Map<string, ModuleAccess>> {
-  await ensureSystemRoles(db, organizationId)
   const role = await orgRolesRepo.findRoleByKey(db, organizationId, roleKey)
   const map = new Map<string, ModuleAccess>()
   if (!role) return map
@@ -260,10 +251,7 @@ async function grantsMapForRoleKey(
   return map
 }
 
-/**
- * Single runtime resolver for module ops (Phase B).
- * platform.available ∧ org.enabled ∧ grant access.
- */
+/** Standalone Module policy check for callers outside a Kit request guard. */
 export async function resolveModuleAccess(
   db: Db,
   input: {
@@ -271,12 +259,8 @@ export async function resolveModuleAccess(
     roleKey: string | undefined
     moduleId: string
     op: ModuleOp
-    /** Super admin break-glass already decided at middleware. */
-    orgBypass?: boolean
-    readOnly?: boolean
   },
 ): Promise<boolean> {
-  if (input.orgBypass) return true
   if (!input.roleKey) return false
   if (!isKitModuleId(input.moduleId)) return false
 
@@ -287,7 +271,6 @@ export async function resolveModuleAccess(
   )
   if (!platformOk) return false
 
-  if (!input.readOnly) await ensureSystemRoles(db, input.organizationId)
   const role = await orgRolesRepo.findRoleByKey(db, input.organizationId, input.roleKey)
   if (!role) return false
   const grants = await orgRolesRepo.listGrantsForRole(db, role.id)
@@ -308,7 +291,6 @@ export async function assertAssignableRole(
   roleKey: string,
   actorRoleKey: string,
 ): Promise<void> {
-  await ensureSystemRoles(db, organizationId)
   const roles = await orgRolesRepo.listRolesForOrg(db, organizationId)
   const custom = roles.filter((r) => !r.isSystem).map((r) => r.key)
   if (!isAssignableRoleKey(roleKey, custom)) {

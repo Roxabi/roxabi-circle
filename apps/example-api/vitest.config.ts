@@ -1,6 +1,7 @@
 import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vitest/config'
 import { makeCoverage } from '../../packages/config/vitest-coverage.mts'
+import { ciMaxWorkers } from '../../packages/config/vitest-workers.mts'
 
 export default defineConfig({
   resolve: {
@@ -14,8 +15,9 @@ export default defineConfig({
     },
   },
   test: {
-    maxWorkers: process.env.CI ? '100%' : undefined,
+    maxWorkers: ciMaxWorkers,
     environment: 'node',
+    globalSetup: ['./src/test/seed-snapshots.setup.ts'],
     include: ['src/**/*.test.ts', 'src/**/*.test.tsx'],
     // Backend kit bar — keep high; raise further when adding domains.
     coverage: makeCoverage('example-api', {

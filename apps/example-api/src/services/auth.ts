@@ -1,17 +1,31 @@
-import { apiKeyPrefix, generateApiKey, hashApiKey } from '@kit/auth'
-
+import {
+  type ApiKeyScope,
+  type ApiKeySurface,
+  apiKeyPrefix,
+  encodeApiKeyScopes,
+  generateApiKey,
+  hashApiKey,
+  parseApiKeyScopes,
+  parseApiKeySurfaces,
+} from '@kit/auth'
+import * as keysRepo from '@kit/auth/repos/keys'
 import { AppError } from '@kit/core'
 import type { DrizzleD1Database } from 'drizzle-orm/d1'
 import type { schema } from '../db/schema'
-import * as keysRepo from '../repos/keys'
-import { DEMO_EMAIL, DEMO_EMAIL_B, DEMO_PASSWORD, DEMO_PASSWORD_B } from '../seed/demo-data'
+import { DEMO_EMAIL, DEMO_EMAIL_B, DEMO_PASSWORD } from '../seed/demo-data'
 
 type Db = DrizzleD1Database<typeof schema>
+
+// The Example's default for new keys; a Product picks its own. REST-only preserves today's
+// behavior and gives no MCP access.
+const NEW_KEY_SURFACES: readonly ApiKeySurface[] = ['rest']
 
 export async function mintApiKey(
   db: Db,
   subject: string,
-  opts?: {
+  opts: {
+    scopes: ApiKeyScope[]
+    surfaces?: readonly ApiKeySurface[]
     name?: string
     expiresAt?: number | null
     ttlMs?: number
@@ -25,14 +39,40 @@ export async function mintApiKey(
      */
     organizationId?: string | null
   },
-): Promise<{ id: string; key: string; keyPrefix: string; organizationId: string }> {
-  const organizationId = opts?.organizationId?.trim() || null
+): Promise<{
+  id: string
+  key: string
+  keyPrefix: string
+  organizationId: string
+  surfaces: ApiKeySurface[]
+}> {
+  if (
+    !Array.isArray(opts?.scopes) ||
+    opts.scopes.length === 0 ||
+    opts.scopes.some((scope) => scope !== 'read' && scope !== 'write' && scope !== 'admin')
+  ) {
+    throw AppError.fieldErrors('scopes must contain at least one valid scope', {
+      scopes: ['At least one valid scope is required'],
+    })
+  }
+  const surfaces = opts.surfaces ?? NEW_KEY_SURFACES
+  if (
+    !Array.isArray(surfaces) ||
+    surfaces.length === 0 ||
+    surfaces.some((surface) => surface !== 'rest' && surface !== 'mcp')
+  ) {
+    throw AppError.fieldErrors('surfaces must contain at least one valid surface', {
+      surfaces: ['At least one valid surface is required'],
+    })
+  }
+  const effectiveSurfaces = [...new Set(surfaces)]
+  const organizationId = opts?.organizationId
   if (!organizationId) {
     throw AppError.fieldErrors('organizationId is required to mint an API key', {
       organizationId: ['organizationId is required'],
     })
   }
-  const { findMembership, findOrgById } = await import('../repos/orgs')
+  const { findMembership, findOrgById } = await import('@kit/auth/repos/orgs')
   const org = await findOrgById(db, organizationId)
   if (org?.status !== 'active') throw AppError.notFound('Organization not found')
   const membership = await findMembership(db, organizationId, subject)
@@ -50,25 +90,37 @@ export async function mintApiKey(
     keyPrefix,
     subject,
     organizationId,
+    scopes: encodeApiKeyScopes(opts.scopes, effectiveSurfaces),
     name: opts?.name ?? null,
     createdAt,
     expiresAt,
   })
-  return { id, key, keyPrefix, organizationId }
+  return { id, key, keyPrefix, organizationId, surfaces: effectiveSurfaces }
 }
 
 /** Session path: all keys for subject (no org filter). */
 export async function listApiKeysForSubject(db: Db, subject: string) {
-  return keysRepo.listApiKeysForSubject(db, subject)
+  const keys = await keysRepo.listApiKeysForSubject(db, subject)
+  return keys.map((key) => ({
+    ...key,
+    scopes: parseApiKeyScopes(key.scopes),
+    surfaces: parseApiKeySurfaces(key.scopes),
+  }))
 }
 
 /**
  * D11 scoped list for api_key auth.
- * Requires non-empty `organizationId` (repo throws if blank). HTTP missing-org → `[]` is owned by
- * `GET /api/keys` short-circuit — do not call this when key org is absent.
+ * Requires the exact `organizationId` (repo throws if blank or whitespace-padded, never trims).
+ * HTTP missing-org → `[]` is owned by `GET /api/keys` short-circuit — do not call this when key
+ * org is absent.
  */
 export async function listApiKeysForOrg(db: Db, subject: string, organizationId: string) {
-  return keysRepo.listApiKeysForOrg(db, subject, organizationId)
+  const keys = await keysRepo.listApiKeysForOrg(db, subject, organizationId)
+  return keys.map((key) => ({
+    ...key,
+    scopes: parseApiKeyScopes(key.scopes),
+    surfaces: parseApiKeySurfaces(key.scopes),
+  }))
 }
 
 export async function revokeApiKey(db: Db, id: string, subject: string): Promise<void> {
@@ -76,12 +128,4 @@ export async function revokeApiKey(db: Db, id: string, subject: string): Promise
   if (!ok) throw AppError.notFound('API key not found')
 }
 
-// `resolveAuth` was removed here: an exported dual-auth resolver with zero call sites that
-// carried its own copy of the org/membership re-check. Two copies of one guard is the drift
-// mechanism that produced the NULL-org hole in the first place — the surviving copy in
-// `middleware/require-auth.ts` was fixed while this one still skipped the check for
-// `organization_id IS NULL`. Deleted rather than patched, so the trap cannot come back.
-// The supported path is `createRequireAuth` (`middleware/require-auth.ts`).
-
-/** Helper for tests that need a BA SessionPort with mock getAuth. */
-export { DEMO_EMAIL, DEMO_EMAIL_B, DEMO_PASSWORD, DEMO_PASSWORD_B }
+export { DEMO_EMAIL, DEMO_EMAIL_B, DEMO_PASSWORD }

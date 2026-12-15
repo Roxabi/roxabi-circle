@@ -1,7 +1,12 @@
-import { createRoute, OpenAPIHono, z } from '@hono/zod-openapi'
-import { impersonationInfoSchema, impersonationPermissionsSchema } from '@kit/api-client/me'
+import { createRoute, OpenAPIHono } from '@hono/zod-openapi'
+import {
+  impersonationInfoSchema,
+  impersonationPermissionsSchema,
+  organizationRepresentationSchema,
+} from '@kit/api-client/me'
 import { assertRateLimit } from '@kit/auth/repos/rate-limit'
 import { AppError } from '@kit/core'
+import * as z from 'zod'
 import {
   authErrorResponses,
   invalidRequest,
@@ -12,8 +17,11 @@ import {
   sessionOrKeySecurity,
   validationErrorResponse,
 } from '../lib/openapi'
+import { authorization } from '../middleware/authorization'
 import { requireAuth } from '../middleware/require-auth'
+import { appendAudit } from '../services/audit'
 import * as authService from '../services/auth'
+import { impersonationInfo } from '../services/impersonation'
 import * as meService from '../services/me'
 import type { AppEnv } from '../types'
 
@@ -23,6 +31,11 @@ const MINT_WINDOW_MS = 60 * 60 * 1000
 
 const mintKeySchema = z.object({
   name: z.string().max(80).optional(),
+  scopes: z.array(z.enum(['read', 'write', 'admin'])).min(1),
+  surfaces: z
+    .array(z.enum(['rest', 'mcp']))
+    .min(1)
+    .optional(),
   organizationId: z.string().min(1).optional(),
 })
 
@@ -46,6 +59,8 @@ const apiKeySchema = z
     keyPrefix: z.string(),
     organizationId: z.string(),
     name: z.string().nullable(),
+    scopes: z.array(z.enum(['read', 'write', 'admin'])),
+    surfaces: z.array(z.enum(['rest', 'mcp'])),
     createdAt: z.number(),
     expiresAt: z.number().nullable(),
     revokedAt: z.number().nullable(),
@@ -79,6 +94,7 @@ const getMe = createRoute({
             orgs: z.array(meOrgSchema),
             impersonation: impersonationInfoSchema.nullable(),
             impersonationPermissions: impersonationPermissionsSchema,
+            organizationRepresentation: organizationRepresentationSchema.optional(),
             requestId: z.string(),
           }),
         },
@@ -91,12 +107,31 @@ const getMe = createRoute({
 meRoutes.openapi(getMe, async (c) => {
   const subject = c.get('subject')!
   const db = c.get('db')!
+  const authMethod = c.get('authMethod')
+  const view = authorization.view(c)
+  const { delegation, impersonationPermissions } = view
+  const impersonation =
+    delegation &&
+    impersonationInfo(
+      { ...delegation, actorUserId: delegation.actor.subject, subjectUserId: subject },
+      delegation.representation && !delegation.representation.active
+        ? null
+        : delegation.actorProfile,
+      delegation.representation && !delegation.representation.active
+        ? null
+        : delegation.targetProfile,
+    )
   const profile = await meService.getMeProfile(db, subject, {
-    authMethod: c.get('authMethod'),
+    authMethod,
     keyOrganizationId: c.get('keyOrganizationId'),
-    impersonation: c.get('impersonationInfo'),
-    actorUserId: c.get('actorSubject'),
+    platformRole: c.get('platformRole') ?? null,
+    impersonation,
+    impersonationPermissions: delegation?.representation
+      ? { read: false, write: false }
+      : impersonationPermissions,
   })
+  const representation = delegation?.representation
+  const organizationRepresentation = meService.organizationRepresentationForMe(view, profile)
 
   return c.json({
     subject,
@@ -105,8 +140,9 @@ meRoutes.openapi(getMe, async (c) => {
     authMethod: c.get('authMethod'),
     platformRole: profile.platformRole,
     orgs: profile.orgs,
-    impersonation: profile.impersonation,
+    impersonation: representation ? null : profile.impersonation,
     impersonationPermissions: profile.impersonationPermissions,
+    organizationRepresentation,
     requestId: c.get('requestId'),
   })
 })
@@ -134,10 +170,11 @@ meRoutes.openapi(listKeys, async (c) => {
   const db = c.get('db')!
   const subject = c.get('subject')!
   const requestId = c.get('requestId')
-  // D11: api_key is org-scoped. Missing/blank key org → [] owned HERE (never call listApiKeysForOrg).
+  // D11: api_key is org-scoped. Missing key org → [] owned HERE (never call listApiKeysForOrg).
+  // `org` is the exact organization recorded on the authenticated key; it is passed unchanged.
   if (c.get('authMethod') === 'api_key') {
     const org = c.get('keyOrganizationId')
-    if (!org?.trim()) return c.json({ keys: [], requestId })
+    if (!org) return c.json({ keys: [], requestId })
     const keys = await authService.listApiKeysForOrg(db, subject, org)
     return c.json({ keys, requestId })
   }
@@ -190,12 +227,23 @@ meRoutes.openapi(
 
     const data = c.req.valid('json')
 
-    const orgFromHeader = c.req.header('x-org-id')?.trim()
-    const organizationId = data.organizationId?.trim() || orgFromHeader || null
+    const orgFromHeader = c.req.header('x-org-id')
+    const organizationId = data.organizationId ?? (orgFromHeader || null)
     // `mintApiKey` refuses a missing organization itself (ADR-0003 D11) — no opt-in flag to pass.
     const minted = await authService.mintApiKey(db, subject, {
       name: data.name,
+      scopes: data.scopes,
+      surfaces: data.surfaces,
       organizationId,
+    })
+    await appendAudit(db, {
+      action: 'api_key.create',
+      actorUserId: subject,
+      targetType: 'api_key',
+      targetId: minted.id,
+      orgId: minted.organizationId,
+      meta: { scopes: data.scopes, surfaces: minted.surfaces },
+      requestId: c.get('requestId'),
     })
     return c.json(
       {

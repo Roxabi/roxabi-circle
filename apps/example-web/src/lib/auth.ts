@@ -1,7 +1,16 @@
 import { type MeResponse, meResponseSchema, type PlatformRole, parseMe } from '@kit/api-client/me'
-import type { QueryClient } from '@tanstack/react-query'
-import { useQuery } from '@tanstack/react-query'
-import { apiFetch, HttpError, invalidatePrincipalGeneration, setImpersonationFence } from './api'
+import { type Query, type QueryClient, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useCallback, useEffect, useSyncExternalStore } from 'react'
+import {
+  apiFetch,
+  HttpError,
+  invalidatePrincipalGeneration,
+  readPrincipalOwnership,
+  recordIdentityLoss,
+  setImpersonationFence,
+  settlePrincipal,
+} from './api'
+import { healthQueryKey } from './health'
 import { safeInviteReturnPath, safeMcpOAuthResumePath } from './safe-return-path'
 
 export {
@@ -14,6 +23,13 @@ export {
 
 /** Sole /api/me network reader. Optimistic me-cache patches go through writeMeCache. */
 let onFenceChange: (() => void) | undefined
+let onMeRead: ((me: MeResponse, signal?: AbortSignal) => void) | undefined
+
+export function setMeReadReceiptHandler(
+  handler: (me: MeResponse, signal?: AbortSignal) => void,
+): void {
+  onMeRead = handler
+}
 let beforeMeRead: (signal?: AbortSignal) => Promise<() => void> = async (signal) => () => {
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
 }
@@ -30,21 +46,53 @@ export async function fetchMe(context?: { signal: AbortSignal }): Promise<MeResp
   const signal = context?.signal
   const assertCurrent = await beforeMeRead(signal)
   assertCurrent()
+  const owner = readPrincipalOwnership()
   try {
-    const me = await apiFetch<MeResponse>('/api/me', { parse: parseMe, signal })
+    const me = await apiFetch<MeResponse>(
+      '/api/me',
+      { parse: parseMe, signal },
+      'session-lifecycle',
+    )
     assertCurrent()
-    if (setImpersonationFence(me.impersonation?.id ?? null)) onFenceChange?.()
+    if (
+      setImpersonationFence(
+        me.impersonation?.id ?? me.organizationRepresentation?.session?.id ?? null,
+      )
+    )
+      onFenceChange?.()
+    if (readPrincipalOwnership() === 'anonymous') settlePrincipal('established')
+    onMeRead?.(me, signal)
     return me
   } catch (error) {
     if (error instanceof HttpError && error.status === 401) {
       assertCurrent()
-      setImpersonationFence(null)
+      if (owner !== 'anonymous') recordIdentityLoss(error)
     }
     throw error
   }
 }
 
+export type RepresentationJournalPage = {
+  items: { actorName: string; startedAt: number }[]
+  nextCursor: string | null
+  requestId: string
+}
+
+export function fetchRepresentationJournal(signal: AbortSignal, cursor: string | null) {
+  const params = new URLSearchParams({ limit: '20' })
+  if (cursor) params.set('cursor', cursor)
+  return apiFetch<RepresentationJournalPage>(`/api/me/representation-journal?${params}`, { signal })
+}
+
 export const meQueryKey = ['me'] as const
+
+export function principalIdentity(me: MeResponse): string {
+  return JSON.stringify([
+    me.subject,
+    me.impersonation?.id,
+    me.organizationRepresentation?.session?.id,
+  ])
+}
 
 /**
  * Sole me-cache writer besides fetchMe. Re-parses the full MeResponse so
@@ -85,27 +133,122 @@ export function useMe(opts?: { enabled?: boolean }) {
 }
 
 /**
- * Drop every cached query when the principal changes.
- * Sign-in, sign-up, sign-out, and a protected 401 all call this — nothing else.
+ * Drop every cached query after explicit sign-in, sign-up, or sign-out.
  */
 export function dropPrincipalCache(qc: QueryClient): void {
-  invalidatePrincipalGeneration()
+  const session = sessionChecks.get(qc)
+  if (session) {
+    session.triggerHash = undefined
+    session.identity = undefined
+    session.checkedHashes.clear()
+    setSessionPhase(session, 'idle')
+  }
+  if (!setImpersonationFence(null)) invalidatePrincipalGeneration()
+  settlePrincipal('anonymous')
   qc.clear()
 }
 
-/**
- * A 401 on a protected resource means the cached principal is gone.
- * The `me` query's own 401 is anonymous bootstrap — clearing there loops.
- */
+type SessionPhase = 'idle' | 'unmounting' | 'checking'
+type SessionQuery = Pick<Query, 'queryKey' | 'queryHash'>
+type SessionCheck = {
+  phase: SessionPhase
+  listeners: Set<() => void>
+  identity?: string
+  triggerHash?: string
+  checkedHashes: Set<string>
+}
+const sessionChecks = new WeakMap<QueryClient, SessionCheck>()
+
+function setSessionPhase(session: SessionCheck, phase: SessionPhase): void {
+  if (session.phase === phase) return
+  const boundaryChanged = session.phase === 'unmounting' || phase === 'unmounting'
+  session.phase = phase
+  if (boundaryChanged) for (const listener of session.listeners) listener()
+}
+
+function isProtectedQuery(key: readonly unknown[]): boolean {
+  return key[0] !== meQueryKey[0] && key[0] !== healthQueryKey[0]
+}
+
+export function useSessionRecheckBoundary(): boolean {
+  const qc = useQueryClient()
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      let session = sessionChecks.get(qc)
+      if (!session) {
+        session = { phase: 'idle', listeners: new Set(), checkedHashes: new Set() }
+        sessionChecks.set(qc, session)
+      }
+      session.listeners.add(listener)
+      return () => {
+        session.listeners.delete(listener)
+      }
+    },
+    [qc],
+  )
+  const unmounting = useSyncExternalStore(
+    subscribe,
+    () => sessionChecks.get(qc)?.phase === 'unmounting',
+    () => false,
+  )
+  useEffect(() => {
+    const session = sessionChecks.get(qc)
+    if (!unmounting || session?.phase !== 'unmounting') return
+    // This effect runs after the shell was removed, so its observers cannot recreate queries.
+    qc.removeQueries({ predicate: (query) => isProtectedQuery(query.queryKey) })
+    qc.getMutationCache().clear()
+    void qc.resetQueries({ queryKey: meQueryKey, exact: true })
+    setSessionPhase(session, 'checking')
+  }, [qc, unmounting])
+  return unmounting
+}
+
+export function onSessionQuerySuccess(qc: QueryClient, query: SessionQuery): void {
+  const session = sessionChecks.get(qc)
+  if (!session) return
+  if (query.queryKey[0] !== meQueryKey[0]) {
+    session.checkedHashes.delete(query.queryHash)
+    return
+  }
+
+  const principal = qc.getQueryData<MeResponse>(meQueryKey)
+  if (!principal) return
+  const identity = principalIdentity(principal)
+  if (session.identity !== identity) {
+    session.identity = identity
+    session.checkedHashes.clear()
+  }
+  if (session.phase === 'checking') {
+    // Hashes survive a fence change evicting and recreating the query objects.
+    if (session.triggerHash !== undefined) session.checkedHashes.add(session.triggerHash)
+    session.triggerHash = undefined
+    setSessionPhase(session, 'idle')
+  }
+}
+
+/** Unmount the current shell before discarding and rechecking its principal. */
 export function onSessionUnauthorized(
   qc: QueryClient,
   error: unknown,
-  sourceQueryKey?: readonly unknown[],
+  source?: SessionQuery,
 ): void {
   if (!(error instanceof HttpError) || error.status !== 401) return
-  if (sourceQueryKey?.[0] === meQueryKey[0]) return
-  setImpersonationFence(null)
-  dropPrincipalCache(qc)
+  if (source && !isProtectedQuery(source.queryKey)) return
+  const session = sessionChecks.get(qc)
+  if (session && session.phase !== 'idle') return
+  if (source && session?.checkedHashes.has(source.queryHash)) return
+
+  if (!setImpersonationFence(null)) invalidatePrincipalGeneration()
+  // Route loaders must not use the previous principal while React commits the boundary.
+  qc.getQueryCache().find({ queryKey: meQueryKey, exact: true })?.reset()
+  if (session?.listeners.size) {
+    session.triggerHash = source?.queryHash
+    setSessionPhase(session, 'unmounting')
+  } else {
+    // No shell is mounted to commit an unmount boundary.
+    qc.removeQueries({ type: 'inactive', predicate: (query) => isProtectedQuery(query.queryKey) })
+    qc.getMutationCache().clear()
+  }
 }
 
 /**
@@ -114,8 +257,7 @@ export function onSessionUnauthorized(
  * Shared by app-shell + settings (SH3 / anti parallel-path drift).
  */
 export async function signOutAndClearSession(qc: QueryClient): Promise<void> {
-  await apiFetch('/api/auth/sign-out', { method: 'POST', body: '{}' })
-  setImpersonationFence(null)
+  await apiFetch('/api/auth/sign-out', { method: 'POST', body: '{}' }, 'session-lifecycle')
   dropPrincipalCache(qc)
 }
 

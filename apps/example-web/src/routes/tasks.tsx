@@ -19,7 +19,7 @@ import {
 } from '@kit/ui'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ListTodo, Plus } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { PageHeader } from '../components/app-shell'
 import { apiErrorToMessage, apiFetch } from '../lib/api'
@@ -51,8 +51,12 @@ export function TasksPage() {
   const { activeOrgId } = useOrgContext()
   const qc = useQueryClient()
   const [open, setOpen] = useState(false)
+  const returnFocusRef = useRef<HTMLButtonElement>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [commentBody, setCommentBody] = useState('')
+  const [commentDrafts, setCommentDrafts] = useState<Record<string, string>>({})
+  const draftKey = (orgId: string, taskId: string) => JSON.stringify([orgId, taskId])
+  const commentBody =
+    activeOrgId && selectedId ? (commentDrafts[draftKey(activeOrgId, selectedId)] ?? '') : ''
 
   const orgHeaders = useMemo(
     () => (activeOrgId ? { 'X-Org-Id': activeOrgId } : undefined),
@@ -113,15 +117,21 @@ export function TasksPage() {
   })
 
   const addComment = useMutation({
-    mutationFn: (body: string) =>
-      apiFetch(`/api/tasks/${selectedId}/comments`, {
+    mutationFn: ({ orgId, taskId, body }: { orgId: string; taskId: string; body: string }) =>
+      apiFetch(`/api/tasks/${taskId}/comments`, {
         method: 'POST',
-        headers: orgHeaders,
-        body: JSON.stringify({ body, visibility: 'shared' }),
+        headers: { 'X-Org-Id': orgId },
+        body: JSON.stringify({ body: body.trim(), visibility: 'shared' }),
       }),
-    onSuccess: async () => {
-      await qc.invalidateQueries({ queryKey: ['task-comments', activeOrgId, selectedId] })
-      setCommentBody('')
+    onSuccess: async (_result, { orgId, taskId, body }) => {
+      await qc.invalidateQueries({ queryKey: ['task-comments', orgId, taskId], exact: true })
+      setCommentDrafts((drafts) => {
+        const key = draftKey(orgId, taskId)
+        if (drafts[key] !== body) return drafts
+        const next = { ...drafts }
+        delete next[key]
+        return next
+      })
       toast.success(m.taskCommentAdded)
     },
     onError: (e) => toast.error(m.error, { description: apiErrorToMessage(e, m) }),
@@ -147,7 +157,7 @@ export function TasksPage() {
         title={m.navTasks}
         description={m.tasksDesc}
         actions={
-          <Button type="button" onClick={() => setOpen(true)}>
+          <Button ref={returnFocusRef} type="button" onClick={() => setOpen(true)}>
             <Plus className="size-4" />
             {m.taskCreate}
           </Button>
@@ -242,8 +252,18 @@ export function TasksPage() {
               void comments.refetch()
             }}
             commentBody={commentBody}
-            onCommentBodyChange={setCommentBody}
-            onAddComment={() => addComment.mutate(commentBody.trim())}
+            onCommentBodyChange={(body) => {
+              if (selectedId) {
+                setCommentDrafts((drafts) => ({
+                  ...drafts,
+                  [draftKey(activeOrgId, selectedId)]: body,
+                }))
+              }
+            }}
+            onAddComment={() => {
+              if (selectedId)
+                addComment.mutate({ orgId: activeOrgId, taskId: selectedId, body: commentBody })
+            }}
             pending={addComment.isPending}
           />
         </div>
@@ -251,6 +271,7 @@ export function TasksPage() {
 
       <TaskCreateDialog
         open={open}
+        returnFocusRef={returnFocusRef}
         onOpenChange={setOpen}
         m={m}
         pending={createTask.isPending}

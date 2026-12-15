@@ -1,14 +1,17 @@
-import { baUser } from '@kit/auth/schema'
+import { baInvitation, baUser, rateLimitBuckets } from '@kit/auth/schema'
 import { createDb } from '@kit/db'
 import { eq } from 'drizzle-orm'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { createApp } from './app'
 import { schema } from './db/schema'
+import { emailConfig } from './lib/email-config'
 
 import { seedDemoDatabase } from './seed/seed-db'
 import { TENANCY_PASSWORD } from './seed/tenancy-data'
-import { createSeededDemoApi, loginCookie, sessionHeaders } from './test/api-fixture'
+import { createSeededDemoApi, sessionHeaders } from './test/api-fixture'
+import { businessSessionCookie } from './test/business-session.test-support'
 import { hashFixtureCredential } from './test/fixture-credential'
+import { captureMail } from './test/mail-capture'
 import { createMemoryEnv } from './test/memory-env'
 
 const ORIGIN = 'http://localhost:5173'
@@ -26,6 +29,34 @@ async function seedEnv() {
 }
 
 describe('org invitations (B3 S2)', () => {
+  afterEach(() => vi.useRealTimers())
+
+  it('uses the fallback locale in invitation and welcome emails', async () => {
+    const { app, env } = await seedEnv()
+    const mail = captureMail()
+    const locale = vi.spyOn(emailConfig, 'resolveRecipientLocale').mockReturnValue('__proto__')
+    onTestFinished(() => locale.mockRestore())
+    const cookie = await businessSessionCookie(env, 'team-owner@kit.local')
+    for (const email of ['solo@kit.local', 'new-invite@kit.local']) {
+      const response = await app.request(
+        '/api/orgs/org_team/invitations',
+        {
+          method: 'POST',
+          headers: sessionHeaders(cookie, undefined, ORIGIN),
+          body: JSON.stringify({ email, role: 'member' }),
+        },
+        env,
+      )
+      expect(response.status).toBe(201)
+    }
+    expect(mail.message('solo@kit.local').subject).toMatch(/^Invitation à rejoindre .* — Kit Kit$/)
+    expect(mail.message('solo@kit.local').text).toContain('Accepter l’invitation')
+    expect(mail.message('new-invite@kit.local').subject).toBe(
+      'Bienvenue — créez votre mot de passe — Kit Kit',
+    )
+    expect(mail.message('new-invite@kit.local').text).toContain('Un compte a été créé')
+  })
+
   it('S3: invite unknown email creates BA user shell + pending invite', async () => {
     const app = createApp()
     const env = createMemoryEnv({
@@ -34,7 +65,7 @@ describe('org invitations (B3 S2)', () => {
     })
     const db = createDb(env.DB as unknown as D1Database, schema)
     await seedDemoDatabase(db, { notes: false, environment: 'test' }, hashFixtureCredential)
-    const cookie = await loginCookie(app, env, 'team-owner@kit.local', TENANCY_PASSWORD, ORIGIN)
+    const cookie = await businessSessionCookie(env, 'team-owner@kit.local')
     const res = await app.request(
       '/api/orgs/org_team/invitations',
       {
@@ -71,7 +102,7 @@ describe('org invitations (B3 S2)', () => {
 
   it('team-owner invites solo@ as member → pending', async () => {
     const { app, env } = await seedEnv()
-    const cookie = await loginCookie(app, env, 'team-owner@kit.local', TENANCY_PASSWORD, ORIGIN)
+    const cookie = await businessSessionCookie(env, 'team-owner@kit.local')
     const res = await app.request(
       '/api/orgs/org_team/invitations',
       {
@@ -91,15 +122,86 @@ describe('org invitations (B3 S2)', () => {
     expect(body.invitation.id.startsWith('inv_')).toBe(true)
   })
 
+  it('shares an inviter budget across organizations and both recipient types', async () => {
+    const { app, env, db } = await seedEnv()
+    onTestFinished(() => env.close())
+    const windowStartMs = Date.UTC(2026, 0, 1)
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(windowStartMs + 60_000)
+    const cookie = await businessSessionCookie(env, 'team-owner@kit.local')
+    const headers = sessionHeaders(cookie, undefined, ORIGIN)
+    const otherOrg = await app.request(
+      '/api/orgs',
+      { method: 'POST', headers, body: JSON.stringify({ name: 'Other Team' }) },
+      env,
+    )
+    expect(otherOrg.status).toBe(201)
+    const { org } = (await otherOrg.json()) as { org: { id: string } }
+
+    await db.insert(rateLimitBuckets).values({
+      bucketKey: 'invite-create-user:user_team_owner',
+      windowStartMs,
+      count: 18,
+    })
+    const mail = captureMail()
+    const invite = (orgId: string, email: string) =>
+      app.request(
+        `/api/orgs/${orgId}/invitations`,
+        { method: 'POST', headers, body: JSON.stringify({ email, role: 'member' }) },
+        env,
+      )
+    expect((await invite('org_team', 'solo@kit.local')).status).toBe(201)
+    expect((await invite('org_team', 'allowed-new@kit.local')).status).toBe(201)
+    const mailCount = mail.count
+
+    for (const email of ['solo@kit.local', 'blocked-new@kit.local']) {
+      const blocked = await invite(org.id, email)
+      expect.soft(blocked.status, email).toBe(429)
+      expect.soft(await blocked.json(), email).toMatchObject({
+        error: { code: 'RATE_LIMITED' },
+      })
+      expect.soft(blocked.headers.get('retry-after'), email).toBe('3540')
+    }
+
+    expect(
+      await db.select().from(baInvitation).where(eq(baInvitation.organizationId, org.id)),
+    ).toEqual([])
+    expect(await db.select().from(baUser).where(eq(baUser.email, 'blocked-new@kit.local'))).toEqual(
+      [],
+    )
+    expect(mail.count).toBe(mailCount)
+  })
+
+  it('still rejects an invitation when only the Organization budget is exhausted', async () => {
+    const { app, env, db } = await seedEnv()
+    onTestFinished(() => env.close())
+    const windowStartMs = Date.UTC(2026, 0, 1)
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(windowStartMs + 60_000)
+    const cookie = await businessSessionCookie(env, 'team-owner@kit.local')
+    await db.insert(rateLimitBuckets).values({
+      bucketKey: 'invite-create:org_team',
+      windowStartMs,
+      count: 20,
+    })
+
+    const blocked = await app.request(
+      '/api/orgs/org_team/invitations',
+      {
+        method: 'POST',
+        headers: sessionHeaders(cookie, undefined, ORIGIN),
+        body: JSON.stringify({ email: 'solo@kit.local', role: 'member' }),
+      },
+      env,
+    )
+    expect(blocked.status).toBe(429)
+    expect(await blocked.json()).toMatchObject({ error: { code: 'RATE_LIMITED' } })
+    expect(blocked.headers.get('retry-after')).toBe('3540')
+  })
+
   it('invitee accepts with matching email → membership', async () => {
     const { app, env } = await seedEnv()
-    const ownerCookie = await loginCookie(
-      app,
-      env,
-      'team-owner@kit.local',
-      TENANCY_PASSWORD,
-      ORIGIN,
-    )
+    const ownerCookie = await businessSessionCookie(env, 'team-owner@kit.local')
     const create = await app.request(
       '/api/orgs/org_team/invitations',
       {
@@ -112,7 +214,7 @@ describe('org invitations (B3 S2)', () => {
     expect(create.status).toBe(201)
     const { invitation } = (await create.json()) as { invitation: { id: string } }
 
-    const soloCookie = await loginCookie(app, env, 'solo@kit.local', TENANCY_PASSWORD, ORIGIN)
+    const soloCookie = await businessSessionCookie(env, 'solo@kit.local')
     const accept = await app.request(
       `/api/invitations/${invitation.id}/accept`,
       { method: 'POST', headers: sessionHeaders(soloCookie, undefined, ORIGIN), body: '{}' },
@@ -138,13 +240,7 @@ describe('org invitations (B3 S2)', () => {
 
   it('accept with mismatched email → 403', async () => {
     const { app, env } = await seedEnv()
-    const ownerCookie = await loginCookie(
-      app,
-      env,
-      'team-owner@kit.local',
-      TENANCY_PASSWORD,
-      ORIGIN,
-    )
+    const ownerCookie = await businessSessionCookie(env, 'team-owner@kit.local')
     const create = await app.request(
       '/api/orgs/org_team/invitations',
       {
@@ -156,7 +252,7 @@ describe('org invitations (B3 S2)', () => {
     )
     const { invitation } = (await create.json()) as { invitation: { id: string } }
 
-    const staffCookie = await loginCookie(app, env, 'staff@kit.local', TENANCY_PASSWORD, ORIGIN)
+    const staffCookie = await businessSessionCookie(env, 'staff@kit.local')
     const accept = await app.request(
       `/api/invitations/${invitation.id}/accept`,
       { method: 'POST', headers: sessionHeaders(staffCookie, undefined, ORIGIN), body: '{}' },
@@ -170,7 +266,7 @@ describe('org invitations (B3 S2)', () => {
 
   it('reader cannot create invite → 403', async () => {
     const { app, env } = await seedEnv()
-    const cookie = await loginCookie(app, env, 'team-reader@kit.local', TENANCY_PASSWORD, ORIGIN)
+    const cookie = await businessSessionCookie(env, 'team-reader@kit.local')
     const res = await app.request(
       '/api/orgs/org_team/invitations',
       {
@@ -185,7 +281,7 @@ describe('org invitations (B3 S2)', () => {
 
   it('invite owner role → 400', async () => {
     const { app, env } = await seedEnv()
-    const cookie = await loginCookie(app, env, 'team-owner@kit.local', TENANCY_PASSWORD, ORIGIN)
+    const cookie = await businessSessionCookie(env, 'team-owner@kit.local')
     const res = await app.request(
       '/api/orgs/org_team/invitations',
       {
@@ -201,7 +297,7 @@ describe('org invitations (B3 S2)', () => {
   it('admin cannot invite admin (ceiling) → 400', async () => {
     const { app, env } = await seedEnv()
     // staff is admin on acme
-    const cookie = await loginCookie(app, env, 'staff@kit.local', TENANCY_PASSWORD, ORIGIN)
+    const cookie = await businessSessionCookie(env, 'staff@kit.local')
     const res = await app.request(
       '/api/orgs/org_acme/invitations',
       {
@@ -217,13 +313,7 @@ describe('org invitations (B3 S2)', () => {
 
   it('cross-org delete invite → 404', async () => {
     const { app, env } = await seedEnv()
-    const ownerCookie = await loginCookie(
-      app,
-      env,
-      'team-owner@kit.local',
-      TENANCY_PASSWORD,
-      ORIGIN,
-    )
+    const ownerCookie = await businessSessionCookie(env, 'team-owner@kit.local')
     const create = await app.request(
       '/api/orgs/org_team/invitations',
       {
@@ -236,7 +326,7 @@ describe('org invitations (B3 S2)', () => {
     const { invitation } = (await create.json()) as { invitation: { id: string } }
 
     // solo owns org_solo but not team invite management
-    const soloCookie = await loginCookie(app, env, 'solo@kit.local', TENANCY_PASSWORD, ORIGIN)
+    const soloCookie = await businessSessionCookie(env, 'solo@kit.local')
     const del = await app.request(
       `/api/orgs/org_solo/invitations/${invitation.id}`,
       { method: 'DELETE', headers: sessionHeaders(soloCookie, undefined, ORIGIN) },
@@ -247,13 +337,13 @@ describe('org invitations (B3 S2)', () => {
 
   it('sk_ cannot create or accept invites', async () => {
     const { app, env } = await seedEnv()
-    const cookie = await loginCookie(app, env, 'team-owner@kit.local', TENANCY_PASSWORD, ORIGIN)
+    const cookie = await businessSessionCookie(env, 'team-owner@kit.local')
     const mint = await app.request(
       '/api/keys',
       {
         method: 'POST',
         headers: sessionHeaders(cookie, undefined, ORIGIN),
-        body: JSON.stringify({ organizationId: 'org_team' }),
+        body: JSON.stringify({ organizationId: 'org_team', scopes: ['read', 'write', 'admin'] }),
       },
       env,
     )
@@ -305,7 +395,7 @@ describe('org invitations (B3 S2)', () => {
 
   it('already member → 409 on create', async () => {
     const { app, env } = await seedEnv()
-    const cookie = await loginCookie(app, env, 'team-owner@kit.local', TENANCY_PASSWORD, ORIGIN)
+    const cookie = await businessSessionCookie(env, 'team-owner@kit.local')
     const res = await app.request(
       '/api/orgs/org_team/invitations',
       {
@@ -320,7 +410,7 @@ describe('org invitations (B3 S2)', () => {
 
   it('super_admin without membership cannot create invite', async () => {
     const { app, env } = await seedEnv()
-    const cookie = await loginCookie(app, env, 'super@kit.local', TENANCY_PASSWORD, ORIGIN)
+    const cookie = await businessSessionCookie(env, 'super@kit.local')
     const res = await app.request(
       '/api/orgs/org_team/invitations',
       {
@@ -336,7 +426,7 @@ describe('org invitations (B3 S2)', () => {
 
   it('list pending + cancel works for owner', async () => {
     const { app, env } = await seedEnv()
-    const cookie = await loginCookie(app, env, 'team-owner@kit.local', TENANCY_PASSWORD, ORIGIN)
+    const cookie = await businessSessionCookie(env, 'team-owner@kit.local')
     const create = await app.request(
       '/api/orgs/org_team/invitations',
       {
@@ -367,7 +457,7 @@ describe('org invitations (B3 S2)', () => {
 
   it('BA native invite path remains DENY', async () => {
     const { app, env } = await seedEnv()
-    const cookie = await loginCookie(app, env, 'team-owner@kit.local', TENANCY_PASSWORD, ORIGIN)
+    const cookie = await businessSessionCookie(env, 'team-owner@kit.local')
     const res = await app.request(
       '/api/auth/organization/invite-member',
       {
@@ -382,7 +472,7 @@ describe('org invitations (B3 S2)', () => {
 
   it('accept rejects invitationId that is not inv_ + 32 hex', async () => {
     const { app, env } = await seedEnv()
-    const cookie = await loginCookie(app, env, 'solo@kit.local', TENANCY_PASSWORD, ORIGIN)
+    const cookie = await businessSessionCookie(env, 'solo@kit.local')
     for (const id of ['../keys', 'inv_short', 'not-an-id', `inv_${'A'.repeat(32)}`]) {
       const res = await app.request(
         `/api/invitations/${encodeURIComponent(id)}/accept`,
@@ -394,9 +484,12 @@ describe('org invitations (B3 S2)', () => {
   })
 
   it('accept limiter keys on the subject without a platform address, never a shared bucket', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(Date.UTC(2026, 0, 1, 0, 1))
+
     const { app, env, db } = await seedEnv()
-    const solo = await loginCookie(app, env, 'solo@kit.local', TENANCY_PASSWORD, ORIGIN)
-    const staff = await loginCookie(app, env, 'staff@kit.local', TENANCY_PASSWORD, ORIGIN)
+    const solo = await businessSessionCookie(env, 'solo@kit.local')
+    const staff = await businessSessionCookie(env, 'staff@kit.local')
     const missing = `inv_${'0'.repeat(32)}`
     const accept = (cookie: string, ip?: string) =>
       app.request(

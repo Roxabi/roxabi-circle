@@ -1,4 +1,5 @@
-import { createRoute, z } from '@hono/zod-openapi'
+import { createRoute } from '@hono/zod-openapi'
+import * as z from 'zod'
 import { invitationIdSchema } from '../lib/invitation-id'
 import {
   authErrorResponses,
@@ -11,6 +12,7 @@ import {
   validationErrorResponse,
 } from '../lib/openapi'
 import { requireOrgCapability, requireOrgContext } from '../middleware/org-context'
+import { requireAuth } from '../middleware/require-auth'
 import { requireSession } from '../middleware/require-session'
 
 const orgCtx = requireOrgContext()
@@ -85,6 +87,7 @@ export const listOrgs = createRoute({
   tags: ['orgs'],
   summary: 'List organizations visible to the caller',
   security: sessionOrKeySecurity,
+  middleware: [requireAuth] as const,
   responses: {
     200: {
       description:
@@ -121,6 +124,7 @@ export const createOrg = createRoute({
     ...validationErrorResponse,
     ...authErrorResponses,
     ...conflictResponse,
+    ...rateLimitErrorResponse,
   },
 })
 

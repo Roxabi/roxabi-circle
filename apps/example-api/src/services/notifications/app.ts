@@ -1,3 +1,4 @@
+import * as orgs from '@kit/auth/repos/orgs'
 import { AppError } from '@kit/core'
 import type { AccessFacts, DeliveryRef, UserRule } from '@kit/notifications'
 import {
@@ -9,7 +10,6 @@ import {
 import type { KitDb } from '../../lib/db-type'
 import { isKitModuleId } from '../../lib/kit-modules'
 import { notificationsDogfoodRegistry } from '../../lib/notifications-dogfood'
-import * as orgs from '../../repos/orgs'
 import { resolveModuleAccess } from '../org-roles'
 import { isModuleEffective } from '../platform-modules'
 import { deliveryWorkflowId } from './delivery-identity'
@@ -41,7 +41,6 @@ export function createAppNotificationPersistencePorts(db: KitDb): NotificationPe
               roleKey: membership.role,
               moduleId,
               op: 'read',
-              orgBypass: false,
             })
             roles.set(membership.role, result)
           }
@@ -94,31 +93,36 @@ export function createAppNotificationPersistencePorts(db: KitDb): NotificationPe
       return rows
     },
     async admit(batch) {
-      const refs: DeliveryRef[] = [
-        ...batch.users.flatMap((user) =>
-          user.deliveries.map((delivery) => ({
-            orgId: batch.orgId,
-            kind: 'user' as const,
-            id: delivery.id,
-          })),
-        ),
-        ...batch.organizations.map((delivery) => ({
-          orgId: batch.orgId,
-          kind: 'organization' as const,
-          id: delivery.id,
-        })),
-      ]
-      const identities = await Promise.all(
-        refs.map(async (ref) => ({
-          ref,
-          workflowId: await deliveryWorkflowId(ref),
-          admissionDeadlineAt: batch.now + 86_400_000,
-        })),
-      )
-      return admitNotifications(db, batch, identities)
+      return admitNotifications(db, batch, await deliveryIdentities(batch))
     },
     resolve: (input) => resolveNotifications(db, input),
   }
+}
+
+export async function deliveryIdentities(
+  batch: Parameters<NotificationPersistencePorts['admit']>[0],
+) {
+  const refs: DeliveryRef[] = [
+    ...batch.users.flatMap((user) =>
+      user.deliveries.map((delivery) => ({
+        orgId: batch.orgId,
+        kind: 'user' as const,
+        id: delivery.id,
+      })),
+    ),
+    ...batch.organizations.map((delivery) => ({
+      orgId: batch.orgId,
+      kind: 'organization' as const,
+      id: delivery.id,
+    })),
+  ]
+  return Promise.all(
+    refs.map(async (ref) => ({
+      ref,
+      workflowId: await deliveryWorkflowId(ref),
+      admissionDeadlineAt: batch.now + 86_400_000,
+    })),
+  )
 }
 
 export function createAppNotificationService(

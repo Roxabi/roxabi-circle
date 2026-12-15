@@ -23,10 +23,13 @@ bucket_name = "example-api-local"
 [[send_email]]
 name = "EMAIL"
 
+# Workers AI binding for @kit/infer (ADR-0029). Gateway id is AI_GATEWAY_ID, not a secret.
+[ai]
+binding = "AI"
+
 # Non-secret defaults for local/dev tooling. Secrets stay in .dev.vars / CF secrets.
-# ALLOW_PUBLIC_SIGNUP unset here (fail-closed). Products opt in via their own
-# apps/<product>-api/wrangler.toml [env.<name>].vars (not .dev.vars — local only).
-# Do not copy [env.production] below (showcase hosts + ALLOW_PUBLIC_SIGNUP=true).
+# ALLOW_PUBLIC_SIGNUP is unset in every Example App environment (fail-closed).
+# Products opt in via their own apps/<product>-api/wrangler.toml vars.
 [vars]
 DEMO_USER_EMAIL = "demo@kit.local"
 CORS_ORIGINS = "http://localhost:5173,http://127.0.0.1:5173"
@@ -44,10 +47,17 @@ max_batch_timeout = 5
 [triggers]
 crons = ["0 * * * *", "*/5 * * * *"]
 
-# Workers Logs (docs/kit/observability.md). Non-inheritable: repeated in [env.production].
+# Workers Logs (docs/kit/observability.md). An [env.<name>.observability] block replaces this one whole,
+# without merging nested fields; an env that omits it inherits it. Repeated in [env.production].
 [observability]
 enabled = true
 head_sampling_rate = 1
+
+# The serving version's id / tag / timestamp; /health reports the tag as `versionTag`, which Deploy
+# verify compares with the promoted commit (docs/kit/deploy-verify.md). A binding, so
+# non-inheritable: repeated in [env.production].
+[version_metadata]
+binding = "CF_VERSION_METADATA"
 
 # CF Workflows is non-inheritable. Names are account-scoped and must be
 # distinct per env (≤64). Do not add schedules here.
@@ -63,13 +73,13 @@ class_name = "NotificationDeliveryWorkflow"
 
 # ── production (kit showcase — resource ids are not secrets) ─────────
 # Account / zone: operator local config (config/kit/deploy.cf.local.toml).
-# CD: Cloudflare Workers Builds (git pull) — scripts/kit/cf-builds/ + docs/kit/deploy-cloudflare.md
+# CD: Cloudflare Workers Builds (git pull) — scripts/kit/cf-builds/api-deploy.ts + docs/kit/deploy-cloudflare.md
 # Do NOT set ENVIRONMENT=development here.
 
 [env.production]
 name = "boilerplate-api"
-vars = { ENVIRONMENT = "production", DEMO_USER_EMAIL = "demo@kit.local", CORS_ORIGINS = "https://boilerplate.roxabi.dev", BETTER_AUTH_URL = "https://api.boilerplate.roxabi.dev", EMAIL_TRANSPORT = "cf", EMAIL_FROM = "noreply@roxabi.dev", EMAIL_FROM_NAME = "Kit Showcase", ALLOW_PUBLIC_SIGNUP = "true" }
-routes = [{ pattern = "api.boilerplate.roxabi.dev", custom_domain = true }]
+# Set CORS_ORIGINS, BETTER_AUTH_URL and EMAIL_FROM for the chosen deployment.
+vars = { ENVIRONMENT = "production", DEMO_USER_EMAIL = "demo@kit.local", EMAIL_TRANSPORT = "cf", EMAIL_FROM_NAME = "Kit Example" }
 
 [[env.production.d1_databases]]
 binding = "DB"
@@ -99,6 +109,9 @@ crons = ["0 * * * *", "*/5 * * * *"]
 [env.production.observability]
 enabled = true
 head_sampling_rate = 1
+
+[env.production.version_metadata]
+binding = "CF_VERSION_METADATA"
 
 # Non-inheritable — repeat; name distinct from default env (account-scoped).
 [[env.production.workflows]]

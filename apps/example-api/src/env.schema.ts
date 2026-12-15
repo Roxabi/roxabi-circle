@@ -7,9 +7,9 @@
  * Live session secret is BETTER_AUTH_SECRET (getBetterAuthSecret).
  * Inventory + env:check must use this module, not a freehand Env type.
  */
-import { z } from 'zod'
+import * as z from 'zod'
 
-/** D1 / R2 / Email / Queues / Workflows — wrangler only, never .dev.vars. */
+/** D1 / R2 / Email / Queues / Workflows / version metadata — wrangler only, never .dev.vars. */
 export const WORKER_BINDINGS = [
   'DB',
   'BUCKET',
@@ -17,6 +17,7 @@ export const WORKER_BINDINGS = [
   'DEMO_QUEUE',
   'FLOW_RUN',
   'NOTIFICATION_DELIVERY',
+  'CF_VERSION_METADATA',
 ] as const
 /**
  * Secrets + plain vars available on `c.env` as strings.
@@ -43,6 +44,8 @@ const workerStringEnvSchema = z.object({
    * Default off (disableSignUp) — seed / invite / admin-only. Product forks opt in.
    */
   ALLOW_PUBLIC_SIGNUP: z.string().optional(),
+  /** When `true`, the native email/password routes are not served. */
+  DISABLE_PASSWORD_AUTH: z.string().optional(),
   /**
    * Email transport (ADR-0004): log | cf | resend.
    * development|test defaults to log when unset; staging|production must set cf|resend.
@@ -73,10 +76,38 @@ const workerStringEnvSchema = z.object({
    * Unset or blank is an empty allowlist: infer plans fail check. Not a secret.
    */
   FLOW_ALLOWED_MODELS: z.string().optional(),
+  /**
+   * AI Gateway id that owns the dynamic routes. Not a provider key.
+   * Unset fails the live infer port closed.
+   */
+  AI_GATEWAY_ID: z.string().optional(),
+  /**
+   * Comma-separated profile names (`name` or `name:nolog`). Not a secret.
+   * Each name is the dynamic route segment. Unset is an empty list.
+   */
+  AI_INFER_PROFILES: z.string().optional(),
   /** Positive integer days; defaults to 90 at maintenance time. */
   NOTIFICATIONS_RETENTION_DAYS: z.string().optional(),
   /** Positive integer days; defaults to 30 at maintenance time. */
   NOTIFICATION_DELIVERIES_RETENTION_DAYS: z.string().optional(),
+  /** HTTPS origin used to build the two Slack redirect URIs. Not a secret. */
+  SLACK_PUBLIC_ORIGIN: z.string().optional(),
+  /** Slack app client id. Not a token. */
+  SLACK_CLIENT_ID: z.string().optional(),
+  /** Slack app client secret. */
+  SLACK_CLIENT_SECRET: z.string().optional(),
+  /** Expected Slack app id. Not a token. */
+  SLACK_APP_ID: z.string().optional(),
+  /** Stable deployment id mixed into Slack ciphertext. Not a secret. */
+  SLACK_DEPLOYMENT_ID: z.string().optional(),
+  /** Current AES-256-GCM key id. Not a secret. */
+  SLACK_KEY_ID: z.string().optional(),
+  /** Current AES-256-GCM key, standard base64, 32 bytes. */
+  SLACK_KEY: z.string().optional(),
+  /** Previous key id, kept only for decrypt. */
+  SLACK_KEY_PREVIOUS_ID: z.string().optional(),
+  /** Previous AES-256-GCM key, standard base64, 32 bytes. */
+  SLACK_KEY_PREVIOUS: z.string().optional(),
 })
 
 export type WorkerStringEnv = z.infer<typeof workerStringEnvSchema>

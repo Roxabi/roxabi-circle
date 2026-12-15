@@ -7,65 +7,24 @@ import {
   filterTasksForAudience,
   findDefaultStage,
   isStageOnBoard,
+  isTerminalStage,
   suggestedDoneForStage,
   updateTaskInputSchema,
 } from '@kit/tasks'
+import * as tasksRepo from '@kit/tasks/repos'
 import type { kitTasks } from '@kit/tasks/schema'
 import type { DrizzleD1Database } from 'drizzle-orm/d1'
 import type { schema } from '../db/schema'
-import * as commentsRepo from '../repos/comments'
-import * as tasksRepo from '../repos/tasks'
+import { deleteTaskWithComments } from '../repos/task-comments'
 import type { NotificationRuntimePorts } from './notifications/service'
-import { recordTaskMutation } from './task-audit'
+import { insertTaskWithNotifications } from './notifications/task-create'
+import { recordTaskCreationAudit, recordTaskMutation } from './task-audit'
+import { ensureDefaultBoard } from './task-board'
 import { assertAssigneesAreMembers, replaceAssigneesOrThrow } from './tasks-assignees'
 
 type Db = DrizzleD1Database<typeof schema>
 
-const DEFAULT_BOARD = 'main'
-
-export async function ensureDefaultBoard(db: Db, orgId: string): Promise<void> {
-  const existing = await tasksRepo.listStages(db, orgId, DEFAULT_BOARD)
-  if (existing.length > 0) return
-  const now = Date.now()
-  const stages = [
-    {
-      id: crypto.randomUUID(),
-      orgId,
-      boardKey: DEFAULT_BOARD,
-      label: 'Todo',
-      position: 0,
-      isDefault: true,
-      isTerminal: false,
-      createdAt: now,
-      updatedAt: now,
-    },
-    {
-      id: crypto.randomUUID(),
-      orgId,
-      boardKey: DEFAULT_BOARD,
-      label: 'Doing',
-      position: 1,
-      isDefault: false,
-      isTerminal: false,
-      createdAt: now,
-      updatedAt: now,
-    },
-    {
-      id: crypto.randomUUID(),
-      orgId,
-      boardKey: DEFAULT_BOARD,
-      label: 'Done',
-      position: 2,
-      isDefault: false,
-      isTerminal: true,
-      createdAt: now,
-      updatedAt: now,
-    },
-  ]
-  for (const s of stages) {
-    await tasksRepo.insertStage(db, s)
-  }
-}
+export { ensureDefaultBoard } from './task-board'
 
 function toApiTask(row: typeof kitTasks.$inferSelect, assigneeIds: string[]) {
   return {
@@ -158,8 +117,9 @@ export async function createTaskForOrg(
   const now = Date.now()
   const id = crypto.randomUUID()
   const assignees = [...new Set(input.assigneeIds ?? [])]
-  await tasksRepo.insertTask(
+  await insertTaskWithNotifications(
     db,
+    runtime,
     {
       id,
       orgId,
@@ -180,8 +140,9 @@ export async function createTaskForOrg(
       updatedAt: now,
     },
     assignees,
+    isTerminalStage(stages, stageId),
   )
-  await recordTaskMutation(db, runtime, {
+  await recordTaskCreationAudit(db, {
     kind: 'create',
     orgId,
     taskId: id,
@@ -222,6 +183,7 @@ export async function updateTaskForOrg(
   audience: Audience,
   raw: unknown,
 ) {
+  await ensureDefaultBoard(db, orgId)
   const existing = await tasksRepo.getTask(db, orgId, id)
   if (!existing) throw AppError.notFound('Task not found')
   if (!canViewTask({ visibility: existing.visibility as 'internal' | 'shared' }, audience)) {
@@ -272,11 +234,7 @@ export async function deleteTaskForOrg(
   audience: Audience,
 ) {
   if (audience === 'external') throw AppError.forbidden('External audience cannot delete tasks')
-  const existing = await tasksRepo.getTask(db, orgId, id)
-  if (!existing) throw AppError.notFound('Task not found')
-  // Comments first: if the task delete then fails, the task is still there and a retry finishes.
-  await commentsRepo.deleteByTarget(db, orgId, 'task', id)
-  await tasksRepo.deleteTask(db, orgId, id)
+  if (!(await deleteTaskWithComments(db, orgId, id))) throw AppError.notFound('Task not found')
   await recordTaskMutation(db, runtime, { kind: 'delete', orgId, taskId: id, actorId })
 }
 

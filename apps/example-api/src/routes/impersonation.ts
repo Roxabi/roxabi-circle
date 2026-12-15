@@ -1,12 +1,16 @@
-import { createRoute, OpenAPIHono, z } from '@hono/zod-openapi'
+import { createRoute, OpenAPIHono } from '@hono/zod-openapi'
 import {
   findImpersonationSession,
   listImpersonationPermissions,
   setImpersonationPermissions,
-  startImpersonationSession,
+  startImpersonationSessionForApp,
   stopImpersonationSession,
 } from '@kit/auth/repos/impersonation'
+import { stopOrganizationRepresentation } from '@kit/auth/repos/organization-representation'
 import { AppError } from '@kit/core'
+import type { Context } from 'hono'
+import * as z from 'zod'
+import { EXAMPLE_APP_ID } from '../lib/app-id'
 import {
   authErrorResponses,
   errorResponse,
@@ -14,8 +18,8 @@ import {
   sessionOnlySecurity,
   validationErrorResponse,
 } from '../lib/openapi'
-import * as platformRolesRepo from '../repos/platform-roles'
-import { getImpersonationEligibility, getImpersonationInfo } from '../services/impersonation'
+import { authorization } from '../middleware/authorization'
+import { findEligibleImpersonation } from '../services/impersonation'
 import type { AppEnv } from '../types'
 
 const rolePermission = z
@@ -54,6 +58,7 @@ const permissionsGet = createRoute({
   tags: ['impersonation'],
   summary: 'Get impersonation permissions',
   security: sessionOnlySecurity,
+  middleware: [authorization.requireSession] as const,
   responses: {
     200: { description: 'Role permissions', content: json(permissionsResponse) },
     ...authErrorResponses,
@@ -65,6 +70,7 @@ const permissionsPatch = createRoute({
   tags: ['impersonation'],
   summary: 'Set impersonation permissions',
   security: sessionOnlySecurity,
+  middleware: [authorization.requireSession] as const,
   request: { body: { content: { 'application/json': { schema: rolePermission } } } },
   responses: {
     200: { description: 'Role permissions', content: json(permissionsResponse) },
@@ -79,6 +85,7 @@ const start = createRoute({
   tags: ['impersonation'],
   summary: 'Start impersonating an organization member',
   security: sessionOnlySecurity,
+  middleware: [authorization.requireSession] as const,
   request: { body: { content: { 'application/json': { schema: startBody } } } },
   responses: {
     200: {
@@ -98,6 +105,7 @@ const stop = createRoute({
   tags: ['impersonation'],
   summary: 'Return to the operator identity',
   security: sessionOnlySecurity,
+  middleware: [authorization.requireSession] as const,
   request: { body: { content: { 'application/json': { schema: stopBody } } } },
   responses: {
     200: {
@@ -112,23 +120,16 @@ const stop = createRoute({
   },
 })
 
-function identity(c: {
-  get: (key: 'actorSubject' | 'sessionId') => string | undefined
-  req: { header: (name: string) => string | undefined }
-}) {
-  if (/^Bearer\s/i.test(c.req.header('authorization') ?? ''))
-    throw AppError.forbidden('A session cookie is required')
-  const actorUserId = c.get('actorSubject')
-  const sessionId = c.get('sessionId')
-  if (!(actorUserId && sessionId)) throw AppError.unauthorized('A valid session is required')
-  return { actorUserId, sessionId }
+function actorSession(c: Context<AppEnv>) {
+  const { identity, delegation } = authorization.view(c)
+  if (delegation) return delegation.actor
+  if (identity?.method !== 'session') throw AppError.unauthorized('A valid session is required')
+  return identity
 }
 
 impersonationRoutes.openapi(permissionsGet, async (c) => {
-  const { actorUserId } = identity(c)
   const db = c.get('db')!
-  if ((await platformRolesRepo.getPlatformRole(db, actorUserId)) !== 'super_admin')
-    throw AppError.forbidden()
+  if (authorization.view(c).platformRole !== 'super_admin') throw AppError.forbidden()
   return c.json({
     permissions: await listImpersonationPermissions(db),
     requestId: c.get('requestId'),
@@ -138,12 +139,9 @@ impersonationRoutes.openapi(permissionsGet, async (c) => {
 impersonationRoutes.openapi(
   permissionsPatch,
   async (c) => {
-    const { actorUserId, sessionId } = identity(c)
+    const { subject: actorUserId } = actorSession(c)
     const db = c.get('db')!
-    if ((await platformRolesRepo.getPlatformRole(db, actorUserId)) !== 'super_admin')
-      throw AppError.forbidden()
-    if (await findImpersonationSession(db, sessionId))
-      throw AppError.forbidden('Cannot configure permissions while impersonating')
+    if (authorization.view(c).platformRole !== 'super_admin') throw AppError.forbidden()
     await setImpersonationPermissions(db, c.req.valid('json'), {
       actorUserId,
       requestId: c.get('requestId'),
@@ -163,10 +161,8 @@ impersonationRoutes.openapi(
 impersonationRoutes.openapi(
   start,
   async (c) => {
-    const { actorUserId, sessionId } = identity(c)
+    const { subject: actorUserId, sessionId } = actorSession(c)
     const db = c.get('db')!
-    if (await findImpersonationSession(db, sessionId))
-      throw AppError.conflict('Already impersonating')
     const row = {
       id: crypto.randomUUID(),
       sessionId,
@@ -174,14 +170,20 @@ impersonationRoutes.openapi(
       ...c.req.valid('json'),
       createdAt: Date.now(),
     }
-    if (!(await getImpersonationEligibility(db, row)))
-      throw AppError.forbidden('Impersonation is not permitted')
+    const impersonation = await findEligibleImpersonation(db, row)
+    if (!impersonation) throw AppError.forbidden('Impersonation is not permitted')
     try {
-      await startImpersonationSession(db, row, {
-        actorUserId,
-        requestId: c.get('requestId'),
-        ip: c.req.header('cf-connecting-ip'),
-      })
+      const started = await startImpersonationSessionForApp(
+        db,
+        row,
+        {
+          actorUserId,
+          requestId: c.get('requestId'),
+          ip: c.req.header('cf-connecting-ip'),
+        },
+        EXAMPLE_APP_ID,
+      )
+      if (!started) throw AppError.conflict('Already impersonating')
     } catch (error) {
       if (await findImpersonationSession(db, sessionId))
         throw AppError.conflict('Already impersonating')
@@ -189,7 +191,7 @@ impersonationRoutes.openapi(
     }
     return c.json(
       {
-        impersonation: await getImpersonationInfo(db, row, true),
+        impersonation,
         requestId: c.get('requestId'),
       },
       200,
@@ -201,12 +203,21 @@ impersonationRoutes.openapi(
 impersonationRoutes.openapi(
   stop,
   async (c) => {
-    const { actorUserId, sessionId } = identity(c)
+    const { subject: actorUserId, sessionId } = actorSession(c)
     const db = c.get('db')!
     const expectedId = c.req.valid('json').impersonationId
-    const current = await findImpersonationSession(db, sessionId)
-    if (current && (current.id !== expectedId || current.actorUserId !== actorUserId))
+    const current = authorization.view(c).delegation
+    if (current && (current.id !== expectedId || current.actor.subject !== actorUserId))
       throw AppError.conflict('Impersonation context changed')
+    if (current?.representation) {
+      const stopped = await stopOrganizationRepresentation(db, {
+        appId: EXAMPLE_APP_ID,
+        sessionId,
+        expectedId,
+      })
+      if (!stopped) throw AppError.conflict('Impersonation context changed')
+      return c.json({ stopped, requestId: c.get('requestId') }, 200)
+    }
     const stopped = await stopImpersonationSession(
       db,
       { sessionId, expectedId },

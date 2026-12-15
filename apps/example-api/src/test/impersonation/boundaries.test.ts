@@ -53,7 +53,10 @@ describe('impersonation security boundaries', () => {
   it('denies credential, security, durable flow and personal surfaces even with a valid fence', async () => {
     const { app, env, db, actor, request, id } = await setup()
     const other = await loginCookie(app, env, 'staff@kit.local', TENANCY_PASSWORD)
-    const minted = await request(other, '/api/keys', 'POST', { name: 'separate session key' })
+    const minted = await request(other, '/api/keys', 'POST', {
+      name: 'separate session key',
+      scopes: ['read', 'write', 'admin'],
+    })
     expect(minted.status).toBe(200)
     const { key } = (await minted.json()) as { key: string }
     const keysBefore = await db.select().from(apiKeys)
@@ -92,7 +95,10 @@ describe('impersonation security boundaries', () => {
   it('rejects a retired context fence even with a valid bearer and no valid cookie', async () => {
     const { app, env, db, actor, request, id } = await setup()
     const other = await loginCookie(app, env, 'staff@kit.local', TENANCY_PASSWORD)
-    const minted = await request(other, '/api/keys', 'POST', { name: 'fence regression' })
+    const minted = await request(other, '/api/keys', 'POST', {
+      name: 'fence regression',
+      scopes: ['read', 'write', 'admin'],
+    })
     expect(minted.status).toBe(200)
     const { key } = (await minted.json()) as { key: string }
     expect(
@@ -116,6 +122,51 @@ describe('impersonation security boundaries', () => {
       expect(response.status).toBe(409)
     }
     expect(await db.select().from(kitTasks).where(eq(kitTasks.title, title))).toEqual([])
+  })
+
+  it('recovers the browser session even when the separate Organization detail query fails', async () => {
+    const { app, env, actor, request, id } = await setup()
+    const detail = '/api/orgs/org_acme'
+    const other = await loginCookie(app, env, 'staff@kit.local', TENANCY_PASSWORD)
+    expect((await request(other, detail)).status).toBe(200)
+
+    const binding = env.DB
+    let detailReads = 0
+    env.DB = {
+      ...binding,
+      prepare(sql: string) {
+        if (sql.startsWith('select "name", "slug", "logo", "metadata"')) {
+          detailReads++
+          return binding.prepare(sql.replace('"logo"', '"missing_test_column"'))
+        }
+        return binding.prepare(sql)
+      },
+    }
+    expect((await request(other, detail)).status).toBe(503)
+    expect(detailReads).toBe(1)
+
+    const me = await request(actor, '/api/me')
+    expect(me.status).toBe(200)
+    expect(meResponseSchema.parse(await me.json())).toMatchObject({
+      subject: 'user_team_owner',
+      impersonation: { id, active: true },
+    })
+    const stop = await request(
+      actor,
+      '/api/impersonation/stop',
+      'POST',
+      { impersonationId: id },
+      id,
+    )
+    expect(stop.status).toBe(200)
+    expect(await stop.json()).toMatchObject({ stopped: true })
+    const recovered = await request(actor, '/api/me', 'GET', undefined, id)
+    expect(recovered.status).toBe(200)
+    expect(meResponseSchema.parse(await recovered.json())).toMatchObject({
+      subject: 'user_staff',
+      impersonation: null,
+    })
+    expect(detailReads).toBe(1)
   })
 
   it.each([

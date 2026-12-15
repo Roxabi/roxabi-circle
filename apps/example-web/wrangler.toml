@@ -1,7 +1,7 @@
 # Static SPA for kit showcase (Cloudflare Pages project "boilerplate").
-# CD: Pages git build — scripts/kit/cf-builds/web-build.sh (see docs/kit/deploy-cloudflare.md).
-# Break-glass: bun run build && wrangler pages deploy dist --project-name=boilerplate --branch=main
-# Custom domain: boilerplate.roxabi.dev
+# CD: Pages git build — scripts/kit/cf-builds/web-build.ts (see docs/kit/deploy-cloudflare.md).
+# Break-glass (from deploy/main): bun run build && wrangler pages deploy dist --project-name=boilerplate --branch=deploy/main
+# No public showcase is currently deployed.
 name = "boilerplate"
 compatibility_date = "2026-07-01"
 pages_build_output_dir = "dist"

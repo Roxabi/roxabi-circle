@@ -1,6 +1,11 @@
+import { type ChangelogCatalogMessages, changelogFr } from './changelog-catalog'
 import type { FlowsMessages } from './flows-catalog'
 import { flowsFr } from './flows-catalog'
+import { type FormOverlayMessages, formOverlayFr } from './form-overlay-catalog'
+import { type FoundationsMessages, foundationsFr } from './foundations-catalog'
 import { type ImpersonationMessages, impersonationFr } from './impersonation-catalog'
+import { type KeysMessages, keysFr } from './keys-catalog'
+import { type SortMessages, sortFr } from './sort-catalog'
 
 export type Messages = {
   appTitle: string
@@ -48,6 +53,8 @@ export type Messages = {
   magicHint: string
   email: string
   password: string
+  showPasswordLabel: string
+  hidePasswordLabel: string
   submit: string
   logout: string
   notes: string
@@ -63,13 +70,6 @@ export type Messages = {
   tableFilterWithBody: string
   tableFilterEmptyBody: string
   tableNoResults: string
-  tableSortHint: string
-  keys: string
-  keysDesc: string
-  mintKey: string
-  mintKeyDesc: string
-  copyKey: string
-  keyOnce: string
   settings: string
   settingsDesc: string
   appearance: string
@@ -149,9 +149,6 @@ export type Messages = {
   taskCommentAdded: string
   navSettings: string
   navChangelog: string
-  changelogTitle: string
-  changelogDesc: string
-  changelogEmpty: string
   navDesignSystem: string
   navPlatform: string
   navSecondary: string
@@ -174,6 +171,8 @@ export type Messages = {
   adminUserName: string
   adminUserPlane: string
   adminUserPlaneClient: string
+  adminUserPlaneStaff: string
+  adminUserPlaneSuper: string
   adminUserOrg: string
   adminUserOrgNone: string
   adminUserSendEmail: string
@@ -218,14 +217,10 @@ export type Messages = {
   designSystem: string
   designSystemDesc: string
   designSystemFooter: string
-  dsFoundations: string
-  dsFoundationsDesc: string
-  dsForms: string
   dsFeedback: string
   dsOverlays: string
   dsData: string
   dsTanstack: string
-  dsTanstackDesc: string
   dsTemplates: string
   dsTemplatesDesc: string
   dsOnThisPage: string
@@ -251,6 +246,9 @@ export type Messages = {
   errTitleRequired: string
   errSupportCta: string
   errPageTitle: string
+  notFoundTitle: string
+  notFoundDesc: string
+  backToHome: string
   envBannerLocal: string
   envBannerStaging: string
   envBannerAdmin: string
@@ -281,6 +279,8 @@ export type Messages = {
   inviteAcceptSubmit: string
   inviteAcceptMissing: string
   inviteAccepted: string
+  inviteRefreshing: string
+  inviteRefreshFailed: string
   orgRolesTitle: string
   orgRolesDesc: string
   orgRoleKey: string
@@ -298,25 +298,34 @@ export type Messages = {
   membersEmpty: string
   inviteExpires: string
 } & FlowsMessages &
-  ImpersonationMessages
+  FormOverlayMessages &
+  FoundationsMessages &
+  ImpersonationMessages &
+  KeysMessages &
+  ChangelogCatalogMessages &
+  SortMessages
 
 export const fr: Messages = {
+  ...formOverlayFr,
+  ...foundationsFr,
   ...impersonationFr,
-  appTitle: 'Kit Kit',
-  appSubtitle: 'example-web · starter SaaS',
+  ...keysFr,
+  ...sortFr,
+  appTitle: 'Unkillable Kit',
+  appSubtitle: 'Votre espace de travail en un coup d’œil',
   login: 'Connexion',
   loginTitle: 'Connexion',
-  loginDesc: 'Session cookie HttpOnly · credentials include',
-  welcomeTitle: 'Bienvenue sur Kit Kit',
+  loginDesc: 'Connectez-vous pour accéder à votre espace.',
+  welcomeTitle: 'Bienvenue sur Unkillable Kit',
   forgotPassword: 'Mot de passe oublié ?',
   forgotTitle: 'Réinitialiser le mot de passe',
   forgotDesc: 'Entrez votre e-mail — nous enverrons un lien si un compte existe.',
   forgotSubmit: 'Envoyer le lien',
-  forgotEmailHint: 'Réponse générique (pas d’énumération de comptes). Transport log en local.',
+  forgotEmailHint: 'Saisissez l’adresse e-mail associée à votre compte.',
   forgotEmailRequired: 'E-mail requis',
-  forgotSentTitle: 'Demande enregistrée',
+  forgotSentTitle: 'Demande reçue',
   forgotSentDesc:
-    'Si un compte existe, un e-mail de réinitialisation a été envoyé (transport log en local — console Worker).',
+    'Si un compte utilise cette adresse, un lien de réinitialisation lui a été envoyé.',
   resetPasswordTitle: 'Nouveau mot de passe',
   resetPasswordDesc: 'Choisissez un mot de passe d’au moins 8 caractères.',
   resetPasswordNew: 'Nouveau mot de passe',
@@ -331,7 +340,7 @@ export const fr: Messages = {
   loginLegal: 'En continuant, vous acceptez les conditions d’utilisation du kit démo.',
   signUp: 'Créer un compte',
   signUpTitle: 'Créer un compte',
-  signUpDesc: 'Inscription e-mail — session cookie HttpOnly.',
+  signUpDesc: 'Créez un compte pour accéder à votre espace.',
   signUpSubmit: 'Créer le compte',
   signUpName: 'Nom',
   signUpHasAccount: 'Déjà un compte ? Connexion',
@@ -341,16 +350,17 @@ export const fr: Messages = {
   loginModePassword: 'Mot de passe',
   loginModeMagic: 'Lien magique',
   magicSubmit: 'Envoyer le lien',
-  magicSentTitle: 'Vérifiez votre e-mail',
-  magicSentDesc:
-    'Si un compte existe, un lien de connexion a été envoyé (transport log en local — console Worker).',
-  magicHint: 'Réponse générique (pas d’énumération). Lien valable environ 5 minutes.',
+  magicSentTitle: 'Demande reçue',
+  magicSentDesc: 'Si un compte utilise cette adresse, un lien de connexion lui a été envoyé.',
+  magicHint: 'Le lien est valable environ 5 minutes.',
   email: 'E-mail',
   password: 'Mot de passe',
+  showPasswordLabel: 'Afficher le mot de passe',
+  hidePasswordLabel: 'Masquer le mot de passe',
   submit: 'Se connecter',
   logout: 'Déconnexion',
   notes: 'Notes',
-  notesDesc: 'CRUD démo (D1 + pièces jointes R2 optionnelles)',
+  notesDesc: 'Rédigez et organisez vos notes et pièces jointes.',
   createNote: 'Créer une note',
   noteBodyHint: 'Markdown OK — **gras**, listes, liens…',
   title: 'Titre',
@@ -362,13 +372,6 @@ export const fr: Messages = {
   tableFilterWithBody: 'Avec corps',
   tableFilterEmptyBody: 'Corps vide',
   tableNoResults: 'Aucun résultat pour ce filtre / recherche',
-  tableSortHint: 'Cliquer pour trier',
-  keys: 'Clés API',
-  keysDesc: 'Mint une clé sk_ pour MCP / machine auth',
-  mintKey: 'Générer une clé',
-  mintKeyDesc: 'La clé en clair n’est affichée qu’une fois.',
-  copyKey: 'Copier',
-  keyOnce: 'Copiez-la maintenant — elle ne sera plus visible.',
   settings: 'Paramètres',
   settingsDesc: 'Thème, langue et compte démo',
   appearance: 'Apparence',
@@ -378,8 +381,8 @@ export const fr: Messages = {
   language: 'Langue',
   me: 'Compte',
   sendEmail: 'Envoyer e-mail démo',
-  emailSent: 'E-mail démo envoyé (transport log en local — console Worker)',
-  mailpit: 'Log local (console Worker)',
+  emailSent: 'E-mail de démonstration envoyé',
+  mailpit: 'E-mail de démonstration',
   health: 'API',
   empty: 'Aucune note pour l’instant',
   error: 'Erreur',
@@ -397,8 +400,8 @@ export const fr: Messages = {
   itemUpdated: 'Élément mis à jour',
   itemDeleted: 'Élément supprimé',
   noteDeleted: 'Note supprimée',
-  itemsTitle: 'MasterData (démo)',
-  itemsDescription: 'Entité référentielle demo_items — pattern kit copiable (CRUD + ownership).',
+  itemsTitle: 'Catalogue',
+  itemsDescription: 'Gérez les éléments de votre catalogue.',
   itemCreate: 'Nouvel élément',
   itemEdit: 'Modifier',
   itemCode: 'Code',
@@ -409,7 +412,7 @@ export const fr: Messages = {
   itemActiveNo: 'Non',
   itemSearchPlaceholder: 'Filtrer code / libellé…',
   itemEmptyTitle: 'Aucun élément',
-  itemEmptyDescription: 'Créez une entrée catalogue pour dogfooder le pattern MasterData.',
+  itemEmptyDescription: 'Créez un élément pour l’ajouter au catalogue.',
   itemDeleteConfirmTitle: 'Supprimer cet élément ?',
   keyMinted: 'Clé API générée',
   keyRevoked: 'Clé révoquée',
@@ -418,20 +421,19 @@ export const fr: Messages = {
   revokeKey: 'Révoquer',
   confirmRevoke: 'Révoquer cette clé API ? Elle ne pourra plus être utilisée.',
   bearerTitle: 'Bearer',
-  bearerDesc: 'Authorization: Bearer sk_…',
-  bearerHelp:
-    'Les clients MCP / machine appellent la même API Hono avec une clé sk_ mintée ici (session uniquement).',
-  bearerSessionNote: 'Les sessions UI restent en cookies HttpOnly — pas de clé d’équipe partagée.',
+  bearerDesc: 'Utilisez une clé API pour connecter vos outils.',
+  bearerHelp: 'Créez une clé personnelle pour connecter vos outils compatibles.',
+  bearerSessionNote: 'Gardez votre clé privée et révoquez-la si elle est compromise.',
   copied: 'Copié dans le presse-papiers',
   navDashboard: 'Dashboard',
   navNotes: 'Notes',
   navItems: 'Catalogue',
   navTasks: 'Tâches',
   navKeys: 'Clés API',
-  tasksDesc: 'Dogfood @kit/tasks — board main, visibilité, commentaires (org active).',
+  tasksDesc: 'Organisez votre travail et échangez avec votre équipe.',
   tasksNeedOrg: 'Sélectionnez une organisation pour charger les tâches.',
   tasksEmpty: 'Aucune tâche',
-  tasksEmptyDesc: 'Créez une tâche pour valider le module tasks sur cette org.',
+  tasksEmptyDesc: 'Créez une tâche pour commencer.',
   tasksList: 'Liste',
   taskCreate: 'Nouvelle tâche',
   taskCreated: 'Tâche créée',
@@ -449,9 +451,7 @@ export const fr: Messages = {
   taskCommentAdded: 'Commentaire ajouté',
   navSettings: 'Paramètres',
   navChangelog: 'Nouveautés',
-  changelogTitle: 'Nouveautés',
-  changelogDesc: 'Ce qui a changé dans le kit (demo app-owned).',
-  changelogEmpty: 'Aucune note de version pour le moment.',
+  ...changelogFr,
   navDesignSystem: 'Design system',
   navPlatform: 'Plateforme',
   navSecondary: 'Plus',
@@ -464,16 +464,18 @@ export const fr: Messages = {
   navAdminHome: 'Accueil BO',
   navAppHome: 'Accueil app',
   shellAdminSubtitle: 'Back-office plateforme',
-  shellAppSubtitle: 'Espace client multi-tenant',
+  shellAppSubtitle: 'Votre espace de travail',
   orgPicker: 'Organisation active',
   orgPickerEmpty: 'Aucune organisation',
-  adminOrgsDesc: 'Staff = memberships · super = catalogue',
-  adminUsersDesc: 'Provisionner des comptes, plane et memberships',
+  adminOrgsDesc: 'Consultez et gérez les organisations.',
+  adminUsersDesc: 'Gérez les comptes et les membres des organisations.',
   adminUserCreateTitle: 'Créer un utilisateur',
-  adminUserCreateDesc: 'Compte BA + e-mail de première connexion (set password).',
+  adminUserCreateDesc: 'Créez un compte et envoyez un e-mail de bienvenue.',
   adminUserName: 'Nom',
-  adminUserPlane: 'Plane (platformRole)',
+  adminUserPlane: 'Accès au compte',
   adminUserPlaneClient: 'Client (aucun)',
+  adminUserPlaneStaff: 'Équipe',
+  adminUserPlaneSuper: 'Administrateur de la plateforme',
   adminUserOrg: 'Organisation (optionnel)',
   adminUserOrgNone: '— aucune —',
   adminUserSendEmail: 'Envoyer l’e-mail de bienvenue',
@@ -499,11 +501,12 @@ export const fr: Messages = {
   offline: 'API hors ligne',
   account: 'Compte',
   displayName: 'Nom affiché',
-  displayNameHint: 'Visible dans le shell et les e-mails kit.',
+  displayNameHint: 'Visible dans votre espace et vos e-mails.',
   profileSaved: 'Profil mis à jour',
   profileNameRequired: 'Le nom est requis',
   changePasswordTitle: 'Changer le mot de passe',
-  changePasswordDesc: 'Session active — pas besoin de lien e-mail.',
+  changePasswordDesc:
+    'Changer votre mot de passe ferme toutes vos autres sessions. Vous restez connecté ici.',
   changePasswordCurrent: 'Mot de passe actuel',
   changePasswordNew: 'Nouveau mot de passe',
   changePasswordConfirm: 'Confirmer',
@@ -511,23 +514,17 @@ export const fr: Messages = {
   changePasswordSuccess: 'Mot de passe mis à jour',
   changePasswordWrong: 'Mot de passe actuel incorrect',
   changePasswordReauth: 'Reconnectez-vous pour modifier le mot de passe',
-  changePasswordRevokeOthers: 'Déconnecter les autres sessions',
+  changePasswordRevokeOthers: 'Remplacer la session dans ce navigateur',
   changePasswordTooShort: 'Au moins 8 caractères',
   changePasswordMismatch: 'Les mots de passe ne correspondent pas',
   changePasswordCurrentRequired: 'Mot de passe actuel requis',
   designSystem: 'Design system',
-  designSystemDesc:
-    'Catalogue shadcn Base (base-nova) · réservé plateforme · templates de page de référence',
-  designSystemFooter: '100 % composants @kit/ui (registry shadcn + @base-ui/react)',
-  dsFoundations: 'Fondations',
-  dsFoundationsDesc: 'Tokens couleur, typo, radius (CSS variables shadcn)',
-  dsForms: 'Formulaires',
+  designSystemDesc: 'Découvrez les composants et modèles de page.',
+  designSystemFooter: 'Composants et exemples d’interface',
   dsFeedback: 'Feedback',
   dsOverlays: 'Overlays',
   dsData: 'Data display',
   dsTanstack: 'TanStack',
-  dsTanstackDesc:
-    'Form + Table + Markdown (+ hotkeys dans main/notes) — dogfood headless pour products',
   dsTemplates: 'Templates de page',
   dsTemplatesDesc: 'Motifs d’écran SaaS réutilisables (auth, empty, settings, KPI, liste)',
   dsOnThisPage: 'Sur cette page',
@@ -548,18 +545,21 @@ export const fr: Messages = {
   errTitleRequired: 'Titre requis',
   errSupportCta: 'Contacter le support',
   errPageTitle: 'Une erreur est survenue',
+  notFoundTitle: 'Page introuvable',
+  notFoundDesc: 'La page recherchée n’existe pas.',
+  backToHome: 'Retour à l’accueil',
   envBannerLocal: 'Environnement local — données de démo uniquement',
   envBannerStaging: 'Environnement staging — ne pas utiliser pour de vraies données',
-  envBannerAdmin: 'Compte admin seed',
+  envBannerAdmin: 'Compte de démonstration',
   modulesTitle: 'Modules',
-  modulesDesc: 'Activation des fonctionnalités optionnelles (D1 kit_modules)',
+  modulesDesc: 'Gérez les fonctionnalités optionnelles.',
   moduleOn: 'Activé',
   moduleOff: 'Désactivé',
   moduleNotConfigured: 'Non configuré',
   backToSettings: 'Retour paramètres',
   errIntegrationNotConfigured: 'Configure l’intégration avant d’activer ce module',
   inviteTitle: 'Inviter un membre',
-  inviteDesc: 'Envoi d’une invitation (e-mail log local / transport kit).',
+  inviteDesc: 'Invitez une personne à rejoindre cette organisation.',
   inviteRole: 'Rôle',
   roleOwner: 'Propriétaire',
   roleAdmin: 'Admin',
@@ -576,10 +576,13 @@ export const fr: Messages = {
   inviteAcceptTitle: 'Accepter l’invitation',
   inviteAcceptDesc: 'Compte de session',
   inviteAcceptSubmit: 'Rejoindre l’organisation',
-  inviteAcceptMissing: 'Lien d’invitation invalide (invitationId manquant).',
+  inviteAcceptMissing: 'Lien d’invitation invalide.',
   inviteAccepted: 'Invitation acceptée',
-  orgRolesTitle: 'Rôles & grants (Phase B)',
-  orgRolesDesc: 'Rôles système immuables · rôles custom + accès module (write|read|disabled)',
+  inviteRefreshing: 'Mise à jour de vos organisations…',
+  inviteRefreshFailed:
+    'Invitation acceptée, mais votre profil n’a pas pu être actualisé. Réessayez pour continuer.',
+  orgRolesTitle: 'Rôles et accès',
+  orgRolesDesc: 'Gérez les rôles personnalisés et les accès aux fonctionnalités.',
   orgRoleKey: 'Clé',
   orgRoleName: 'Nom',
   orgRoleCreate: 'Créer le rôle',

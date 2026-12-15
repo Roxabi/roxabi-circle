@@ -25,6 +25,7 @@ import { localeLabels } from '../lib/i18n'
 import { useLocale } from '../lib/locale'
 import { useOrgContext } from '../lib/org-context'
 import { ImpersonationBanner } from './impersonation-banner'
+import { ShellCommandPalette } from './shell-command-palette'
 import { ShellBrand, ShellNav, ShellUserExtras } from './shell-nav'
 import { pageTitle } from './shell-title'
 
@@ -72,6 +73,7 @@ function ShellChrome({ mode, children }: { mode: ShellMode; children: ReactNode 
   const homeTo = mode === 'admin' ? '/admin' : '/app'
   const subtitle = mode === 'admin' ? m.shellAdminSubtitle : m.shellAppSubtitle
   const platform = isPlatformActor(me.data)
+  const delegation = me.data?.impersonation ?? me.data?.organizationRepresentation?.session
 
   return (
     <>
@@ -87,7 +89,7 @@ function ShellChrome({ mode, children }: { mode: ShellMode; children: ReactNode 
             m={m}
             showMembers={showMembers}
             activeOrgId={activeOrgId}
-            delegated={Boolean(me.data?.impersonation)}
+            delegated={Boolean(delegation)}
           />
         </SidebarContent>
 
@@ -106,7 +108,7 @@ function ShellChrome({ mode, children }: { mode: ShellMode; children: ReactNode 
               platform={platform}
               m={m}
               navigate={navigate}
-              delegated={Boolean(me.data?.impersonation)}
+              delegated={Boolean(delegation)}
             />
             <DropdownMenuSeparator />
             <LocaleSwitcher
@@ -126,7 +128,7 @@ function ShellChrome({ mode, children }: { mode: ShellMode; children: ReactNode 
       </Sidebar>
 
       <SidebarInset>
-        {me.data?.impersonation ? <ImpersonationBanner /> : null}
+        {delegation ? <ImpersonationBanner /> : null}
         <header className="flex h-16 shrink-0 items-center gap-2 transition-[width,height] ease-linear group-has-data-[collapsible=icon]/sidebar-wrapper:h-12">
           <div className="flex w-full items-center gap-2 px-4 lg:gap-3 lg:px-6">
             <SidebarTrigger className="-ml-1" />
@@ -135,6 +137,18 @@ function ShellChrome({ mode, children }: { mode: ShellMode; children: ReactNode 
               className="mr-2 data-vertical:h-4 data-vertical:self-auto"
             />
             <h1 className="text-sm font-medium">{title}</h1>
+            <ShellCommandPalette
+              key={JSON.stringify([mode, activeOrgId, delegation?.id])}
+              mode={mode}
+              delegated={Boolean(delegation)}
+              onNavigate={(href) => {
+                const destination = new URL(href, window.location.origin)
+                const revealsNote =
+                  destination.pathname === '/app/notes' && destination.searchParams.has('noteId')
+                // Let the selected row position itself instead of resetting scroll after commit.
+                void navigate({ href, resetScroll: !revealsNote })
+              }}
+            />
           </div>
         </header>
         <div className="flex flex-1 flex-col">

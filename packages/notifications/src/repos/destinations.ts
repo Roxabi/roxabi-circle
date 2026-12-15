@@ -1,10 +1,11 @@
 import { auditEvents } from '@kit/auth/schema'
 import { AppError, takeListPage } from '@kit/core'
 import type { ListQuery } from '@kit/types'
-import { and, desc, eq, lt, ne, or, type SQL, sql } from 'drizzle-orm'
-import { z } from 'zod'
+import { and, desc, eq, ne, or, type SQL, sql } from 'drizzle-orm'
+import * as z from 'zod'
 import { kitNotificationDestinations as destinations } from '../drizzle-schema'
-import { checkedAudit, pageInput, selectorFrom, selectorValue } from './audit'
+import { checkedAudit, selectorFrom, selectorValue } from './audit'
+import { before, pageInput } from './page'
 import type { AuditRow, Db, DestinationRow } from './types'
 import {
   channelKeySchema,
@@ -119,6 +120,12 @@ export async function createDestination(
   return mapDestination(rows[0]!)
 }
 
+function selectorMatches(row: DestinationRow, selector: DestinationRow['selector']): boolean {
+  return (
+    row.selector.kind === selector.kind && selectorValue(row.selector) === selectorValue(selector)
+  )
+}
+
 export async function updateDestinationSelector(
   db: Db,
   input: {
@@ -127,9 +134,11 @@ export async function updateDestinationSelector(
     selector: DestinationRow['selector']
     now: number
     audit: AuditRow
+    guard?: SQL
   },
 ): Promise<DestinationRow | null> {
-  const value = parseRepositoryInput(updateSchema, input)
+  const { guard, ...rest } = input
+  const value = parseRepositoryInput(updateSchema, rest)
   const audit = checkedAudit(value.audit, value.orgId, value.id, 'slack.destination_updated')
   const selector = selectorValue(value.selector)
   const owner = and(eq(destinations.orgId, value.orgId), eq(destinations.id, value.id))
@@ -143,23 +152,25 @@ export async function updateDestinationSelector(
           ne(destinations.selectorKind, value.selector.kind),
           ne(destinations.selectorValue, selector),
         ),
+        guard,
       ),
     )
   const insert = auditStatement(db, audit, and(owner, sql`changes() > 0`))
   const read = db.select().from(destinations).where(owner)
   const [, , rows] = await db.batch([mutation, insert, read])
-  return rows[0] ? mapDestination(rows[0]) : null
+  const row = rows[0] ? mapDestination(rows[0]) : null
+  if (!row || (guard && !selectorMatches(row, value.selector))) return null
+  return row
 }
 
 export async function listDestinations(db: Db, inputOrgId: string, inputQuery: ListQuery) {
   const orgId = parseRepositoryInput(identitySchema, inputOrgId)
   const { limit, cursor } = pageInput(inputQuery)
-  const seek =
-    cursor &&
-    or(
-      lt(destinations.createdAt, cursor.createdAt),
-      and(eq(destinations.createdAt, cursor.createdAt), lt(destinations.id, cursor.id)),
-    )
+  const seek = before(
+    sql<number>`${destinations.createdAt}`,
+    sql<string>`${destinations.id}`,
+    cursor,
+  )
   const rows = await db
     .select()
     .from(destinations)

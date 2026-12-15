@@ -49,6 +49,8 @@ describe('buildInviteEmailText', () => {
   it('builds subject with org name (header scrub is EmailPort responsibility)', () => {
     const m = buildInviteEmailText({
       to: 'a@b.c',
+      locale: 'en',
+      productName: 'Example',
       orgName: 'Acme',
       acceptUrl: 'http://localhost:5173/invite/accept?invitationId=inv_x',
       expiresAt: new Date('2030-01-01T00:00:00.000Z'),
@@ -64,6 +66,8 @@ describe('buildMagicLinkEmailText', () => {
   it('builds subject and text with magic URL', () => {
     const m = buildMagicLinkEmailText({
       to: 'a@b.c',
+      locale: 'en',
+      productName: 'Example',
       magicUrl: 'http://localhost:8787/api/auth/magic-link/verify?token=abc',
       expiresHint: 'about 5 minutes',
       allowedOrigins: [],
@@ -79,6 +83,8 @@ describe('buildMagicLinkEmailText', () => {
     expect(() =>
       buildMagicLinkEmailText({
         to: 'a@b.c',
+        locale: 'en',
+        productName: 'Example',
         magicUrl: 'javascript:alert(1)',
         allowedOrigins: [],
       }),
@@ -360,6 +366,36 @@ describe('createEmailPort (product path — leaves not public)', () => {
 
     await port.send({ to: 'qa@example.com', subject: 'x', text: 'y' })
     expect(send).toHaveBeenCalledTimes(1)
+  })
+
+  it('applies staging transport restrictions equally to address proofs', async () => {
+    const send = cfSendMock()
+    const port = createEmailPort({
+      transport: 'cf',
+      environment: 'staging',
+      email: { send },
+      from: 'noreply@example.com',
+      allowDomains: ['example.test'],
+    })
+    const message = { to: 'recipient@other.test', subject: 'Confirm', text: 'Proof' }
+    await expect(port.send(message)).rejects.toMatchObject({
+      code: 'EMAIL_RECIPIENT_DOMAIN_NOT_ALLOWED',
+    })
+    await expect(port.send({ ...message, purpose: 'address-proof' })).rejects.toMatchObject({
+      code: 'EMAIL_RECIPIENT_DOMAIN_NOT_ALLOWED',
+    })
+    expect(send).not.toHaveBeenCalled()
+
+    await port.send({ ...message, to: 'recipient@example.test', purpose: 'address-proof' })
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send.mock.calls[0]?.[0]).toEqual({
+      to: 'recipient@example.test',
+      from: { email: 'noreply@example.com' },
+      subject: '[TEST STAGING] Confirm',
+      text: 'Proof',
+      html: undefined,
+    })
+    expect(send.mock.calls[0]?.[0]).not.toHaveProperty('purpose')
   })
 
   it('allowlist runs on scrubbed to (trailing LS still matches allowlist domain)', async () => {

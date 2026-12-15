@@ -1,31 +1,56 @@
 /**
  * Per-request Better Auth factory (CF Workers pattern, ADR-0002 + ADR-0008 D6).
  * Products import this — they do not copy `example-api/src/lib/better-auth.ts`.
+ *
+ * Configuration is checked when the factory is called; the Better Auth instance is built on its
+ * first use, so a request that only reads the session cookie issuer never constructs it.
  */
-import { betterAuth } from 'better-auth'
+import type { KitD1Database } from '@kit/db'
 import { drizzleAdapter } from 'better-auth/adapters/drizzle'
-import { isAPIError } from 'better-auth/api'
+// The minimal initializer leaves out Kysely and its migration runner; the factory supplies Drizzle.
+import { betterAuth } from 'better-auth/minimal'
 import { magicLink } from 'better-auth/plugins'
 import { drizzle } from 'drizzle-orm/d1'
 import {
-  type AuthEmailPort,
+  type AuthEmailOptions,
+  assertEmailConfig,
+  createResetPasswordSender,
   MAGIC_LINK_EXPIRES_IN_SEC,
   RESET_PASSWORD_TOKEN_EXPIRES_IN_SEC,
   sendMagicLinkMail,
-  sendResetPasswordMail,
 } from './auth-email'
 import { BA_BASE_PATH } from './better-auth-base-path'
 import { assertAuthSecret, assertTrustedOrigins } from './better-auth-env'
 import type { BetterAuthLike } from './better-auth-port'
-import {
-  type BetterAuthTables,
-  betterAuthDrizzleSchema,
-  withBetterAuthRelations,
-} from './better-auth-schema'
+import type { BetterAuthTables } from './better-auth-schema'
+import { apiErrorOptions, authenticationLinkOrigins } from './better-auth-urls'
+import { authSchema, readCallOptions } from './construction/call-options'
+import { lazily, onFirstUse } from './construction/on-first-use'
+import { createSafeHandler } from './construction/safe-handler'
 import { sessionCookieName } from './cookie-name'
 import { createFirstSessionAfterHook, type FirstSessionHandler } from './first-session-hook'
+import { createGoogleAdmission } from './google/admission'
+import {
+  type GoogleSignInOptions,
+  googleAccountHooks,
+  googleConfiguration,
+  googleRedirectOnlyPlugins,
+} from './google/sign-in'
 import { logBetterAuthEvent } from './logging/better-auth-logger'
+import {
+  composeLoginAddresses,
+  type LoginAddressesOption,
+  loginAddressesOptIn,
+} from './login-addresses/composition'
+import { type OidcProviderConfig, providerComposition } from './oidc/oidc-config'
+import { registerLogoutD1 } from './oidc/oidc-logout-planning'
 import { createKitOrganizationPlugin } from './org-plugin'
+import { createSessionAccountGuard, InactiveSessionError } from './policy/better-auth-session-guard'
+import { disablePasswordRoutes, isDisabledPasswordRoute } from './policy/password-routes'
+import { keepRelativeRedirectsOnOrigin, redirectTargetPolicy } from './policy/redirect-targets'
+import { createSessionGeneration } from './policy/session-generation'
+import { isAccountActive } from './repos/account-state'
+import { recordSessionCookie } from './request/effective-session-cookie'
 import { hashVerificationIdentifier } from './verification-identifier'
 
 /**
@@ -37,26 +62,9 @@ export type KitBetterAuth = BetterAuthLike & {
   handler: (request: Request) => Response | Promise<Response>
 }
 
-/**
- * D1 duck matching `@kit/db` `KitD1Database` (chainable `bind`, optional `batch`/`exec`).
- * Auth does not depend on `@kit/db` — keep this declaration in lockstep by hand.
- */
-type BetterAuthStatement = {
-  bind(...values: unknown[]): BetterAuthStatement
-  first<T = unknown>(): Promise<T | null>
-  run(): Promise<unknown>
-  all(): Promise<unknown>
-  raw<T = unknown>(): Promise<T[][]>
-}
-
-export type BetterAuthDatabase = {
-  prepare(query: string): BetterAuthStatement
-  batch?(statements: unknown[]): Promise<unknown>
-  exec?(query: string): Promise<unknown>
-}
-
+export type BetterAuthDatabase = KitD1Database
 export type CreateBetterAuthOpts = {
-  /** D1-shaped binding (or test double) — same members as `@kit/db` `KitD1Database`. */
+  /** `@kit/db` `KitD1Database` binding (or test double). */
   database: BetterAuthDatabase
   secret: string
   baseURL: string
@@ -69,137 +77,212 @@ export type CreateBetterAuthOpts = {
    * self-allowlist. Default false: pin `baseURL` origin into the allowlist.
    */
   requestDerivedBaseURL?: boolean
-  /** When set, registers magic-link + password-reset send. Omit for password-only peers. */
-  emailPort?: AuthEmailPort
   schema?: BetterAuthTables
   cookieName?: string
+  /**
+   * Default true (staging/production): every auth cookie is `__Host-` (Secure, Path=/, no Domain),
+   * so a sibling subdomain cannot set or shadow it. False only for plain-http dev/test.
+   */
   useSecureCookies?: boolean
   allowPublicSignup?: boolean
+  /** Disable native password authentication routes. Default false. */
+  disablePasswordAuth?: boolean
+  google?: GoogleSignInOptions
+  /** Absolute trusted App login URL for Google errors when OAuth state cannot supply one. */
+  googleErrorURL?: string
   /** Product typically wires audit `tryFirstLogin`. Omit if audit module is not mounted. */
   onFirstSession?: FirstSessionHandler
   magicLinkExpiresIn?: number
   resetPasswordTokenExpiresIn?: number
   /** Only for explicit development|test placeholders — never production. */
   allowKitPlaceholderSecret?: boolean
-}
+  /** Opt-in provider composition, created by the separate @kit/auth/oidc-provider entry. */
+  oidcProvider?: OidcProviderConfig
+  /**
+   * Verified login addresses (ADR-0031), on only with `enabled: true`: the whole lifecycle at once.
+   * Requires `emailPort`, `emailConfig` and the `login_addresses` schema set.
+   */
+  loginAddresses?: LoginAddressesOption
+} & AuthEmailOptions
 
-export function createBetterAuth(opts: CreateBetterAuthOpts): KitBetterAuth {
+export function createBetterAuth(input: CreateBetterAuthOpts): KitBetterAuth {
+  const opts = readCallOptions(input)
   assertAuthSecret('BETTER_AUTH_SECRET', opts.secret, {
     allowKitPlaceholder: opts.allowKitPlaceholderSecret,
   })
   const trustedOrigins = assertTrustedOrigins(opts.trustedOrigins, {
     allowLoopback: opts.allowLoopbackOrigins === true,
   })
-  const schema =
-    !opts.schema || opts.schema === betterAuthDrizzleSchema
-      ? betterAuthDrizzleSchema
-      : withBetterAuthRelations(opts.schema)
-  // drizzle-orm/d1 names the workers `D1Database` type; the public contract is the duck above.
-  const db = drizzle(opts.database as never, { schema })
   const cookieName = sessionCookieName({ name: opts.cookieName })
   const secure = opts.useSecureCookies ?? true
+  // Better Auth's own secure switch prefixes `__Secure-`, which a sibling subdomain can still set
+  // with `Domain=<registrable domain>`. The Kit names every auth cookie `__Host-` itself instead.
+  const hostPrefix = secure ? '__Host-' : ''
+  const sessionCookie = `${hostPrefix}${cookieName}`
   const publicSignup = opts.allowPublicSignup ?? false
-  const emailPort = opts.emailPort
-  const linkOrigins = new Set<string>(trustedOrigins)
-  let base: URL
-  try {
-    base = new URL(opts.baseURL)
-  } catch {
-    throw new Error('BETTER_AUTH_URL must be an absolute origin')
-  }
-  if (!opts.requestDerivedBaseURL) linkOrigins.add(base.origin)
-  // Better Auth routes on a baseURL path when there is one; the kit throttle matches BA_BASE_PATH.
-  const mount = base.pathname.replace(/\/+$/, '')
-  if (mount !== '' && mount !== BA_BASE_PATH) {
-    throw new Error(`BETTER_AUTH_URL path must be / or ${BA_BASE_PATH}`)
-  }
+  const { emailPort, emailConfig } = opts
+  assertEmailConfig(emailPort, emailConfig)
+  const loginAddresses = loginAddressesOptIn(opts.loginAddresses, emailPort, emailConfig)
+  // Better Auth treats falsy overrides as unset when issuing tokens.
+  const magicLinkExpiresIn = opts.magicLinkExpiresIn || MAGIC_LINK_EXPIRES_IN_SEC
+  const resetPasswordTokenExpiresIn =
+    opts.resetPasswordTokenExpiresIn || RESET_PASSWORD_TOKEN_EXPIRES_IN_SEC
   const tokenHref = {
-    allowedOrigins: [...linkOrigins],
+    allowedOrigins: authenticationLinkOrigins(opts, trustedOrigins),
     allowLoopbackHttp: opts.allowLoopbackOrigins === true,
   }
-
-  const auth = betterAuth({
-    baseURL: opts.baseURL,
-    basePath: BA_BASE_PATH,
-    // Leave Better Auth's default warn threshold intact; its messages and args are untrusted.
-    logger: { log: logBetterAuthEvent },
-    // Better Call otherwise logs the raw non-API error after Better Auth's logger returns.
-    onAPIError: { throw: true },
-    // The kit throttles in front, on D1 (`@kit/auth/repos/ba-throttle`). Better Auth's own limiter
-    // is memory per isolate, keyed `ip|path`, and on only when NODE_ENV is 'production': pinned off.
-    rateLimit: { enabled: false },
-    secret: opts.secret,
-    database: drizzleAdapter(db, {
-      provider: 'sqlite',
-      schema,
-    }),
-    databaseHooks: {
+  const google = opts.google !== undefined
+  const onAPIError = apiErrorOptions(google, trustedOrigins, opts.googleErrorURL)
+  const schema = authSchema(opts)
+  // drizzle-orm/d1 names the workers `D1Database` type; the public contract is `@kit/db` `KitD1Database`.
+  const store = lazily(() => drizzle(opts.database as never, { schema }))
+  const googleAdmission = createGoogleAdmission(opts.google?.admit)
+  const googleOptions = googleConfiguration(
+    opts.google,
+    store,
+    schema,
+    publicSignup,
+    googleAdmission,
+    loginAddresses !== undefined,
+  )
+  const auth = onFirstUse((): KitBetterAuth => {
+    const db = store()
+    const addresses =
+      loginAddresses && composeLoginAddresses(loginAddresses, { db, tokenHref, google })
+    const generation = createSessionGeneration(db, schema, google, addresses?.addressHolder)
+    const provider = providerComposition(
+      opts.oidcProvider,
+      (id) => isAccountActive(db, id, schema.user),
+      opts.database,
+    )
+    const instance = betterAuth({
+      baseURL: opts.baseURL,
+      basePath: BA_BASE_PATH,
+      disabledPaths: provider.disabledPaths,
+      // Leave Better Auth's default warn threshold intact; its messages and args are untrusted.
+      logger: { log: logBetterAuthEvent },
+      // Better Call otherwise logs the raw non-API error after Better Auth's logger returns.
+      onAPIError,
+      // The kit throttles in front, on D1 (`@kit/auth/repos/ba-throttle`). Better Auth's own limiter
+      // is memory per isolate, keyed `ip|path`, and on only when NODE_ENV is 'production': pinned off.
+      rateLimit: { enabled: false },
+      secret: opts.secret,
       session: {
-        create: {
-          after: createFirstSessionAfterHook(opts.onFirstSession),
+        cookieCache: { enabled: false },
+        additionalFields: {
+          credentialGeneration: { type: 'number', required: false, input: false, returned: false },
         },
       },
-    },
-    verification: { storeIdentifier: { hash: hashVerificationIdentifier } },
-    emailAndPassword: {
-      enabled: true,
-      disableSignUp: !publicSignup,
-      revokeSessionsOnPasswordReset: true,
-      resetPasswordTokenExpiresIn:
-        opts.resetPasswordTokenExpiresIn ?? RESET_PASSWORD_TOKEN_EXPIRES_IN_SEC,
-      ...(emailPort
-        ? {
-            sendResetPassword: async ({ user, url }) => {
-              await sendResetPasswordMail(emailPort, { email: user.email, url, ...tokenHref })
-            },
-          }
-        : {}),
-    },
-    plugins: [
-      createKitOrganizationPlugin(),
-      ...(emailPort
-        ? [
-            magicLink({
-              expiresIn: opts.magicLinkExpiresIn ?? MAGIC_LINK_EXPIRES_IN_SEC,
-              disableSignUp: !publicSignup,
-              sendMagicLink: async ({ email, url }) => {
-                await sendMagicLinkMail(emailPort, { email, url, ...tokenHref })
-              },
-            }),
-          ]
-        : []),
-    ],
-    advanced: {
-      disableOriginCheck: false,
-      database: { joins: true },
-      useSecureCookies: secure,
-      cookies: {
-        session_token: {
-          name: cookieName,
-          attributes: {
-            httpOnly: true,
-            sameSite: 'lax',
-            path: '/',
-            secure,
+      database: ((options) => {
+        const adapter = drizzleAdapter(db, { provider: 'sqlite', schema })(options)
+        // Logout planning sees every stored session; Better Auth reads only current ones.
+        const persisted = { ...adapter }
+        const guarded = generation.protect(adapter)
+        googleAdmission?.protect(guarded, db, schema)
+        return registerLogoutD1(guarded, opts.database, persisted)
+      }) as ReturnType<typeof drizzleAdapter>,
+      hooks: { before: createSessionAccountGuard(db, schema, generation) },
+      databaseHooks: {
+        account: google ? googleAccountHooks : undefined,
+        session: {
+          create: {
+            before: generation.stamp,
+            after: createFirstSessionAfterHook(opts.onFirstSession),
           },
         },
       },
-    },
-    trustedOrigins,
-  })
-  const handler = auth.handler
-  const safeHandler = async (request: Request): Promise<Response> => {
-    try {
-      const response = await handler(request)
-      if (response.status >= 500) console.error('[Better Auth] server_error_response')
-      return response
-    } catch (error) {
-      if (isAPIError(error)) throw error
-      console.error('[Better Auth] handler_exception')
-      return new Response(null, { status: 500, statusText: 'Internal Server Error' })
+      verification: { storeIdentifier: { hash: hashVerificationIdentifier } },
+      ...googleOptions,
+      emailAndPassword: {
+        enabled: !opts.disablePasswordAuth,
+        disableSignUp: !publicSignup,
+        // Hosted MCP grants use the D1 generation trigger on the password write instead.
+        revokeSessionsOnPasswordReset: true,
+        resetPasswordTokenExpiresIn,
+        ...(!opts.disablePasswordAuth && emailPort && emailConfig
+          ? {
+              sendResetPassword: createResetPasswordSender(
+                emailPort,
+                emailConfig,
+                tokenHref,
+                resetPasswordTokenExpiresIn,
+                addresses?.resetHandoff,
+              ),
+            }
+          : {}),
+      },
+      plugins: [
+        redirectTargetPolicy,
+        createKitOrganizationPlugin(),
+        ...provider.plugins,
+        ...googleRedirectOnlyPlugins(google),
+        ...(addresses?.plugins ?? []),
+        ...(emailPort && emailConfig
+          ? [
+              magicLink({
+                expiresIn: magicLinkExpiresIn,
+                disableSignUp: !publicSignup,
+                sendMagicLink: async ({ email, url }) => {
+                  await sendMagicLinkMail(emailPort, {
+                    email,
+                    url,
+                    emailConfig,
+                    expiresInSec: magicLinkExpiresIn,
+                    ...tokenHref,
+                  })
+                },
+              }),
+            ]
+          : []),
+      ],
+      advanced: {
+        disableOriginCheck: false,
+        backgroundTasks: provider.backgroundTasks,
+        database: { joins: true },
+        useSecureCookies: false,
+        cookiePrefix: `${hostPrefix}better-auth`,
+        defaultCookieAttributes: { secure, path: '/' },
+        cookies: {
+          session_token: {
+            name: sessionCookie,
+            attributes: { httpOnly: true, sameSite: 'lax', path: '/', secure },
+          },
+        },
+      },
+      trustedOrigins,
+    })
+    const handle = keepRelativeRedirectsOnOrigin(createSafeHandler(instance.handler))
+    instance.fetch = instance.handler = (request) => {
+      if (
+        opts.disablePasswordAuth &&
+        isDisabledPasswordRoute(auth, new URL(request.url).pathname)
+      ) {
+        return Promise.resolve(new Response(null, { status: 404 }))
+      }
+      return provider.protectResponse?.(request, handle) ?? handle(request)
     }
-  }
-  auth.handler = safeHandler
-  auth.fetch = safeHandler
+    instance.api.getSession = new Proxy(instance.api.getSession, {
+      async apply(target, thisArg, args) {
+        try {
+          return await Reflect.apply(target, thisArg, args)
+        } catch (error) {
+          const options = args[0] as
+            | { asResponse?: boolean; returnHeaders?: boolean; returnStatus?: boolean }
+            | undefined
+          const rawSession = !(
+            options?.asResponse ||
+            options?.returnHeaders ||
+            options?.returnStatus
+          )
+          if (error instanceof InactiveSessionError && rawSession) return null
+          throw error
+        }
+      },
+    })
+    return instance
+  })
+  // Keyed by the returned handle: reading the issuer must not build the instance.
+  recordSessionCookie(auth, sessionCookie, opts.secret)
+  if (opts.disablePasswordAuth) disablePasswordRoutes(auth)
   return auth
 }

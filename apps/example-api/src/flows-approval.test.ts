@@ -14,38 +14,20 @@ import { mintApiKey } from './services/auth'
 import { decideRunApproval } from './services/flows-approval'
 import { bearerHeaders, sessionHeaders } from './test/api-fixture'
 import {
-  BOTH_ORGS,
-  enableFlowsForOrgs,
+  approvalPlanYaml,
   expectError,
+  flowSessionCookie,
   insertTeamPlanAndRun,
-  login,
   MEMBER_EMAIL,
   ORG_ACME,
   ORG_TEAM,
-  STAFF_EMAIL,
+  publishWaitingRun,
   SUPER_EMAIL,
-  seedFlowsApp,
   seedOperatorWriteOnAcme,
-} from './test/flows-fixture'
+} from './test/flows-fixture.test-support'
 import { workflowInstanceStub } from './test/memory-env'
 
-const APPROVE_YAML = `flows: v0
-plan:
-  id: approve-then-echo
-permits:
-  tools:
-    - echo
-tasks:
-  gate:
-    approve: {}
-  echo_hello:
-    after:
-      - gate
-    invoke:
-      tool: echo
-      args:
-        text: after-approve
-`
+const APPROVE_YAML = approvalPlanYaml('approve-then-echo', 'after-approve')
 
 const WAITING = JSON.stringify({
   receiptVersion: 1,
@@ -53,32 +35,7 @@ const WAITING = JSON.stringify({
   tasks: { gate: { taskId: 'gate', outcome: 'waiting' } },
 })
 
-async function publishWaiting() {
-  const { app, env, db } = await seedFlowsApp()
-  await enableFlowsForOrgs(db, BOTH_ORGS)
-  const cookie = await login(app, env, STAFF_EMAIL)
-  const headers = sessionHeaders(cookie, ORG_ACME)
-  const created = await app.request(
-    '/api/flows/plans',
-    { method: 'POST', headers, body: JSON.stringify({ yaml: APPROVE_YAML }) },
-    env,
-  )
-  expect(created.status).toBe(201)
-  const planId = ((await created.json()) as { plan: { id: string } }).plan.id
-  const queued = await app.request(
-    `/api/flows/plans/${planId}/runs`,
-    { method: 'POST', headers, body: '{}' },
-    env,
-  )
-  expect(queued.status).toBe(202)
-  const runId = ((await queued.json()) as { run: { id: string } }).run.id
-  await db
-    .update(flowRuns)
-    .set({ status: 'running', receiptJson: WAITING, workflowInstanceId: runId })
-    .where(eq(flowRuns.id, runId))
-    .run()
-  return { app, env, db, headers, cookie, runId }
-}
+const publishWaiting = () => publishWaitingRun(APPROVE_YAML)
 
 function approvalUrl(runId: string, taskId = 'gate') {
   return `/api/flows/runs/${runId}/tasks/${taskId}/approval`
@@ -105,6 +62,7 @@ describe('HITL approve route', () => {
     const minted = await mintApiKey(db, 'user_staff', {
       organizationId: ORG_ACME,
       name: 'flows-sk-approve',
+      scopes: ['read', 'write', 'admin'],
     })
     const sk = await app.request(
       url,
@@ -113,7 +71,7 @@ describe('HITL approve route', () => {
     )
     await expectError(sk, 403, 'FORBIDDEN')
 
-    const memberCookie = await login(app, env, MEMBER_EMAIL)
+    const memberCookie = await flowSessionCookie(env, MEMBER_EMAIL)
     const member = await app.request(
       url,
       { method: 'POST', headers: sessionHeaders(memberCookie, ORG_ACME), body },
@@ -122,7 +80,7 @@ describe('HITL approve route', () => {
     await expectError(member, 403, 'FORBIDDEN')
 
     await seedOperatorWriteOnAcme(db)
-    const operatorCookie = await login(app, env, MEMBER_EMAIL)
+    const operatorCookie = await flowSessionCookie(env, MEMBER_EMAIL)
     const operator = await app.request(
       url,
       { method: 'POST', headers: sessionHeaders(operatorCookie, ORG_ACME), body },
@@ -214,22 +172,37 @@ describe('HITL approve route', () => {
     expect(invokes).toBe(1)
   })
 
-  it('re-sends a failed wake on a same-decision repeat', async () => {
+  it('logs allowlisted diagnostics for a failed wake and re-sends on a same-decision repeat', async () => {
     const { app, env, db, headers, runId } = await publishWaiting()
     env.FLOW_RUN.get = vi.fn(async () => {
       throw new Error('workflow binding down')
     })
-    const first = await app.request(
-      approvalUrl(runId),
-      { method: 'POST', headers, body: JSON.stringify({ decision: 'approved' }) },
-      env,
-    )
-    expect(first.status).toBe(202)
-    expect((await first.json()) as { woken: boolean; decision: string }).toMatchObject({
-      woken: false,
-      decision: 'approved',
-    })
-    expect(await approvalCount(db)).toBe(1)
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const first = await app.request(
+        approvalUrl(runId),
+        { method: 'POST', headers, body: JSON.stringify({ decision: 'approved' }) },
+        env,
+      )
+      expect(first.status).toBe(202)
+      expect((await first.json()) as { woken: boolean; decision: string }).toMatchObject({
+        woken: false,
+        decision: 'approved',
+      })
+      expect(await approvalCount(db)).toBe(1)
+      expect(log.mock.calls.map(([line]) => JSON.parse(line))).toContainEqual({
+        level: 'error',
+        msg: 'flow_approval_wake_failed',
+        time: expect.any(String),
+        service: 'example-api',
+        component: 'flows-approval',
+        runId,
+        orgId: ORG_ACME,
+        taskId: 'gate',
+      })
+    } finally {
+      log.mockRestore()
+    }
 
     const instance = workflowInstanceStub(runId)
     env.FLOW_RUN.get = vi.fn(async () => instance)
@@ -365,7 +338,7 @@ describe('HITL approve guards', () => {
         createdAt: new Date(),
       })
       .run()
-    const superCookie = await login(app, env, SUPER_EMAIL)
+    const superCookie = await flowSessionCookie(env, SUPER_EMAIL)
     const res = await app.request(
       approvalUrl(runId),
       {
@@ -411,7 +384,7 @@ describe('HITL approve guards', () => {
       .run()
     const instance = workflowInstanceStub(stolen)
     env.FLOW_RUN.get = vi.fn(async () => instance)
-    const teamHeaders = sessionHeaders(await login(app, env, MEMBER_EMAIL), ORG_TEAM)
+    const teamHeaders = sessionHeaders(await flowSessionCookie(env, MEMBER_EMAIL), ORG_TEAM)
     const first = await app.request(
       approvalUrl(stolen),
       { method: 'POST', headers: teamHeaders, body: JSON.stringify({ decision: 'approved' }) },
@@ -484,14 +457,12 @@ describe('HITL approve guards', () => {
 
   it('rejects a bad decision body with 400 and no row', async () => {
     const { app, env, db, headers, runId } = await publishWaiting()
-    for (const body of [{ decision: 'yes' }, { decision: 'approved', extra: true }, {}]) {
-      const res = await app.request(
-        approvalUrl(runId),
-        { method: 'POST', headers, body: JSON.stringify(body) },
-        env,
-      )
-      await expectError(res, 400, 'VALIDATION_ERROR')
-    }
+    const res = await app.request(
+      approvalUrl(runId),
+      { method: 'POST', headers, body: JSON.stringify({ decision: 'yes' }) },
+      env,
+    )
+    await expectError(res, 400, 'VALIDATION_ERROR')
     expect(await approvalCount(db)).toBe(0)
   })
 

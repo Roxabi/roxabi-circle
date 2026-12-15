@@ -9,10 +9,12 @@
  * with `toApiErrorBody`, reusable error responses, and security schemes.
  */
 
-import { z } from '@hono/zod-openapi'
+// Evaluates the `.openapi()` extension before this module's schemas call it.
+import '@hono/zod-openapi'
 import { SESSION_COOKIE } from '@kit/auth'
 import { AppError, zodFieldErrors } from '@kit/core'
 import { ErrorCode, type ErrorCodeName } from '@kit/types'
+import * as z from 'zod'
 
 /** Mirrors `ApiErrorBody` — the single error envelope every route returns. */
 const apiErrorBodySchema = z
@@ -103,7 +105,7 @@ export const securitySchemes = {
     in: 'cookie' as const,
     name: SESSION_COOKIE,
     description:
-      'Kit logical cookie name (`kit_session`); browsers may receive `__Secure-kit_session` when Secure cookies are on; `SESSION_COOKIE_NAME` overrides are product-local and are not this snapshot.',
+      'Kit logical cookie name (`kit_session`); browsers receive `__Host-kit_session` when Secure cookies are on; `SESSION_COOKIE_NAME` overrides are product-local and are not this snapshot.',
   },
   apiKey: {
     type: 'http' as const,

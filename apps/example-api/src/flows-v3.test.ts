@@ -1,20 +1,20 @@
 import { parseRunnerView } from '@kit/flows'
+import * as flowsRepo from '@kit/flows/repos'
 import { INVOKE_ONLY_PLAN_YAML } from '@kit/flows/run'
 import { eq } from 'drizzle-orm'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flowRuns } from './db/schema'
-import * as flowsRepo from './repos/flows'
 import { mintApiKey } from './services/auth'
 import { type ApiApp, type ApiEnv, bearerHeaders, sessionHeaders } from './test/api-fixture'
 import {
   BOTH_ORGS,
   enableFlowsForOrgs,
   expectError,
-  login,
+  flowSessionCookie,
   ORG_ACME,
   STAFF_EMAIL,
   seedFlowsApp,
-} from './test/flows-fixture'
+} from './test/flows-fixture.test-support'
 import { workflowInstanceStub } from './test/memory-env'
 
 afterEach(() => {
@@ -35,7 +35,7 @@ type CreateArg = { id: string; params: { runId: string; orgId: string } }
 async function staffWithPlan() {
   const { app, env, db } = await seedFlowsApp()
   await enableFlowsForOrgs(db, BOTH_ORGS)
-  const cookie = await login(app, env, STAFF_EMAIL)
+  const cookie = await flowSessionCookie(env, STAFF_EMAIL)
   const headers = sessionHeaders(cookie, ORG_ACME)
   const created = await app.request(
     '/api/flows/plans',
@@ -186,26 +186,52 @@ describe('V3 create-run + rollup', () => {
     expect(body.run.errorCode ?? null).toBeNull()
   })
 
-  it('POST run when FLOW_RUN.create throws is 502 INTERNAL_ERROR and GET is failed never queued', async () => {
+  it.each([
+    { status: 502, markFails: false, runStatus: 'failed', errorCode: 'WORKFLOW_CREATE_FAILED' },
+    { status: 500, markFails: true, runStatus: 'queued', errorCode: null },
+  ])('logs allowlisted fields when Workflow create fails ($status)', async (scenario) => {
+    const { status, markFails, runStatus, errorCode } = scenario
     const { app, env, headers, planId } = await staffWithPlan()
+    const fixture = 'workflow-diagnostic-fixture-5a8c19'
     const create = vi.fn(async (_opts?: CreateArg): Promise<WorkflowInstance> => {
-      throw new Error('workflow down')
+      throw new Error(fixture)
     })
     env.FLOW_RUN.create = create
-    const res = await postRun(app, env, headers, planId, '{}')
-    await expectError(res, 502, 'INTERNAL_ERROR')
+    if (markFails) {
+      vi.spyOn(flowsRepo, 'markQueuedRunCreateFailed').mockRejectedValue(new Error(fixture))
+    }
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const requestId = 'req_flow_diagnostic'
+    const res = await postRun(app, env, { ...headers, 'x-request-id': requestId }, planId, '{}')
+    expect(res.headers.get('x-request-id')).toBe(requestId)
+    await expectError(res, status, 'INTERNAL_ERROR')
     expect(create).toHaveBeenCalledTimes(1)
     const arg = create.mock.calls[0]?.[0] as CreateArg
     expect(arg.id).toBeTruthy()
     assertExactCreateArg(arg, arg.id)
+    expect(log.mock.calls.flat().some((value) => String(value).includes(fixture))).toBe(false)
+    const fields = {
+      time: expect.any(String),
+      level: 'error',
+      service: 'example-api',
+      component: 'flows',
+      requestId,
+      code: 'WORKFLOW_CREATE_FAILED',
+      runId: arg.id,
+      orgId: ORG_ACME,
+    }
+    const diagnostics = log.mock.calls.map(([line]) => JSON.parse(line))
+    expect(diagnostics).toContainEqual({ ...fields, msg: 'flow_run_create_failed' })
+    if (markFails) {
+      expect(diagnostics).toContainEqual({ ...fields, msg: 'flow_run_mark_create_failed' })
+    }
 
     const got = await app.request(`/api/flows/runs/${arg.id}`, { headers }, env)
     expect(got.status).toBe(200)
     const body = (await got.json()) as { run: { id: string; status: string; errorCode?: string } }
     expect(body.run.id).toBe(arg.id)
-    expect(body.run.status).toBe('failed')
-    expect(body.run.status).not.toBe('queued')
-    expect(body.run.errorCode).toBe('WORKFLOW_CREATE_FAILED')
+    expect(body.run.status).toBe(runStatus)
+    expect(body.run.errorCode ?? null).toBe(errorCode)
   })
 
   it('GET failed run with skip/fail receipts matches D1 rollup and omits CF complete', async () => {
@@ -255,6 +281,7 @@ describe('V3 create-run + rollup', () => {
     const minted = await mintApiKey(db, 'user_staff', {
       organizationId: ORG_ACME,
       name: 'flows-sk-run',
+      scopes: ['read', 'write', 'admin'],
     })
     const res = await postRun(app, env, bearerHeaders(minted.key), planId, '{}')
     await expectError(res, 403, 'FORBIDDEN')
@@ -312,7 +339,7 @@ describe('create-run model allowlist (Roxabi/roxabi-boilerplate-cf#227)', () => 
   it('POST run of an infer plan with an empty FLOW_ALLOWED_MODELS is 400 EMPTY_MODELS', async () => {
     const { app, env, db } = await seedFlowsApp()
     await enableFlowsForOrgs(db, BOTH_ORGS)
-    const headers = sessionHeaders(await login(app, env, STAFF_EMAIL), ORG_ACME)
+    const headers = sessionHeaders(await flowSessionCookie(env, STAFF_EMAIL), ORG_ACME)
     const planId = await publishedPlanId(app, env, headers)
     env.FLOW_ALLOWED_MODELS = ''
     const res = await postRun(app, env, headers, planId, '{}')
@@ -324,7 +351,7 @@ describe('create-run model allowlist (Roxabi/roxabi-boilerplate-cf#227)', () => 
   it('POST run body allowedModels is a strict-body 400, not a model check', async () => {
     const { app, env, db } = await seedFlowsApp()
     await enableFlowsForOrgs(db, BOTH_ORGS)
-    const headers = sessionHeaders(await login(app, env, STAFF_EMAIL), ORG_ACME)
+    const headers = sessionHeaders(await flowSessionCookie(env, STAFF_EMAIL), ORG_ACME)
     const planId = await publishedPlanId(app, env, headers)
     env.FLOW_ALLOWED_MODELS = 'kit-infer'
     const res = await postRun(
@@ -350,7 +377,7 @@ describe('create-run model allowlist (Roxabi/roxabi-boilerplate-cf#227)', () => 
   it('POST run of an infer plan with FLOW_ALLOWED_MODELS unset is 400 EMPTY_MODELS', async () => {
     const { app, env, db } = await seedFlowsApp()
     await enableFlowsForOrgs(db, BOTH_ORGS)
-    const headers = sessionHeaders(await login(app, env, STAFF_EMAIL), ORG_ACME)
+    const headers = sessionHeaders(await flowSessionCookie(env, STAFF_EMAIL), ORG_ACME)
     const planId = await publishedPlanId(app, env, headers)
     delete env.FLOW_ALLOWED_MODELS
     const res = await postRun(app, env, headers, planId, '{}')
@@ -362,7 +389,7 @@ describe('create-run model allowlist (Roxabi/roxabi-boilerplate-cf#227)', () => 
   it('POST run of an infer plan whose model is listed is 202', async () => {
     const { app, env, db } = await seedFlowsApp()
     await enableFlowsForOrgs(db, BOTH_ORGS)
-    const headers = sessionHeaders(await login(app, env, STAFF_EMAIL), ORG_ACME)
+    const headers = sessionHeaders(await flowSessionCookie(env, STAFF_EMAIL), ORG_ACME)
     const planId = await publishedPlanId(app, env, headers)
     env.FLOW_ALLOWED_MODELS = 'kit-infer'
     const res = await postRun(app, env, headers, planId, '{}')
@@ -380,7 +407,7 @@ describe('create-run model allowlist (Roxabi/roxabi-boilerplate-cf#227)', () => 
       '/api/flows/plans/check',
       {
         method: 'POST',
-        headers: sessionHeaders(await login(app, env, STAFF_EMAIL), ORG_ACME),
+        headers: sessionHeaders(await flowSessionCookie(env, STAFF_EMAIL), ORG_ACME),
         body: JSON.stringify({ yaml: INVOKE_ONLY_PLAN_YAML }),
       },
       env,
@@ -396,7 +423,7 @@ describe('create-run model allowlist (Roxabi/roxabi-boilerplate-cf#227)', () => 
       '/api/flows/plans/check',
       {
         method: 'POST',
-        headers: sessionHeaders(await login(app, env, STAFF_EMAIL), ORG_ACME),
+        headers: sessionHeaders(await flowSessionCookie(env, STAFF_EMAIL), ORG_ACME),
         body: JSON.stringify({ yaml: INFER_PLAN_YAML }),
       },
       env,
@@ -408,7 +435,7 @@ describe('create-run model allowlist (Roxabi/roxabi-boilerplate-cf#227)', () => 
   it('POST run fails MODEL_NOT_GRANTED when env lists a different id than the plan', async () => {
     const { app, env, db } = await seedFlowsApp()
     await enableFlowsForOrgs(db, BOTH_ORGS)
-    const headers = sessionHeaders(await login(app, env, STAFF_EMAIL), ORG_ACME)
+    const headers = sessionHeaders(await flowSessionCookie(env, STAFF_EMAIL), ORG_ACME)
     const planId = await publishedPlanId(app, env, headers)
     env.FLOW_ALLOWED_MODELS = 'other-model'
     const res = await postRun(app, env, headers, planId, '{}')
@@ -421,7 +448,7 @@ describe('create-run model allowlist (Roxabi/roxabi-boilerplate-cf#227)', () => 
   it('POST check body allowedModels is 400 strict', async () => {
     const { app, env, db } = await seedFlowsApp()
     await enableFlowsForOrgs(db, BOTH_ORGS)
-    const cookie = await login(app, env, STAFF_EMAIL)
+    const cookie = await flowSessionCookie(env, STAFF_EMAIL)
     const res = await app.request(
       '/api/flows/plans/check',
       {

@@ -1,15 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createApp } from './app'
-import { DEMO_EMAIL, DEMO_PASSWORD } from './seed/demo-data'
-import { loginCookie, seedDemoEnv } from './test/api-fixture'
+import { DEMO_EMAIL } from './seed/demo-data'
+import { createSeededDemoApi } from './test/api-fixture'
+import { businessSessionCookie } from './test/business-session.test-support'
 import { createMemoryEnv } from './test/memory-env'
 
 const ORIGIN = 'http://localhost:5173'
-
-async function login(app: ReturnType<typeof createApp>, env: ReturnType<typeof createMemoryEnv>) {
-  await seedDemoEnv(env, { notes: false, environment: 'test' })
-  return loginCookie(app, env, DEMO_EMAIL, DEMO_PASSWORD, ORIGIN)
-}
 
 describe('jobs ping route', () => {
   it('requires auth', async () => {
@@ -24,13 +20,13 @@ describe('jobs ping route', () => {
   })
 
   it('enqueues when DEMO_QUEUE present', async () => {
-    const app = createApp()
-    const env = createMemoryEnv() as ReturnType<typeof createMemoryEnv> & {
-      DEMO_QUEUE: { send: ReturnType<typeof vi.fn> }
-    }
     const send = vi.fn().mockResolvedValue(undefined)
-    env.DEMO_QUEUE = { send }
-    const cookie = await login(app, env)
+    const overrides = { DEMO_QUEUE: { send }, ENVIRONMENT: 'test' }
+    const { app, env } = await createSeededDemoApi({
+      env: overrides,
+      seed: { notes: false, environment: 'test' },
+    })
+    const cookie = await businessSessionCookie(env, DEMO_EMAIL)
     const res = await app.request(
       '/api/jobs/ping',
       {
@@ -43,5 +39,43 @@ describe('jobs ping route', () => {
     const body = (await res.json()) as { enqueued: boolean }
     expect(body.enqueued).toBe(true)
     expect(send).toHaveBeenCalledWith(expect.objectContaining({ type: 'demo.ping' }))
+  })
+
+  it('logs only allowlisted diagnostics when the queue rejects an enqueue', async () => {
+    const fixture = 'queue-diagnostic-fixture-1781ee'
+    const send = vi.fn().mockRejectedValue(new Error(fixture))
+    const overrides = { DEMO_QUEUE: { send }, ENVIRONMENT: 'test' }
+    const { app, env } = await createSeededDemoApi({
+      env: overrides,
+      seed: { notes: false, environment: 'test' },
+    })
+    const cookie = await businessSessionCookie(env, DEMO_EMAIL)
+    const requestId = 'req_queue_diagnostic'
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const res = await app.request(
+        '/api/jobs/ping',
+        { method: 'POST', headers: { cookie, Origin: ORIGIN, 'x-request-id': requestId } },
+        env,
+      )
+      expect(res.status).toBe(500)
+      expect(await res.json()).toEqual({
+        error: { code: 'INTERNAL_ERROR', message: 'Internal error' },
+        requestId,
+      })
+      expect(log.mock.calls.some((args) => args.some((arg) => String(arg).includes(fixture)))).toBe(
+        false,
+      )
+      expect(log.mock.calls.map(([line]) => JSON.parse(line))).toContainEqual({
+        time: expect.any(String),
+        level: 'error',
+        msg: 'demo_queue_send_failed',
+        service: 'example-api',
+        requestId,
+        code: 'INTERNAL_ERROR',
+      })
+    } finally {
+      log.mockRestore()
+    }
   })
 })

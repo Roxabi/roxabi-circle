@@ -26,6 +26,14 @@ _Avoid_: library, lib, module, service
 A deployable that composes Packages — a Worker, a single-page app, or an MCP server. A Product's own deployables are Apps too.
 _Avoid_: GitHub App, npm package, service, project, site
 
+**Kit App**:
+An App the Kit owns, an Example App or a starter. A Product carries it unchanged or omits it.
+_Avoid_: template
+
+**Omitted Kit App**:
+A Kit App that a Product has declared it does not carry. The Product holds none of its files and none of its proofs; the Kit still proves it.
+_Avoid_: retired, removed, skipped
+
 **Example App**:
 A Kit-owned App whose only purpose is to exercise Packages against real interfaces. It is synthetic, never a starting copy for a Product, and never evidence that a Product has adopted the Kit.
 _Avoid_: Proof App, template, starter, clone source
@@ -59,6 +67,10 @@ _Avoid_: role (unqualified), Platform Role, user type
 **Impersonation**:
 A delegation that lets an explicitly authorized operator use another User's rights inside one shared Organization, while remaining accountable as the real actor. It never combines the operator's privileges with the represented User's rights.
 _Avoid_: shared login, silent identity substitution
+
+**Organization representation**:
+A read-only form of Impersonation in which an authorized Organization administrator checks what another member of the same Organization can see. It is distinct from Platform Impersonation V1.
+_Avoid_: User administration, support bypass
 
 **Role–module grant**:
 The access one Organization Role has on one Module. It is live policy: changing it affects the next request, never a run already under way.
@@ -122,6 +134,14 @@ _Avoid_: required, forced, critical, locked
 The connection between one Organization and one Slack workspace, made by an Organization admin through OAuth, which holds the bot token and the Organization destinations on that workspace.
 _Avoid_: Slack integration, workspace (for the connection)
 
+**Slack mention**:
+The naming of one User inside a post to an Organization destination. It is not a direct message to that User, and it does not call everyone reading the destination.
+_Avoid_: ping, mass mention, @channel
+
+**Slack channel history**:
+A bounded read, through the Organization's Slack installation, of messages already posted in one Slack channel. It is not an Events API intake and it does not download files.
+_Avoid_: copied bot token, webhook intake
+
 ## Execution
 
 **Durable execution**:
@@ -131,3 +151,41 @@ _Avoid_: workflow (unqualified), job (unqualified)
 **Durable owner**:
 The one general-purpose runtime that persists a durable execution's progress and resumes it after an interruption. [ADR-0018](docs/kit/architecture/adr/0018-durable-execution-ownership.md) D2 holds the criterion and its boundary with the Kit or Product code that composes on the owner.
 _Avoid_: native harness, engine, scheduler
+
+## Inference
+
+**Profile**:
+A server-configured name that selects one AI Gateway dynamic route, `dynamic/<name>`. Not a provider and not a model id. Grants mint profile names as model ids; plans only narrow them.
+_Avoid_: model (when the route is meant), provider
+
+**Inference connector**:
+The Package that calls `dynamic/<name>` through the Workers AI binding and returns text, gateway-reported token usage, and whether the gateway reported a fallback. [ADR-0029](docs/kit/architecture/adr/0029-inference-connector-ai-gateway.md).
+_Avoid_: provider client, model router
+
+## Automation instructions
+
+_An Organization edits a revision, tries it, activates it once proven; each admission pins what it uses._ [ADR-0032](docs/kit/architecture/adr/0032-tested-automation-instructions.md).
+
+**Automation**:
+A unit of AI-assisted work that a Product declares under a stable key, with the Profile and ceiling it runs with and a Product default. What it does with its output stays in the Product. CI or merge automation is not an Automation.
+_Avoid_: workflow, agent, job, plan
+
+**Instruction revision**:
+One immutable version of the instructions an Organization gives one Automation. Editing appends a new revision against the newest one, the head; nothing changes or deletes a revision, and a new revision is untested.
+_Avoid_: prompt, draft, template, version (unqualified)
+
+**Product default**:
+The instructions a Product ships for an Automation, under an explicit version whose content never changes. It applies only while the Organization has never activated a revision; to return to it later, the Organization tries and activates a copy of it.
+_Avoid_: fallback, reset, base prompt
+
+**Instruction trial**:
+A charged, bounded test of one Instruction revision on input the Product supplies. It never runs the Automation. Only a trial the Kit carried out, whose output the Product's validation accepted, proves that revision.
+_Avoid_: dry run, test run, preview (for the trial itself)
+
+**Active revision**:
+The proven Instruction revision that new admissions of an Automation use in one Organization. Only an activation that names the selection it saw replaces it, and nothing returns it to none.
+_Avoid_: current, latest, head
+
+**Instruction pin**:
+The Active revision or Product default version that one admission captured. Every replay, retry or resume of that admission reads it, whatever changed since.
+_Avoid_: snapshot (unqualified), cache, Runner View

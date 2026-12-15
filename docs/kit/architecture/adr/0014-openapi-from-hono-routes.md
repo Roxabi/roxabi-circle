@@ -11,6 +11,7 @@ related:
   - docs/kit/architecture/adr/0005-flows-platform-agentic-workflows.md
   - docs/kit/api-contract.md
   - docs/kit/standards/stack.md
+summary: 'OpenAPI projected from the Hono routes'
 ---
 
 # ADR-0014 — The published OpenAPI document is a projection of the Hono routes
@@ -28,11 +29,11 @@ Two properties matter for a kit whose thesis is that many products compose one k
 
 ## Alternatives considered
 
-| Option | Contract source | Verdict |
-|---|---|---|
-| **A** `@hono/zod-openapi` — `OpenAPIHono` + `createRoute` | The route schema **is** the validator | **Accepted** |
-| **B** `hono-openapi` / `describeRoute` annotations | Annotation beside the handler | Rejected |
-| **C** Bespoke generator over `app.routes` + a metadata registry | Hand-declared metadata | Rejected |
+| Option                                                          | Contract source                       | Verdict      |
+| --------------------------------------------------------------- | ------------------------------------- | ------------ |
+| **A** `@hono/zod-openapi` — `OpenAPIHono` + `createRoute`       | The route schema **is** the validator | **Accepted** |
+| **B** `hono-openapi` / `describeRoute` annotations              | Annotation beside the handler         | Rejected     |
+| **C** Bespoke generator over `app.routes` + a metadata registry | Hand-declared metadata                | Rejected     |
 
 B and C share one defect: the document is a second declaration. A drift gate can only compare the document to itself, so a spec that claims `200 { item }` next to a handler returning `{ items }` stays green forever, and every new endpoint depends on a human annotating it truthfully. C additionally puts a generator in kit-owned code and forgoes ecosystem tooling.
 
@@ -64,7 +65,7 @@ It keeps `fetch` + error envelope + cookie credentials, with no route constants 
 
 A response schema lists the fields the handler actually returns. `.loose()` is prohibited: it publishes `additionalProperties: true` instead of the contract, and its `[x: string]: JSONValue` index signature is incompatible with any optional field typed `| undefined`, so it fails the compiler for the wrong reason. Security requirement lists are shared typed constants (`sessionOrKeySecurity` / `sessionOnlySecurity`) — an inline `[{ session: [] }]` infers `never[]`, which does not satisfy `SecurityRequirementObject[]` and silently collapses route generic inference.
 
-The `.loose(` half is a banned-string check in `scripts/kit/check-banned-strings.sh` (`\.loose\(` scoped to `apps/example-api/src/routes/**`). It catches that literal call in the contract declarations; it does not catch `.passthrough(`, `.catchall(`, `looseObject(`, `.loose` with a space, or any other open-ended shape. The shared-security-constant half remains convention: the `never[]` inference is a compiler symptom where the handler reads `c.req.valid()`, not a gate.
+The `.loose(` half is a banned-string check in `scripts/kit/check-banned-strings.ts` (`\.loose\(` scoped to `apps/example-api/src/routes/**`). It catches that literal call in the contract declarations; it does not catch `.passthrough(`, `.catchall(`, `looseObject(`, `.loose` with a space, or any other open-ended shape. The shared-security-constant half remains convention: the `never[]` inference is a compiler symptom where the handler reads `c.req.valid()`, not a gate.
 
 ## Consequences
 

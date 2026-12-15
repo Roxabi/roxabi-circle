@@ -1,3 +1,4 @@
+import { upsertOrgModule, upsertPlatformModule } from '@kit/auth/repos/platform-modules'
 import {
   kitNotificationDeploymentRules,
   kitNotificationDestinations,
@@ -7,14 +8,13 @@ import {
 } from '@kit/notifications/schema'
 import { eq } from 'drizzle-orm'
 import { describe, expect, it } from 'vitest'
-import { upsertOrgModule, upsertPlatformModule } from '../../repos/platform-modules'
 import { createAppNotificationService } from '../../services/notifications/app'
+import { createSeededTenancyDb } from '../db-only'
 import { createRecordingNotificationRuntime } from '../notification-runtime'
-import { createNotificationFixture } from './fixture'
 
 describe('notification configuration pagination', () => {
   it('hydrates deployment, organization and global user rules beyond the first page', async () => {
-    const { db } = await createNotificationFixture()
+    const { db } = createSeededTenancyDb()
     await upsertPlatformModule(db, {
       moduleId: 'tasks',
       available: true,
@@ -98,7 +98,7 @@ describe('notification configuration pagination', () => {
   })
 
   it('loads a matching destination beyond page one without any users', async () => {
-    const { db } = await createNotificationFixture()
+    const { db } = createSeededTenancyDb()
     await upsertPlatformModule(db, {
       moduleId: 'flows',
       available: true,

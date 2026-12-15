@@ -2,7 +2,7 @@
  * Better Auth Drizzle SQLite/D1 tables (ADR-0008 D6).
  *
  * SQL identity is catalog `id` + `kitSha256` (`config/kit/kit-schema-modules.json`).
- * `apps/example-api/migrations/*` is the dogfood wrangler journal, not a clone template.
+ * Kit SQL source: `packages/db/kit-schema/*` (ADR-0027 D9), not a clone template.
  * This module is the Drizzle companion — products import `@kit/auth/schema`.
  */
 import { relations, sql } from 'drizzle-orm'
@@ -14,6 +14,8 @@ export const baUser = sqliteTable('user', {
   email: text('email').notNull().unique(),
   emailVerified: integer('email_verified', { mode: 'boolean' }).default(false).notNull(),
   image: text('image'),
+  disabled: integer('disabled', { mode: 'boolean' }).notNull().default(false),
+  credentialGeneration: integer('credential_generation').notNull().default(0),
   createdAt: integer('created_at', { mode: 'timestamp_ms' })
     .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`)
     .notNull(),
@@ -29,6 +31,7 @@ export const baSession = sqliteTable(
     id: text('id').primaryKey(),
     expiresAt: integer('expires_at', { mode: 'timestamp_ms' }).notNull(),
     token: text('token').notNull().unique(),
+    credentialGeneration: integer('credential_generation').notNull().default(-1),
     createdAt: integer('created_at', { mode: 'timestamp_ms' })
       .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`)
       .notNull(),
@@ -213,7 +216,12 @@ export {
   impersonationDrizzleSchema,
   impersonationRolePermissions,
   impersonationSessions,
+  organizationRepresentationApps,
+  organizationRepresentationDrizzleSchema,
+  organizationRepresentationJournal,
+  organizationRepresentationSessions,
 } from './impersonation-schema'
+export { oidcProviderDrizzleSchema } from './oidc/oidc-provider-schema'
 export {
   apiKeys,
   auditEvents,
@@ -227,7 +235,10 @@ export {
   userPlatformRoles,
 } from './tenancy-schema'
 
-import { impersonationDrizzleSchema } from './impersonation-schema'
+import {
+  impersonationDrizzleSchema,
+  organizationRepresentationDrizzleSchema,
+} from './impersonation-schema'
 
 import { tenancyDrizzleSchema } from './tenancy-schema'
 
@@ -236,4 +247,5 @@ export const kitAuthSchema = {
   ...betterAuthDrizzleSchema,
   ...tenancyDrizzleSchema,
   ...impersonationDrizzleSchema,
+  ...organizationRepresentationDrizzleSchema,
 }

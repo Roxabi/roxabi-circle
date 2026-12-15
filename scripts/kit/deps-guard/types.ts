@@ -11,11 +11,14 @@ export type ReasonCode =
   | 'ADVISORY'
   | 'METADATA_UNAVAILABLE'
   | 'REGENERATE_TYPES'
+  | 'BETTER_AUTH_REVIEW'
   | 'ACTION_IMPOSTOR'
   | 'ACTION_UNPINNED'
   | 'WORKFLOW_BEYOND_PINS'
   | 'UNEXPECTED_FILE'
   | 'FOREIGN_COMMIT'
+  | 'OWNERSHIP_UNAVAILABLE'
+  | 'KIT_PATH'
 
 export type Reason = { code: ReasonCode; subject: string; detail: string }
 

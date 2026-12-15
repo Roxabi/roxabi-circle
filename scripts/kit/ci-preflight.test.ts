@@ -1,0 +1,1607 @@
+import assert from 'node:assert/strict'
+import { type SpawnSyncReturns, spawnSync } from 'node:child_process'
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { data, Evaluator, Lexer, Parser } from '@actions/expressions'
+import { countCiJobs } from './ci-job-budget.ts'
+import { gateFlags } from './lib/hook-runtime.ts'
+import { readKitRoster } from './lib/kit-apps'
+import { copyLoader } from './lib/omission-fixture'
+import { outerProofShards, stageOuterProofReceipts } from './lib/outer-proof-receipts.ts'
+import { toolingShardCount } from './lib/tooling-shards.ts'
+import { toolingPlan } from './root-gate-tooling.ts'
+
+const root = resolve(import.meta.dirname, '../..')
+type Step = {
+  id?: string
+  name?: string
+  uses?: string
+  run?: string
+  if?: string
+  env?: Record<string, string>
+  with?: Record<string, string>
+}
+type Job = {
+  if?: string
+  needs?: string | string[]
+  steps?: Step[]
+  uses?: string
+  with?: Record<string, string>
+  strategy?: { matrix?: Record<string, string> }
+  outputs?: Record<string, string>
+}
+const workflow = Bun.YAML.parse(readFileSync(join(root, '.github/workflows/ci.yml'), 'utf8')) as {
+  jobs: Record<string, Job>
+}
+const jobs = workflow.jobs
+const appWorkflow = Bun.YAML.parse(
+  readFileSync(join(root, '.github/workflows/coverage-app.yml'), 'utf8'),
+) as { jobs: Record<string, Job> }
+const proofWorkflow = Bun.YAML.parse(
+  readFileSync(join(root, '.github/workflows/coverage-app-proof.yml'), 'utf8'),
+) as {
+  on: {
+    push: { branches: string[] }
+    pull_request: { types: string[]; paths: string[] }
+    workflow_dispatch: Record<string, never>
+  }
+  jobs: Record<string, Job & { with: Record<string, string | number | boolean> }>
+}
+type Value = string | boolean | { [key: string]: Value }
+
+// A local hook can launch these fixtures with Git aimed at the hook's repository.
+function invocationEnv() {
+  return Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')))
+}
+
+function fixtureEnv(fixture: string) {
+  return {
+    ...invocationEnv(),
+    HOME: fixture,
+    XDG_CONFIG_HOME: join(fixture, 'xdg'),
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_AUTHOR_NAME: 'Fixture',
+    GIT_AUTHOR_EMAIL: 'fixture@example.com',
+    GIT_COMMITTER_NAME: 'Fixture',
+    GIT_COMMITTER_EMAIL: 'fixture@example.com',
+  }
+}
+
+function fixtureGit(cwd: string, env: NodeJS.ProcessEnv) {
+  return (...args: string[]) => {
+    const result = spawnSync('git', args, { cwd, env, encoding: 'utf8' })
+    if (result.error) throw result.error
+    assert.equal(result.status, 0, `git ${args.join(' ')}: ${result.stderr}`)
+    return result.stdout.trim()
+  }
+}
+
+function portedLauncherInventory() {
+  const launchers = [
+    [
+      'ci.yml',
+      workflow,
+      [
+        'check-zero-edit-zones',
+        'ci-install',
+        'ci-install',
+        'inheritance-preflight',
+        'inheritance-preflight',
+        'inheritance-preflight',
+      ],
+    ],
+    ['secret-scan.yml', null, ['trufflehog-check', 'trufflehog-check']],
+    ['staging-pin.yml', null, ['pin-staging', 'push-staging']],
+  ] as const
+  for (const [file, parsed, expected] of launchers) {
+    const { jobs: workflowJobs } =
+      parsed ??
+      (Bun.YAML.parse(
+        readFileSync(join(root, '.github/workflows', file), 'utf8'),
+      ) as typeof workflow)
+    const found: string[] = []
+    for (const [id, job] of Object.entries(workflowJobs)) {
+      for (const step of job.steps ?? []) {
+        const run = step.run?.replace(/\\\n/g, ' ') ?? ''
+        for (const [, flags, script] of run.matchAll(
+          /(?:^|[\s(])bun[ \t]+([^;\n]*?)scripts\/kit\/(check-zero-edit-zones|ci-install|inheritance-preflight|trufflehog-check|pin-staging|push-staging)\.ts\b/g,
+        )) {
+          found.push(script)
+          assert.ok(
+            flags.split(/\s+/).includes('--no-install'),
+            `${file}:${id}:${step.name ?? step.id ?? 'run'}: ${script} needs --no-install`,
+          )
+        }
+      }
+    }
+    assert.deepEqual(found.sort(), expected, `${file} ported launcher inventory`)
+  }
+}
+
+function hookLauncherInventory(): void {
+  const recipe = 'bun --no-env-file --config=config/kit/bunfig.gates.toml --no-install scripts/kit/'
+  const hook = readFileSync(join(root, '.lefthook/pre-push/trufflehog.sh'), 'utf8').trimEnd()
+  // V16 reads the first word after `exec` on its own line, not later operands.
+  assert.deepEqual(hook.split('\n'), [
+    '#!/usr/bin/env bash',
+    `unset BUN_OPTIONS "\${!BUN_CONFIG_@}"`,
+    `exec ${recipe}trufflehog-check.ts`,
+  ])
+  assert.deepEqual(gateFlags(root), [
+    '--no-env-file',
+    `--config=${join(root, 'config/kit/bunfig.gates.toml')}`,
+    '--no-install',
+  ])
+  const lefthook = readFileSync(join(root, 'lefthook.yml'), 'utf8')
+  const hookRecipe = `bash -c 'unset BUN_OPTIONS "\${!BUN_CONFIG_@}"; exec bun "$@"' -- ${recipe.slice(4)}`
+  assert.ok(lefthook.includes(`run: ${hookRecipe}lefthook-pre-commit.ts\n`))
+  assert.ok(lefthook.includes(`run: ${hookRecipe}lefthook-commit-msg.ts "{1}"\n`))
+  const stack = readFileSync(join(root, '.dev/stack.yml'), 'utf8')
+  assert.ok(stack.includes(`worktree_teardown: ${recipe}worktree-teardown.ts\n`))
+  for (const script of ['ci-install', 'worktree-setup', 'worktree-teardown']) {
+    const shim = readFileSync(join(root, `scripts/kit/${script}.sh`), 'utf8')
+      .trimEnd()
+      .split('\n')
+    assert.equal(shim.length, 3, script)
+    assert.ok(
+      shim[2]?.includes(`--no-install "$root/scripts/kit/${script}.ts" "$@"`),
+      `${script} shim needs --no-install`,
+    )
+  }
+}
+
+function dictionary(input: Record<string, Value>): data.Dictionary {
+  return new data.Dictionary(
+    ...Object.entries(input).map(([key, value]) => ({
+      key,
+      value:
+        typeof value === 'string'
+          ? new data.StringData(value)
+          : typeof value === 'boolean'
+            ? new data.BooleanData(value)
+            : dictionary(value),
+    })),
+  )
+}
+function evaluate(expression: string, context: Record<string, Value>, successful: boolean): string {
+  const body = expression
+    .trim()
+    .replace(/^\$\{\{\s*/, '')
+    .replace(/\s*\}\}$/, '')
+  const funcs = ['always', 'success', 'failure', 'cancelled']
+  const parsed = new Parser(
+    new Lexer(body).lex().tokens,
+    ['github', 'needs', 'steps', 'matrix'],
+    funcs.map((name) => ({ name, minArgs: 0, maxArgs: 0 })),
+  ).parse()
+  return new Evaluator(
+    parsed,
+    dictionary(context),
+    new Map(
+      funcs.map((name) => [
+        name,
+        {
+          name,
+          minArgs: 0,
+          maxArgs: 0,
+          call: () =>
+            new data.BooleanData(
+              name === 'always' ||
+                (name === 'success' && successful) ||
+                (name === 'failure' && !successful),
+            ),
+        },
+      ]),
+    ),
+  )
+    .evaluate()
+    .coerceString()
+}
+
+type Result = 'success' | 'failure' | 'skipped' | 'cancelled'
+type Plan = {
+  groups?: string
+  parts?: string
+  draft?: boolean
+  outerProofRole?: string
+  outerProof?: string
+}
+function dependencies(job: Job): string[] {
+  return job.needs === undefined ? [] : Array.isArray(job.needs) ? job.needs : [job.needs]
+}
+function context(
+  event: 'push' | 'pull_request' | 'workflow_dispatch',
+  results: Record<string, Result>,
+  tooling = '',
+  plan: Plan = {},
+): Record<string, Value> {
+  return {
+    github: { event_name: event, event: { pull_request: { draft: plan.draft ?? false } } },
+    needs: Object.fromEntries(
+      Object.entries(results).map(([key, result]) => [
+        key,
+        {
+          result,
+          outputs: {
+            tooling: key === 'coverage-plan' ? tooling : '',
+            groups: key === 'coverage-plan' ? (plan.groups ?? '') : '',
+            parts: key === 'coverage-plan' ? (plan.parts ?? '') : '',
+            'outer-proof-role': key === 'coverage-plan' ? (plan.outerProofRole ?? 'kit') : '',
+            'outer-proof': key === 'coverage-plan' ? (plan.outerProof ?? 'false') : '',
+          },
+        },
+      ]),
+    ),
+  }
+}
+function enabled(
+  job: Job,
+  event: 'push' | 'pull_request' | 'workflow_dispatch',
+  results: Record<string, Result>,
+  tooling = '',
+  plan: Plan = {},
+): boolean {
+  const needs = dependencies(job)
+  for (const id of needs) assert.ok(results[id], `missing result for dependency ${id}`)
+  const successful = needs.every((id) => results[id] === 'success')
+  const condition = job.if ?? 'true'
+  // GitHub implicitly adds success() unless a status-check function is present.
+  if (!(/\b(always|success|failure|cancelled)\s*\(/.test(condition) || successful)) return false
+  return (
+    evaluate(
+      `!!(${condition.replace(/^\$\{\{\s*/, '').replace(/\s*\}\}$/, '')})`,
+      context(event, results, tooling, plan),
+      successful,
+    ) === 'true'
+  )
+}
+// Exercise the checked-in Root join invocation with evaluated Actions expressions.
+function rootJoin(
+  event: 'push' | 'pull_request',
+  results: Record<string, Result>,
+  tooling = '',
+  plan: Plan = {},
+): string[] {
+  const job = jobs.ci
+  assert.ok(enabled(job, event, results), 'final ci must run after failure or skip')
+  const joinStep = job.steps?.find((step) => step.name === 'Join Root receipts')
+  assert.ok(joinStep?.run && joinStep.env, 'missing receipt join step')
+  assert.ok(
+    joinStep.if && /\b(always|failure|cancelled)\s*\(/.test(joinStep.if),
+    'receipt join must run after earlier step failure',
+  )
+  assert.equal(evaluate(joinStep.if, context(event, results, tooling, plan), false), 'true')
+  const direct = Object.fromEntries(dependencies(job).map((id) => [id, results[id]]))
+  const evaluationContext = context(event, direct, tooling, plan)
+  const env = {
+    ...invocationEnv(),
+    RUNNER_TEMP: '/fixture with spaces',
+    ...Object.fromEntries(
+      Object.entries(joinStep.env).map(([key, expression]) => [
+        key,
+        evaluate(expression, evaluationContext, false),
+      ]),
+    ),
+  }
+  const args = spawnSync('bash', ['-euc', `bun() { printf '%s\\0' "$@"; }\n${joinStep.run}`], {
+    env,
+    encoding: 'utf8',
+  })
+  if (args.error) throw args.error
+  assert.equal(args.status, 0, args.stderr)
+  return args.stdout.split('\0').slice(0, -1)
+}
+function joinVerdict(
+  event: 'push' | 'pull_request',
+  results: Record<string, Result>,
+  tooling = '',
+  plan: Plan = {},
+): string {
+  const args = rootJoin(event, results, tooling, plan)
+  return args[args.indexOf('--producers-result') + 1] ?? ''
+}
+
+function preflight(cwd: string, env = invocationEnv(), output: string[] = []): boolean {
+  const steps = jobs['coverage-plan'].steps
+  assert.ok(steps)
+  const step = steps.find((candidate) => candidate.id === 'preflight')
+  assert.ok(step?.run, 'coverage plan must execute inheritance and zero-edit preflight')
+  const result = spawnSync('bash', ['-e', '-c', step.run], { cwd, env, encoding: 'utf8' })
+  output.push(result.stdout, result.stderr)
+  if (result.error) throw result.error
+  if (result.status !== 0) return false
+  return true
+}
+
+{
+  const steps = jobs['coverage-plan'].steps ?? []
+  const setup = steps.findIndex((step) => step.uses?.startsWith('oven-sh/setup-bun@'))
+  const guard = steps.findIndex((step) => step.id === 'preflight')
+  const check = steps.findIndex((step) => step.run === 'bun run lock-provenance:check')
+  const tooling = steps.findIndex((step) => step.id === 'tooling')
+  const plan = steps.findIndex((step) => step.id === 'plan')
+  assert.ok(setup >= 0 && setup < guard && guard < check && check < tooling && tooling < plan)
+  assert.equal(steps[check]?.if, undefined, 'registry provenance must run before any install job')
+}
+
+function failedPreflight() {
+  const fixture = mkdtempSync(join(tmpdir(), 'ci-preflight-'))
+  try {
+    mkdirSync(join(fixture, 'config/product'), { recursive: true })
+    mkdirSync(join(fixture, 'config/kit'), { recursive: true })
+    writeFileSync(
+      join(fixture, 'config/kit/bunfig.gates.toml'),
+      readFileSync(join(root, 'config/kit/bunfig.gates.toml')),
+    )
+    symlinkSync(join(root, 'scripts'), join(fixture, 'scripts'), 'dir')
+    writeFileSync(join(fixture, 'config/product/inheritance.json'), '{invalid')
+    assert.equal(preflight(fixture), false)
+    for (const event of ['push', 'pull_request'] as const) {
+      const results: Record<string, Result> = { 'coverage-plan': 'failure' }
+      for (const id of ['quality', 'coverage', 'coverage-partitions', 'tooling']) {
+        assert.equal(enabled(jobs[id], event, results), false, `${id} must not start`)
+        results[id] = 'skipped'
+      }
+      assert.equal(joinVerdict(event, results), 'failure')
+    }
+  } finally {
+    rmSync(fixture, { recursive: true, force: true })
+  }
+}
+
+function protectedDriftPreflight() {
+  const fixture = mkdtempSync(join(tmpdir(), 'ci-preflight-product-'))
+  try {
+    const env = Object.fromEntries(
+      Object.entries(fixtureEnv(fixture)).filter(
+        ([key]) => !key.startsWith('ZERO_EDIT_') && key !== 'GITHUB_REPOSITORY',
+      ),
+    )
+    env.GITHUB_REPOSITORY = 'example/product'
+    const git = fixtureGit(fixture, env)
+    git('init', '-q')
+    mkdirSync(join(fixture, 'config/kit'), { recursive: true })
+    mkdirSync(join(fixture, 'scripts/kit'), { recursive: true })
+    mkdirSync(join(fixture, 'scripts/kit/lib'))
+    mkdirSync(join(fixture, 'config/product'), { recursive: true })
+    for (const path of [
+      'config/kit/bunfig.gates.toml',
+      'config/kit/zero-edit-zones.json',
+      'scripts/kit/inheritance-preflight.ts',
+      'scripts/kit/check-zero-edit-zones.ts',
+      'scripts/kit/lib/physical-path.ts',
+      'scripts/kit/lib/product-dependabot.ts',
+    ]) {
+      writeFileSync(join(fixture, path), readFileSync(join(root, path)))
+    }
+    copyLoader(root, fixture)
+    for (const app of readKitRoster(fixture).apps) {
+      const workspace = join(fixture, 'apps', app)
+      mkdirSync(workspace, { recursive: true })
+      writeFileSync(join(workspace, 'package.json'), '{}\n')
+    }
+    writeFileSync(join(fixture, 'package.json'), '{"name":"kit"}\n')
+    git('add', 'apps', 'config/kit', 'scripts/kit', 'package.json')
+    git('-c', 'maintenance.auto=false', '-c', 'gc.auto=0', 'commit', '-qm', 'kit tip')
+    const base = git('rev-parse', 'HEAD')
+    writeFileSync(
+      join(fixture, 'config/product/inheritance.json'),
+      JSON.stringify({ version: 1, upstreamCommit: base }),
+    )
+    git('add', 'config/product/inheritance.json')
+    git('-c', 'maintenance.auto=false', '-c', 'gc.auto=0', 'commit', '-qm', 'product inheritance')
+
+    const cleanOutput: string[] = []
+    assert.equal(preflight(fixture, env, cleanOutput), true, cleanOutput.join(''))
+
+    // A Product checkout without its marker fails before any producer, like an unreadable one.
+    git('rm', '-q', 'config/product/inheritance.json')
+    git('-c', 'maintenance.auto=false', '-c', 'gc.auto=0', 'commit', '-qm', 'marker removed')
+    const missingOutput: string[] = []
+    assert.equal(preflight(fixture, env, missingOutput), false, 'missing marker must fail')
+    assert.match(missingOutput.join(''), /cannot classify repo \(no marker/)
+    mkdirSync(join(fixture, 'config/product'), { recursive: true })
+    writeFileSync(
+      join(fixture, 'config/product/inheritance.json'),
+      JSON.stringify({ version: 1, upstreamCommit: base }),
+    )
+    git('add', 'config/product/inheritance.json')
+    git('-c', 'maintenance.auto=false', '-c', 'gc.auto=0', 'commit', '-qm', 'marker restored')
+
+    writeFileSync(join(fixture, 'package.json'), '{"name":"product-drift"}\n')
+    git('add', 'package.json')
+    git('-c', 'maintenance.auto=false', '-c', 'gc.auto=0', 'commit', '-qm', 'protected drift')
+    const output: string[] = []
+    assert.equal(
+      preflight(fixture, env, output),
+      false,
+      'protected drift must fail before coverage planning or install jobs',
+    )
+    assert.match(output.join(''), new RegExp(`inheritance upstreamCommit=${base}`))
+    assert.match(output.join(''), /FORBIDDEN package\.json/)
+  } finally {
+    rmSync(fixture, { recursive: true, force: true })
+  }
+}
+
+function coverageParticipation() {
+  const results = { 'coverage-plan': 'success' } as const
+  const producers = [
+    ['coverage', 'groups'],
+    ['coverage-partitions', 'parts'],
+  ] as const
+  for (const [id, output] of producers) {
+    const job = jobs[id]
+    const selected = '[{}]'
+    assert.equal(enabled(job, 'pull_request', results, '', { [output]: selected }), true, id)
+    assert.equal(enabled(job, 'pull_request', results, '', { [output]: '[]' }), false, id)
+    assert.equal(enabled(job, 'pull_request', results, '', { [output]: '' }), true, id)
+    assert.equal(
+      enabled(job, 'pull_request', results, '', { [output]: selected, draft: true }),
+      false,
+      id,
+    )
+    for (const event of ['push', 'workflow_dispatch'] as const) {
+      assert.equal(enabled(job, event, results, '', { [output]: '[]' }), id === 'coverage', id)
+      assert.equal(enabled(job, event, results, '', { [output]: selected }), true, id)
+    }
+    assert.equal(enabled(job, 'push', { 'coverage-plan': 'failure' }), false, id)
+  }
+}
+
+function coverageJoinArguments(event: 'push' | 'pull_request', results: Record<string, Result>) {
+  assert.deepEqual(rootJoin(event, results, 'true'), [
+    'run',
+    'validate:full',
+    '--',
+    '--ci-join',
+    '/fixture with spaces/root-receipts',
+    '--producers-result',
+    'success',
+    '--coverage-result',
+    results.coverage,
+    '--parts-result',
+    results['coverage-partitions'],
+  ])
+}
+
+function successfulPreflight() {
+  assert.equal(preflight(root), true)
+  // The Tooling jobs and the join read the plan job's output: it carries the selection step's
+  // decision, whichever it is.
+  const toolingOutput = jobs['coverage-plan'].outputs?.tooling
+  assert.ok(toolingOutput, 'coverage-plan must output the tooling selection')
+  for (const run of ['true', 'false']) {
+    assert.equal(evaluate(toolingOutput, { steps: { tooling: { outputs: { run } } } }, true), run)
+  }
+  for (const event of ['push', 'pull_request'] as const) {
+    const results: Record<string, Result> = { 'coverage-plan': 'success' }
+    for (const id of ['quality', 'coverage']) {
+      assert.equal(enabled(jobs[id], event, results), true, `${id} must start`)
+      results[id] = 'success'
+    }
+    assert.equal(enabled(jobs.tooling, event, results, 'true'), true)
+    results.tooling = 'success'
+    results['coverage-partitions'] = 'success'
+    for (const [coverage, parts] of [
+      ['success', 'success'],
+      ['skipped', 'success'],
+      ['success', 'skipped'],
+      ['skipped', 'skipped'],
+      ['failure', 'cancelled'],
+      ['cancelled', 'failure'],
+    ] as const) {
+      coverageJoinArguments(event, { ...results, coverage, 'coverage-partitions': parts })
+    }
+    toolingProducer(event, results)
+    outerProofProducer(event, results)
+    for (const id of ['coverage-plan', 'quality']) {
+      for (const result of ['failure', 'skipped', 'cancelled'] as const) {
+        assert.equal(
+          joinVerdict(event, { ...results, [id]: result }, 'true'),
+          'failure',
+          `${id}: ${result}`,
+        )
+      }
+    }
+  }
+}
+
+// ADR-0024 D5: a pull request skips unselected Tooling jobs; a push starts them.
+function toolingProducer(event: 'push' | 'pull_request', results: Record<string, Result>) {
+  assert.equal(enabled(jobs.tooling, event, results, 'false'), event === 'push')
+  for (const invalid of ['', 'invalid']) {
+    assert.equal(enabled(jobs.tooling, event, results, invalid), event === 'push', invalid)
+  }
+  const toolingStep = jobs.tooling.steps?.find((step) => step.name === 'Validate tooling')
+  assert.ok(toolingStep?.if, 'tooling execution must be conditional')
+  const matrix = { shard: { id: 'tooling-1', index: '1', count: '3' } }
+  assert.equal(
+    evaluate(toolingStep.if, { ...context(event, results, 'true'), matrix }, true),
+    'true',
+  )
+  assert.equal(
+    evaluate(toolingStep.if, { ...context(event, results, 'false'), matrix }, true),
+    'false',
+  )
+  const toolingJoin = jobs.ci.steps?.find((step) => step.name === 'Join Tooling receipts')
+  assert.ok(toolingJoin?.if && toolingJoin.env?.PRODUCERS_RESULT)
+  assert.equal(evaluate(toolingJoin.if, context(event, results, 'true'), false), 'true')
+  assert.equal(evaluate(toolingJoin.if, context(event, results, 'false'), false), 'false')
+  for (const result of ['failure', 'skipped', 'cancelled'] as const) {
+    assert.equal(joinVerdict(event, { ...results, tooling: result }, 'true'), 'failure')
+    assert.equal(
+      joinVerdict(event, { ...results, tooling: result }, 'false'),
+      result === 'skipped' && event === 'pull_request' ? 'success' : 'failure',
+      `${event}: tooling ${result}, selection false`,
+    )
+    // Actions compares strings without case; the join takes only the exact spelling.
+    for (const invalid of ['', 'invalid', 'FALSE', 'True']) {
+      assert.equal(joinVerdict(event, { ...results, tooling: result }, invalid), 'failure')
+    }
+    assert.equal(
+      evaluate(
+        toolingJoin.env.PRODUCERS_RESULT,
+        context(event, { ...results, tooling: result }, 'true'),
+        false,
+      ),
+      'failure',
+    )
+  }
+  for (const invalid of ['invalid', 'FALSE', 'True']) {
+    assert.equal(joinVerdict(event, results, invalid), 'failure', invalid)
+  }
+  assert.equal(joinVerdict(event, results, 'false'), 'success')
+  assert.equal(joinVerdict(event, results), 'failure')
+}
+
+const toolingShards = (role: string) => {
+  const count = role === 'kit' ? 3 : 4
+  return Array.from({ length: count }, (_, offset) => ({
+    index: offset + 1,
+    count,
+    id: `tooling-${offset + 1}`,
+  }))
+}
+const proofShards = ['core', 'parts', 'tooling-1', 'tooling-2', 'tooling-3', 'tooling-4']
+
+function runPlanStep(
+  selection: string,
+  role: string,
+  {
+    event = 'push',
+    outerProof,
+    groups = [],
+    parts = [],
+    planRole = role,
+  }: {
+    event?: 'push' | 'pull_request' | 'workflow_dispatch'
+    outerProof?: string
+    groups?: { id: string; workspaces: string[] }[]
+    parts?: { id: string; workspace: string; count: number; indices: number[] }[]
+    planRole?: string
+  } = {},
+) {
+  const plan = jobs['coverage-plan'].steps?.find(({ id }) => id === 'plan')
+  assert.ok(plan?.run && plan.env?.TOOLING_SELECTION)
+  // Replay the workflow's actual plan shell; only stub the upstream CLI inputs.
+  const temp = mkdtempSync(join(tmpdir(), 'ci-tooling-matrix-'))
+  try {
+    const path = join(temp, 'output')
+    const inputs = `
+      bun() {
+        case "$*" in
+          "run validate:full -- --coverage-plan") printf '%s\\n' "$COVERAGE_GROUPS" ;;
+          "run validate:full -- --coverage-parts-plan") printf '%s\\n' "$COVERAGE_PARTS" ;;
+          "run validate:tooling -- --plan") printf '%s\\n' "$TOOLING_PLAN" ;;
+          *scripts/kit/resolve-tree-identity.ts) printf 'mode=%s identity=fixture\\n' "$FIXTURE_ROLE" ;;
+          *"scripts/kit/select-outer-proof.ts "*)
+            if [ -n "$PROOF_FIXTURE" ]; then printf '%s\\n' "$PROOF_FIXTURE"; else command bun "$@"; fi ;;
+          *) command bun "$@" ;;
+        esac
+      }
+    `
+    const result = spawnSync('bash', ['-euc', inputs + plan.run], {
+      cwd: root,
+      encoding: 'utf8',
+      env: {
+        ...invocationEnv(),
+        GITHUB_EVENT_NAME: event,
+        GITHUB_REF: event === 'push' ? 'refs/heads/main' : 'refs/pull/1/merge',
+        GITHUB_OUTPUT: path,
+        PROOF_FIXTURE: outerProof ?? '',
+        TOOLING_SELECTION: evaluate(
+          plan.env.TOOLING_SELECTION,
+          { steps: { tooling: { outputs: { run: selection } } } },
+          true,
+        ),
+        FIXTURE_ROLE: role,
+        COVERAGE_GROUPS: JSON.stringify(groups),
+        COVERAGE_PARTS: JSON.stringify(parts),
+        TOOLING_PLAN: JSON.stringify({ toolingShards: toolingShards(planRole) }),
+      },
+    })
+    const outputs =
+      result.status === 0
+        ? Object.fromEntries(
+            readFileSync(path, 'utf8')
+              .trimEnd()
+              .split('\n')
+              .map((line) => line.split('=')),
+          )
+        : {}
+    return { result, outputs }
+  } finally {
+    rmSync(temp, { recursive: true, force: true })
+  }
+}
+
+function plannedToolingMatrix(selection: string, role: string, outerProof: string) {
+  const { result, outputs } = runPlanStep(selection, role, { event: 'pull_request', outerProof })
+  const proofOutput = jobs['coverage-plan'].outputs?.['outer-proof']
+  assert.ok(proofOutput)
+  assert.equal(evaluate(proofOutput, { steps: { plan: { outputs } } }, true), outerProof)
+  const output = jobs['coverage-plan'].outputs?.['tooling-matrix']
+  const expression = jobs.tooling.strategy?.matrix?.shard
+  assert.ok(output && expression)
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(outputs['tooling-shards'], JSON.stringify(toolingShards(role)))
+  const matrix = evaluate(output, { steps: { plan: { outputs } } }, true)
+  const source = expression.match(/^\$\{\{\s*fromJson\(([^)]+)\)\s*\}\}$/i)?.[1]
+  assert.ok(source)
+  const matrixInput = evaluate(
+    source,
+    { needs: { 'coverage-plan': { outputs: { 'tooling-matrix': matrix } } } },
+    true,
+  )
+  return JSON.parse(matrixInput) as unknown
+}
+
+function kitJobBudget() {
+  const jobIds = ['ci', 'coverage', 'coverage-partitions', 'coverage-plan', 'quality', 'tooling']
+  assert.deepEqual(Object.keys(jobs).sort(), jobIds)
+  assert.deepEqual(Object.keys(countCiJobs('push', [], [], true, []).jobs).sort(), jobIds)
+  const sampleGroups = [{ id: 'one' }]
+  const sampleParts = [{ indices: [1, 2] }]
+  const sampleMatrix = [{ id: 'tooling-1' }]
+  for (const ref of ['refs/heads/main', 'refs/heads/staging']) {
+    assert.equal(
+      countCiJobs('push', sampleGroups, sampleParts, true, sampleMatrix, 'product', ref).total,
+      3,
+    )
+    assert.equal(
+      countCiJobs('push', sampleGroups, sampleParts, true, sampleMatrix, 'kit', ref).total,
+      8,
+    )
+  }
+  assert.equal(
+    countCiJobs('workflow_dispatch', sampleGroups, sampleParts, true, sampleMatrix, 'product')
+      .total,
+    8,
+  )
+  assert.equal(
+    countCiJobs('pull_request', sampleGroups, sampleParts, true, sampleMatrix, 'product').total,
+    8,
+  )
+  for (const id of ['coverage', 'coverage-partitions', 'tooling']) {
+    for (const role of ['kit', 'product']) {
+      assert.equal(
+        enabled(jobs[id], 'push', { 'coverage-plan': 'success' }, 'true', {
+          outerProofRole: role,
+        }),
+        role === 'kit',
+        `${id}: push ${role}`,
+      )
+    }
+  }
+  for (const id of [
+    'coverage-plan',
+    'quality',
+    'coverage',
+    'coverage-partitions',
+    'tooling',
+    'ci',
+  ]) {
+    const allSuccess: Record<string, Result> = {
+      'coverage-plan': 'success',
+      quality: 'success',
+      coverage: 'success',
+      'coverage-partitions': 'success',
+      tooling: 'success',
+    }
+    assert.equal(
+      enabled(jobs[id], 'workflow_dispatch', allSuccess, 'true', {
+        outerProofRole: 'product',
+        groups: '[{}]',
+        parts: '[{}]',
+      }),
+      true,
+      `${id}: Product dispatch`,
+    )
+    for (const ref of ['refs/heads/main', 'refs/heads/staging']) {
+      const scope = context('push', allSuccess, 'true', { outerProofRole: 'kit' })
+      scope.github = { event_name: 'push', ref }
+      assert.equal(
+        evaluate(`!!(${jobs[id].if ?? 'true'})`, scope, true),
+        'true',
+        `${id}: Kit ${ref}`,
+      )
+    }
+  }
+  const results: Record<string, Result> = {
+    'coverage-plan': 'success',
+    quality: 'success',
+    coverage: 'skipped',
+    'coverage-partitions': 'skipped',
+    tooling: 'skipped',
+  }
+  const producer = jobs.ci.steps?.find((step) => step.name === 'Join Root receipts')?.env
+    ?.PRODUCERS_RESULT
+  assert.ok(producer)
+  for (const ref of ['refs/heads/main', 'refs/heads/staging']) {
+    const scope = context('push', results, 'true', { outerProofRole: 'product' })
+    scope.github = { event_name: 'push', ref }
+    assert.equal(evaluate(producer, scope, false), 'success')
+    for (const failed of ['coverage-plan', 'quality', 'tooling']) {
+      const bad = context('push', { ...results, [failed]: 'failure' }, 'true', {
+        outerProofRole: 'product',
+      })
+      bad.github = { event_name: 'push', ref }
+      assert.equal(evaluate(producer, bad, false), 'failure', failed)
+    }
+  }
+  for (const id of ['ci', 'coverage-plan', 'quality']) {
+    assert.equal(jobs[id].strategy?.matrix, undefined, `${id} must be a single job`)
+  }
+  assert.deepEqual(jobs.coverage.strategy?.matrix, {
+    group: `\${{ fromJson(needs.coverage-plan.outputs.groups) }}`,
+  })
+  const partitions = jobs['coverage-partitions']
+  assert.deepEqual(partitions.strategy?.matrix, {
+    partition: `\${{ fromJson(needs.coverage-plan.outputs.parts) }}`,
+  })
+  assert.equal(partitions.uses, './.github/workflows/coverage-app.yml')
+  assert.equal(partitions.with?.indices, `\${{ toJson(matrix.partition.indices) }}`)
+  assert.deepEqual(Object.keys(appWorkflow.jobs).sort(), ['merge', 'part'])
+  // One timeout value, so the axis adds no part job.
+  assert.deepEqual(appWorkflow.jobs.part.strategy?.matrix, {
+    index: `\${{ fromJson(inputs.indices) }}`,
+    'timeout-minutes': [5],
+  })
+  assert.equal(appWorkflow.jobs.merge.strategy?.matrix, undefined)
+  assert.deepEqual(dependencies(appWorkflow.jobs.merge), ['part'])
+  // A second matrix axis would multiply the Tooling jobs the counter takes from `tooling-matrix`.
+  assert.deepEqual(jobs.tooling.strategy?.matrix, {
+    shard: `\${{ fromJson(needs.coverage-plan.outputs.tooling-matrix) }}`,
+  })
+
+  // Synthetic boundary: four groups and a two-part App fill the Kit job budget.
+  const groups = (count: number) =>
+    Array.from({ length: count }, (_, index) => ({
+      id: `coverage-${index + 1}`,
+      workspaces: [`packages/fixture-${index + 1}`],
+    }))
+  const parts = [
+    { id: 'apps__example-api', workspace: 'apps/example-api', count: 2, indices: [1, 2] },
+  ]
+  const full = runPlanStep('true', 'kit', { groups: groups(4), parts }).result
+  assert.equal(full.status, 0, full.stderr)
+  const dispatch = runPlanStep('true', 'kit', {
+    event: 'workflow_dispatch',
+    groups: groups(4),
+    parts,
+  })
+  assert.equal(dispatch.result.status, 0, dispatch.result.stderr)
+  assert.equal(dispatch.outputs['outer-proof'], 'true')
+  assert.equal(full.stdout.trim(), 'CI job budget: 19 jobs')
+  const overLimit = runPlanStep('true', 'kit', { groups: groups(6), parts }).result
+  assert.equal(overLimit.status, 1, overLimit.stderr)
+  assert.match(overLimit.stderr, /21 jobs.*limit of 20/)
+  for (const kind of [
+    'coverage-plan=1',
+    'quality=1',
+    'coverage=6',
+    'coverage-partitions=3',
+    'tooling=9',
+    'ci=1',
+  ]) {
+    assert.ok(overLimit.stderr.includes(kind), overLimit.stderr)
+  }
+  assert.match(overLimit.stderr, /go-silex\/unkillable-kit#401/)
+
+  // Product pushes count their light graph; Product PRs are not held to the Kit limit.
+  const product = runPlanStep('true', 'product', { groups: groups(12), parts }).result
+  assert.equal(product.status, 0, product.stderr)
+  assert.equal(product.stdout.trim(), 'CI job budget: 3 jobs')
+  const productPr = runPlanStep('true', 'product', {
+    event: 'pull_request',
+    groups: groups(12),
+    parts,
+  }).result
+  assert.equal(productPr.status, 0, productPr.stderr)
+  assert.equal(productPr.stdout.trim(), 'CI job budget: 22 jobs')
+
+  for (const [count, selection, rootJobs] of [
+    [5, 'false', 16],
+    [6, 'false', 17],
+    [6, 'true', 21],
+  ] as const) {
+    // ADR-0023: three ordinary groups, two partitioned Apps and a separate Tooling lane.
+    const prParts = [
+      { id: 'apps__fixture-web', workspace: 'apps/fixture-web', count: 3, indices: [1, 2, 3] },
+      {
+        id: 'apps__fixture-api',
+        workspace: 'apps/fixture-api',
+        count,
+        indices: Array.from({ length: count }, (_, index) => index + 1),
+      },
+    ]
+    const { result } = runPlanStep(selection, 'product', {
+      event: 'pull_request',
+      groups: groups(3),
+      parts: prParts,
+    })
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(result.stdout.trim(), `CI job budget: ${rootJobs} jobs`)
+  }
+
+  const pr = runPlanStep('false', 'kit', { event: 'pull_request', outerProof: 'false' }).result
+  assert.equal(pr.status, 0, pr.stderr)
+  assert.equal(pr.stdout.trim(), 'CI job budget: 3 jobs')
+  const push = runPlanStep('false', 'kit', { groups: groups(3), parts }).result
+  assert.equal(push.status, 0, push.stderr)
+  assert.equal(push.stdout.trim(), 'CI job budget: 18 jobs')
+}
+
+function outerProofProducer(event: 'push' | 'pull_request', results: Record<string, Result>) {
+  assert.equal(Object.hasOwn(jobs, 'outer-proof'), false, 'no independent proof runner')
+  assert.ok(!dependencies(jobs.ci).includes('outer-proof'))
+  const download = jobs.ci.steps?.find(({ name }) => name === 'Download outer proof receipts')
+  const join = jobs.ci.steps?.find(({ name }) => name === 'Join outer proof receipts')
+  const tooling = jobs.ci.steps?.find(({ name }) => name === 'Download Tooling receipts')
+  assert.ok(download?.if && join?.if)
+  assert.match(download.with?.pattern ?? '', /^outer-proof-/)
+  assert.match(tooling?.with?.pattern ?? '', /^tooling-/)
+  assert.notEqual(download.with?.path, tooling?.with?.path)
+  for (const [outerProof, result, runs] of [
+    ['true', 'success', 'true'],
+    ['true', 'failure', 'false'],
+    ['true', 'skipped', 'false'],
+    ['true', 'cancelled', 'false'],
+    ['false', 'success', 'false'],
+  ] as const) {
+    const github = context(event, { ...results, tooling: result }, 'false', { outerProof })
+    assert.equal(evaluate(download.if, github, false), runs)
+    assert.equal(evaluate(join.if, github, false), runs)
+    if (outerProof === 'true') {
+      assert.equal(enabled(jobs.tooling, event, results, 'false', { outerProof }), true)
+      assert.equal(
+        joinVerdict(event, { ...results, tooling: result }, 'false', { outerProof }),
+        result === 'success' ? 'success' : 'failure',
+      )
+    }
+  }
+  for (const outerProof of ['', 'True', 'False', 'invalid']) {
+    assert.equal(joinVerdict(event, results, 'true', { outerProof }), 'failure')
+  }
+  assert.equal(
+    joinVerdict(event, results, 'true', { outerProof: 'true', outerProofRole: 'product' }),
+    'failure',
+  )
+  const proofStep = jobs.tooling.steps?.find(
+    ({ name }) => name === 'Run the all-omitted Product shard',
+  )
+  const toolingStep = jobs.tooling.steps?.find(({ name }) => name === 'Validate tooling')
+  assert.ok(proofStep?.if && toolingStep?.if)
+  const selectedKit = context(event, results, 'true', { outerProof: 'true' })
+  for (const proof of ['', 'core']) {
+    const scope: Record<string, Value> = {
+      ...selectedKit,
+      matrix: { shard: proof ? { proof } : {} },
+    }
+    assert.equal(evaluate(proofStep.if, scope, true), String(!!proof))
+    assert.equal(evaluate(toolingStep.if, scope, true), String(!proof))
+  }
+}
+
+function proofSelectionGuard() {
+  const step = jobs.tooling.steps?.find(({ name }) => name === 'Validate selection')
+  assert.ok(step?.run)
+  // Extract the literal trust-boundary allowlists, not a second hand-written fixture.
+  const matrix = step.run.match(
+    /case "\$TREE_ROLE:\$SHARD_ID:\$SHARD_INDEX:\$SHARD_COUNT:\$PROOF_SHARD" in\s+([^\n]+)\) ;;/,
+  )
+  const proofAllowlist = step.run.match(
+    /case "\$OUTER_PROOF_SELECTION:\$TREE_ROLE:\$PROOF_SHARD" in\s+([^\n]+)\) ;;/,
+  )
+  assert.ok(matrix && proofAllowlist, 'matrix guard must expose its literal allowlists')
+  const tasks = Array.from({ length: 64 }, (_, index) => `fixture:${index}`)
+  const expectedPlan = (['kit', 'product'] as const).flatMap((role) =>
+    toolingPlan(tasks, toolingShardCount(role)).map(
+      ({ id, index, count }) => `${role}:${id}:${index}:${count}:`,
+    ),
+  )
+  assert.deepEqual(
+    matrix[1].split('|').sort(),
+    expectedPlan.sort(),
+    'tooling guard differs from planner',
+  )
+  assert.deepEqual(
+    proofAllowlist[1].split('|').sort(),
+    outerProofShards.map((shard) => `true:kit:${shard}`).sort(),
+    'proof guard differs from inventory',
+  )
+  for (const [selection, role, id, index, count, proof, expected] of [
+    ['true', 'kit', 'proof-core', '', '', 'core', 0],
+    ['true', 'kit', 'proof-unexpected', '', '', 'unexpected', 1],
+    ['true', 'kit', 'proof-core', '1', '3', 'core', 1],
+    ['true', 'kit', 'proof-parts', '', '', 'core', 1],
+    ['true', 'product', 'proof-core', '', '', 'core', 1],
+    ['false', 'kit', 'proof-core', '', '', 'core', 1],
+    ['true', 'kit', 'proof-coverage', '', '', 'coverage', 1],
+    ['false', 'kit', 'tooling-1', '1', '3', '', 0],
+    ['true', 'product', 'tooling-4', '4', '4', '', 0],
+    ['true', 'kit', 'proof-tooling-4', '', '', 'tooling-4', 0],
+    ['true', 'kit', 'proof-tooling-3-4', '', '', 'tooling-3-4', 1],
+    ['true', 'kit', 'tooling-1', '1', '4', '', 1],
+    ['true', 'product', 'tooling-1', '1', '3', '', 1],
+  ] as const) {
+    const result: SpawnSyncReturns<string> = spawnSync('bash', ['-euc', step.run], {
+      encoding: 'utf8',
+      env: {
+        ...invocationEnv(),
+        TOOLING_SELECTION: 'true',
+        OUTER_PROOF_SELECTION: selection,
+        TREE_ROLE: role,
+        SHARD_ID: id,
+        SHARD_INDEX: index,
+        SHARD_COUNT: count,
+        PROOF_SHARD: proof,
+      },
+    })
+    assert.equal(
+      result.status,
+      expected,
+      `${selection}:${role}:${id}:${index}:${count}:${proof}: ${result.stderr}`,
+    )
+  }
+}
+
+function outerProofDiffs() {
+  const tree = mkdtempSync(join(tmpdir(), 'ci-proof-diff-'))
+  const env = fixtureEnv(tree)
+  const git = fixtureGit(tree, env)
+  const payload = join(tree, 'event.json')
+  const selector = join(import.meta.dirname, 'select-outer-proof.ts')
+  const put = (path: string) => {
+    const target = join(tree, path)
+    mkdirSync(resolve(target, '..'), { recursive: true })
+    writeFileSync(target, 'fixture\n')
+  }
+  const moved = 'scripts/kit/proof-input.ts'
+  try {
+    git('init', '-b', 'main')
+    put(moved)
+    git('add', '--', moved)
+    git('commit', '-m', 'base')
+    const base = git('rev-parse', 'HEAD')
+    const prRef = 'refs/pull/1/merge'
+    function select(event: string, role: string, ref: string, sha = git('rev-parse', 'HEAD')) {
+      return spawnSync(process.execPath, [...gateFlags(root), '--no-install', selector, role], {
+        cwd: tree,
+        encoding: 'utf8',
+        env: {
+          ...env,
+          GITHUB_EVENT_NAME: event,
+          GITHUB_REF: ref,
+          GITHUB_SHA: sha,
+          GITHUB_EVENT_PATH: payload,
+        },
+      })
+    }
+    function merge(head: string, advance = false) {
+      git('switch', '--detach', base)
+      if (advance) git('commit', '--allow-empty', '-m', 'base advanced')
+      git('merge', '--no-ff', '--no-edit', head)
+      writeFileSync(
+        payload,
+        JSON.stringify({ pull_request: { base: { sha: base }, head: { sha: head } } }),
+      )
+    }
+    for (const [paths, expected] of [
+      [[], 'false'],
+      [
+        [
+          'packages/ui/src/fixture.ts',
+          'docs/kit/fixture.md',
+          'config/kit/doc-hygiene-baseline.json',
+          'README.md',
+        ],
+        'false',
+      ],
+      [['packages/auth/src/fixture.ts'], 'false'],
+      [['scripts/kit/fixture.ts'], 'true'],
+      [['.github/workflows/fixture.yml'], 'true'],
+      [['config/kit/zero-edit-zones.json'], 'true'],
+      [['package.json'], 'true'],
+      [['bun.lock'], 'true'],
+    ] as const) {
+      git('switch', '--detach', base)
+      for (const path of paths) put(path)
+      if (paths.length) git('add', '--', ...paths)
+      git('commit', '--allow-empty', '-m', 'PR head')
+      const head = git('rev-parse', 'HEAD')
+      merge(head)
+      const result = select('pull_request', 'kit', prRef)
+      assert.equal(result.status, 0, result.stderr)
+      assert.equal(result.stdout.trim(), expected, paths.join(', '))
+      if (paths.length === 0) {
+        merge(head, true)
+        assert.equal(select('pull_request', 'kit', prRef).stdout.trim(), 'true')
+      }
+    }
+    git('switch', '--detach', base)
+    git('mv', moved, 'moved.ts')
+    git('commit', '-m', 'rename out of Kit tooling')
+    merge(git('rev-parse', 'HEAD'))
+    assert.equal(select('pull_request', 'kit', prRef).stdout.trim(), 'true')
+    assert.equal(select('pull_request', 'product', prRef).stdout.trim(), 'false')
+    assert.notEqual(select('pull_request', 'kit', prRef, base).status, 0)
+    assert.equal(select('push', 'kit', 'refs/heads/main').stdout.trim(), 'true')
+    assert.equal(select('push', 'kit', 'refs/heads/staging').stdout.trim(), 'false')
+    assert.equal(select('push', 'product', 'refs/heads/main').stdout.trim(), 'false')
+    assert.equal(select('workflow_dispatch', 'kit', 'refs/heads/topic').stdout.trim(), 'true')
+    assert.equal(select('workflow_dispatch', 'product', 'refs/heads/topic').stdout.trim(), 'false')
+  } finally {
+    rmSync(tree, { recursive: true, force: true })
+  }
+}
+
+function outerProofParticipation() {
+  for (const [selection, role, outerProof] of [
+    ['true', 'kit', 'true'],
+    ['false', 'kit', 'true'],
+    ['true', 'kit', 'false'],
+    ['false', 'kit', 'false'],
+    ['true', 'product', 'false'],
+    ['false', 'product', 'false'],
+  ]) {
+    assert.deepEqual(plannedToolingMatrix(selection, role, outerProof), [
+      ...(selection === 'true' ? toolingShards(role) : []),
+      ...(outerProof === 'true'
+        ? proofShards.map((proof) => ({ id: `proof-${proof}`, proof }))
+        : []),
+    ])
+    assert.notEqual(
+      runPlanStep(selection, role, { planRole: role === 'kit' ? 'product' : 'kit' }).result.status,
+      0,
+    )
+  }
+  assert.notEqual(runPlanStep('true', 'kit', { outerProof: 'TRUE' }).result.status, 0)
+  outerProofDiffs()
+  assert.notEqual(runPlanStep('true', 'product', { outerProof: 'true' }).result.status, 0)
+  function assertProofDiagnostics() {
+    const fixture = mkdtempSync(join(tmpdir(), 'ci-proof-kit-'))
+    const bin = join(fixture, 'bin')
+    const temp = join(fixture, '::cleanup%##[text\r\nnext')
+    try {
+      mkdirSync(join(fixture, 'config/kit'), { recursive: true })
+      writeFileSync(
+        join(fixture, 'config/kit/zero-edit-zones.json'),
+        JSON.stringify({ version: 1, kit_origin_allowlist: ['go-silex/unkillable-kit'] }),
+      )
+      mkdirSync(bin)
+      mkdirSync(temp)
+      const script = join(root, 'scripts/kit/outer-proof.ts')
+      const hostile = '::sample%##[text\r\nnext'
+      const refused = spawnSync(process.execPath, ['--no-env-file', script], {
+        cwd: fixture,
+        env: { ...invocationEnv(), GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: hostile },
+        encoding: 'utf8',
+      })
+      assert.equal(refused.status, 1)
+      assert.match(refused.stderr, /cannot classify repo/)
+      assert.ok(refused.stderr.includes(':\\:sample%#\\#[text\\r\\nnext'))
+      assert.equal(refused.stderr.trimEnd().split('\n').length, 1)
+      writeFileSync(
+        join(bin, 'git'),
+        `#!/bin/sh
+if [ "\${FAIL_CLEANUP:-}" = 1 ]; then
+  for dir in "$TMPDIR"/kit-outer-proof-*; do
+    [ -d "$dir" ] || continue
+    mkdir "$dir/locked"
+    touch "$dir/locked/file"
+    chmod 000 "$dir/locked"
+  done
+fi
+printf '%s\\r\\n%s\\n' '::sample%##[text' 'next' >&2
+exit 1
+`,
+        { mode: 0o755 },
+      )
+      function assertGitFailure(failCleanup: boolean) {
+        const failedGit = spawnSync(process.execPath, ['--no-env-file', script], {
+          cwd: fixture,
+          env: {
+            ...invocationEnv(),
+            GITHUB_ACTIONS: 'true',
+            GITHUB_REPOSITORY: 'go-silex/unkillable-kit',
+            PATH: `${bin}:${process.env.PATH}`,
+            TMPDIR: temp,
+            ...(failCleanup ? { FAIL_CLEANUP: '1' } : {}),
+          },
+          encoding: 'utf8',
+        })
+        assert.equal(failedGit.status, 1)
+        const lines = failedGit.stderr.trimEnd().split('\n')
+        assert.ok(lines[0].includes(':\\:sample%#\\#[text\\r\\nnext'), failedGit.stderr)
+        assert.ok(!failedGit.stderr.includes('::sample%##['))
+        assert.equal(lines.length, failCleanup ? 2 : 1, failedGit.stderr)
+        if (failCleanup) {
+          assert.match(lines[1], /EACCES/)
+          assert.ok(lines[1].includes(':\\:cleanup%#\\#[text\\r\\nnext'))
+        }
+      }
+      assertGitFailure(false)
+      // Root can remove mode-000 directories, so the cleanup fault cannot be induced for it.
+      if (process.getuid?.() !== 0) assertGitFailure(true)
+    } finally {
+      for (const entry of readdirSync(temp)) {
+        const locked = join(temp, entry, 'locked')
+        if (existsSync(locked)) chmodSync(locked, 0o700)
+      }
+      rmSync(fixture, { recursive: true, force: true })
+    }
+  }
+  assertProofDiagnostics()
+  const downloads = mkdtempSync(join(tmpdir(), 'ci-proof-receipts-'))
+  try {
+    for (const shard of proofShards.slice(1)) mkdirSync(join(downloads, `outer-proof-1-2-${shard}`))
+    assert.throws(() => stageOuterProofReceipts(downloads, downloads, '1-2'), /missing .*core/)
+    mkdirSync(join(downloads, 'outer-proof-1-2-core'))
+    for (const shard of ['coverage', 'extra']) {
+      const path = join(downloads, `outer-proof-1-2-${shard}`)
+      mkdirSync(path)
+      assert.throws(() => stageOuterProofReceipts(downloads, downloads, '1-2'), /unexpected outer/)
+      rmSync(path, { recursive: true })
+    }
+  } finally {
+    rmSync(downloads, { recursive: true, force: true })
+  }
+}
+
+function rawArtifactPattern() {
+  const download = appWorkflow.jobs.merge.steps?.find((step) =>
+    step.uses?.startsWith('actions/download-artifact@'),
+  )
+  assert.ok(download?.with?.pattern)
+  const pattern = download.with.pattern
+    .replace(`\${{ github.run_id }}`, '123')
+    .replace(`\${{ github.run_attempt }}`, '1')
+    .replace(`\${{ steps.target.outputs.safe }}`, 'apps__example-api')
+  const matches = (name: string) =>
+    spawnSync('bash', ['-c', '[[ "$1" == $2 ]]', 'glob', name, pattern], {
+      env: invocationEnv(),
+    }).status === 0
+  for (const count of [2, 4, 5, 6])
+    for (let index = 1; index <= count; index++)
+      assert.equal(matches(`coverage-raw-123-1-apps__example-api-${index}-of-${count}`), true)
+  assert.equal(matches('coverage-raw-123-1-apps__example-api-v2-1-of-6'), false)
+  assert.equal(matches('coverage-raw-123-1-apps__example-api-6-of-6-extra'), false)
+  assert.equal(matches('coverage-raw-123-2-apps__example-api-6-of-6'), false)
+  assert.equal(matches('coverage-raw-123-1-apps__example-api-1-of-1'), false)
+  assert.equal(matches('coverage-raw-123-1-apps__example-api-7-of-7'), false)
+
+  const run = appWorkflow.jobs.part.steps?.find((step) => step.id === 'part')?.run
+  assert.ok(run)
+  // Stop at the CLI boundary; the Product fixture runs the same command with real Vitest.
+  const script = `bun() { exit 0; }\n${run}`
+  for (const [count, index, accepted] of [
+    [2, 2, true],
+    [4, 4, true],
+    [5, 5, true],
+    [6, 6, true],
+    [1, 1, false],
+    [7, 7, false],
+    [5, 6, false],
+    [6, 0, false],
+  ] as const) {
+    const result: SpawnSyncReturns<string> = spawnSync('bash', ['-c', script], {
+      env: {
+        ...invocationEnv(),
+        WORKSPACE: 'apps/fixture-api',
+        COUNT: String(count),
+        INDEX: String(index),
+        PROOF: 'false',
+        GITHUB_OUTPUT: '/dev/null',
+        RUNNER_TEMP: '/unused',
+      },
+      encoding: 'utf8',
+    })
+    if (result.error) throw result.error
+    assert.equal(result.status, accepted ? 0 : 1, `${index}/${count}: ${result.stderr}`)
+  }
+}
+
+function coverageReceiptStaging() {
+  const steps = jobs.ci.steps
+  const download = steps?.find((step) => step.name === 'Download Coverage receipts')
+  const staging = steps?.find((step) => step.name === 'Stage Coverage receipts')
+  assert.ok(staging?.run, 'coverage receipts need exclusive staging before the join')
+  const stageRun = staging.run
+  assert.ok(download?.with)
+  assert.equal(
+    download.with.pattern,
+    `root-coverage-\${{ github.run_id }}-\${{ github.run_attempt }}-*`,
+  )
+  assert.notEqual(String(download.with['merge-multiple']), 'true')
+  assert.equal(
+    evaluate(
+      download.if ?? 'success()',
+      context('pull_request', { coverage: 'skipped', 'coverage-partitions': 'skipped' }),
+      false,
+    ),
+    'true',
+  )
+
+  const ordinary = 'root-coverage-packages__example.json'
+  const partitioned = 'root-coverage-apps__example-api.json'
+  const group = 'root-coverage-123-1-coverage-1'
+  const merge = 'root-coverage-123-1-merge-apps__example-api'
+  for (const [inputs, expected] of [
+    [[], []],
+    [[ordinary], [ordinary]],
+    [
+      [`${group}/${ordinary}`, `${merge}/${partitioned}`],
+      [ordinary, partitioned],
+    ],
+    [[`${group}/${ordinary}`, `${merge}/${ordinary}`], null],
+    [[`${group}/nested/${ordinary}`, `${merge}/${partitioned}`], null],
+  ] as const) {
+    function assertLayout() {
+      const fixture = mkdtempSync(join(tmpdir(), 'ci-receipt-staging-'))
+      try {
+        const target = join(fixture, 'root-receipts')
+        mkdirSync(target)
+        writeFileSync(join(target, 'root-core.json'), 'core')
+        for (const file of inputs) {
+          const receipt = join(fixture, 'coverage-receipts', file)
+          mkdirSync(resolve(receipt, '..'), { recursive: true })
+          writeFileSync(receipt, file)
+        }
+        const staged: SpawnSyncReturns<string> = spawnSync('bash', ['-euc', stageRun], {
+          env: {
+            ...invocationEnv(),
+            RUNNER_TEMP: fixture,
+            GITHUB_RUN_ID: '123',
+            GITHUB_RUN_ATTEMPT: '1',
+          },
+          encoding: 'utf8',
+        })
+        if (staged.error) throw staged.error
+        function assertLayoutResult() {
+          if (expected === null) {
+            assert.equal(
+              staged.stderr,
+              inputs[1]?.endsWith(ordinary)
+                ? 'Duplicate coverage receipt\n'
+                : 'Unexpected coverage receipt\n',
+            )
+            assert.equal(staged.status, 1, inputs.join(', '))
+          } else {
+            assert.equal(staged.status, 0, staged.stderr)
+            assert.deepEqual(readdirSync(target).sort(), ['root-core.json', ...expected].sort())
+            for (const file of expected) {
+              const source: string | undefined = inputs.find((candidate) =>
+                candidate.endsWith(file),
+              )
+              assert.equal(readFileSync(join(target, file), 'utf8'), source)
+            }
+          }
+        }
+        assertLayoutResult()
+      } finally {
+        rmSync(fixture, { recursive: true, force: true })
+      }
+    }
+    assertLayout()
+  }
+  function assertStagingFailures() {
+    for (const [program, status, message] of [
+      ['mkdir', 127, 'Cannot create coverage receipt directory\n'],
+      ['ln', 37, 'Cannot link coverage receipt\n'],
+    ] as const) {
+      const fixture = mkdtempSync(join(tmpdir(), 'ci-stage-failure-'))
+      try {
+        const bin = join(fixture, 'bin')
+        const source = join(fixture, 'coverage-receipts')
+        mkdirSync(bin)
+        mkdirSync(source)
+        writeFileSync(join(source, ordinary), 'receipt')
+        writeFileSync(
+          join(bin, program),
+          `#!/bin/sh\nprintf '%s\\n' '##[untrusted' >&2\nexit ${status}\n`,
+          {
+            mode: 0o755,
+          },
+        )
+        const result = spawnSync('bash', ['-euc', stageRun], {
+          env: {
+            ...invocationEnv(),
+            RUNNER_TEMP: fixture,
+            GITHUB_RUN_ID: '123',
+            GITHUB_RUN_ATTEMPT: '1',
+            PATH: `${bin}:${process.env.PATH}`,
+          },
+          encoding: 'utf8',
+        })
+        assert.equal(result.status, status)
+        assert.equal(result.stderr, message)
+        assert.equal(existsSync(join(fixture, 'root-receipts', ordinary)), false)
+      } finally {
+        rmSync(fixture, { recursive: true, force: true })
+      }
+    }
+  }
+  assertStagingFailures()
+  function assertMissingLinkWithDuplicate() {
+    const fixture = mkdtempSync(join(tmpdir(), 'ci-stage-no-ln-'))
+    try {
+      const bin = join(fixture, 'bin')
+      const source = join(fixture, 'coverage-receipts')
+      const target = join(fixture, 'root-receipts')
+      mkdirSync(bin)
+      mkdirSync(source)
+      mkdirSync(target)
+      const mkdir = Bun.which('mkdir')
+      assert.ok(mkdir)
+      const bash = Bun.which('bash')
+      assert.ok(bash)
+      symlinkSync(mkdir, join(bin, 'mkdir'))
+      writeFileSync(join(source, ordinary), 'new receipt')
+      writeFileSync(join(target, ordinary), 'original receipt')
+      const duplicate = spawnSync(bash, ['-euc', stageRun], {
+        env: {
+          ...invocationEnv(),
+          RUNNER_TEMP: fixture,
+          GITHUB_RUN_ID: '123',
+          GITHUB_RUN_ATTEMPT: '1',
+        },
+        encoding: 'utf8',
+      })
+      assert.equal(duplicate.status, 1)
+      assert.equal(duplicate.stderr, 'Duplicate coverage receipt\n')
+      assert.equal(readFileSync(join(target, ordinary), 'utf8'), 'original receipt')
+      const result = spawnSync(bash, ['-euc', stageRun], {
+        env: {
+          ...invocationEnv(),
+          RUNNER_TEMP: fixture,
+          GITHUB_RUN_ID: '123',
+          GITHUB_RUN_ATTEMPT: '1',
+          PATH: bin,
+        },
+        encoding: 'utf8',
+      })
+      assert.equal(result.status, 127)
+      assert.equal(result.stderr, 'Cannot link coverage receipt\n')
+      assert.equal(readFileSync(join(target, ordinary), 'utf8'), 'original receipt')
+      writeFileSync(join(bin, 'ln'), '#!/bin/sh\nexit 0\n', { mode: 0o644 })
+      const inaccessible = spawnSync(bash, ['-euc', stageRun], {
+        env: {
+          ...invocationEnv(),
+          RUNNER_TEMP: fixture,
+          GITHUB_RUN_ID: '123',
+          GITHUB_RUN_ATTEMPT: '1',
+          PATH: bin,
+        },
+        encoding: 'utf8',
+      })
+      assert.equal(inaccessible.status, 126)
+      assert.equal(inaccessible.stderr, 'Cannot link coverage receipt\n')
+      assert.equal(readFileSync(join(target, ordinary), 'utf8'), 'original receipt')
+    } finally {
+      rmSync(fixture, { recursive: true, force: true })
+    }
+  }
+  assertMissingLinkWithDuplicate()
+  const fixture = mkdtempSync(join(tmpdir(), 'ci-receipt-inert-'))
+  try {
+    const source = join(fixture, 'coverage-receipts')
+    mkdirSync(source)
+    writeFileSync(join(source, '::sample%##[text\r\nnext'), '')
+    const result = spawnSync('bash', ['-euc', stageRun], {
+      env: {
+        ...invocationEnv(),
+        RUNNER_TEMP: fixture,
+        GITHUB_RUN_ID: '123',
+        GITHUB_RUN_ATTEMPT: '1',
+      },
+      encoding: 'utf8',
+    })
+    assert.equal(result.status, 1)
+    assert.equal(result.stderr, 'Unexpected coverage receipt\n')
+    assert.deepEqual(readdirSync(join(fixture, 'root-receipts')), [])
+  } finally {
+    rmSync(fixture, { recursive: true, force: true })
+  }
+}
+
+function appIsolation() {
+  const caller = jobs['coverage-partitions']
+  assert.equal(caller.uses, './.github/workflows/coverage-app.yml')
+  assert.deepEqual(dependencies(caller), ['coverage-plan'])
+  assert.equal(
+    caller.strategy?.matrix?.partition,
+    `\${{ fromJson(needs.coverage-plan.outputs.parts) }}`,
+  )
+  assert.equal(appWorkflow.jobs.part.strategy?.matrix?.index, `\${{ fromJson(inputs.indices) }}`)
+  assert.equal(appWorkflow.jobs.part.if, undefined)
+  assert.equal(appWorkflow.jobs.merge.if, undefined)
+  assert.deepEqual(dependencies(appWorkflow.jobs.merge), ['part'])
+  const uploads = appWorkflow.jobs.merge.steps?.filter((step) =>
+    step.uses?.startsWith('actions/upload-artifact@'),
+  )
+  assert.equal(uploads?.length, 2)
+  for (const upload of uploads ?? []) {
+    assert.ok(upload.with?.name?.includes(`\${{ steps.target.outputs.safe }}`))
+    assert.ok(!upload.with?.name?.includes('job-index'))
+  }
+  assert.equal(enabled(appWorkflow.jobs.merge, 'push', { part: 'success', other: 'failure' }), true)
+  assert.equal(
+    enabled(appWorkflow.jobs.merge, 'push', { part: 'failure', other: 'success' }),
+    false,
+  )
+}
+
+function hostedPartitionProof() {
+  assert.deepEqual(proofWorkflow.on.push.branches, ['main'])
+  assert.deepEqual(proofWorkflow.on.pull_request.types, [
+    'opened',
+    'synchronize',
+    'reopened',
+    'ready_for_review',
+  ])
+  assert.deepEqual(proofWorkflow.on.pull_request.paths, [
+    '.github/workflows/coverage-app.yml',
+    '.github/workflows/coverage-app-proof.yml',
+    'scripts/kit/root-gate-parts.ts',
+  ])
+  assert.ok(proofWorkflow.on.workflow_dispatch)
+  const proof = proofWorkflow.jobs.proof
+  assert.equal(proof.uses, './.github/workflows/coverage-app.yml')
+  assert.deepEqual(proof.with, {
+    workspace: 'apps/mcp-example',
+    count: 2,
+    indices: '[1,2]',
+    proof: true,
+  })
+  const { preflight } = proofWorkflow.jobs
+  assert.ok(preflight.if)
+  for (const [repository, event, draft, expected] of [
+    ['go-silex/unkillable-kit', 'push', false, true],
+    ['go-silex/unkillable-kit', 'workflow_dispatch', false, true],
+    ['go-silex/unkillable-kit', 'pull_request', false, true],
+    ['go-silex/unkillable-kit', 'pull_request', true, false],
+    ['other/product', 'push', false, false],
+  ] as const) {
+    const github = { repository, event_name: event, event: { pull_request: { draft } } }
+    assert.equal(evaluate(`!!(${preflight.if})`, { github }, true), String(expected))
+  }
+  const receipt = appWorkflow.jobs.merge.steps?.find((step) =>
+    step.with?.name?.includes('root-coverage'),
+  )
+  assert.ok(receipt?.with?.name?.includes("inputs.proof && 'proof-coverage' || 'root-coverage'"))
+  assertProofInstallRequiresProvenance(proof, preflight)
+}
+
+function assertProofInstallRequiresProvenance(proof: Job, preflight: Job) {
+  const check = preflight.steps?.find((step) => step.name === 'Check lock registry provenance')
+  assert.ok(check?.run)
+  assert.equal(check.if, undefined)
+  const fixture = mkdtempSync(join(tmpdir(), 'coverage-proof-preflight-'))
+  try {
+    mkdirSync(join(fixture, 'config/kit'), { recursive: true })
+    writeFileSync(
+      join(fixture, 'config/kit/lock-policy.json'),
+      readFileSync(join(root, 'config/kit/lock-policy.json')),
+    )
+    writeFileSync(join(fixture, 'package.json'), '{"trustedDependencies":[]}\n')
+    writeFileSync(join(fixture, 'bun.lock'), '{"lockfileVersion":99}\n')
+    const result = spawnSync('bash', ['-e', '-c', check.run], {
+      cwd: root,
+      env: { ...invocationEnv(), LOCK_PROVENANCE_ROOT: fixture },
+      encoding: 'utf8',
+    })
+    assert.match(result.stderr, /lock-provenance:.*lockfileVersion/)
+    assert.equal(result.status, 1)
+    assert.equal(enabled(proof, 'pull_request', { preflight: 'failure' }), false)
+    assert.equal(enabled(proof, 'pull_request', { preflight: 'success' }), true)
+  } finally {
+    rmSync(fixture, { recursive: true, force: true })
+  }
+}
+
+function gitSentinelPreflight() {
+  const sentinel = mkdtempSync(join(tmpdir(), 'ci-preflight-sentinel-'))
+  const git = fixtureGit(sentinel, fixtureEnv(sentinel))
+  const trace = join(sentinel, 'git-trace')
+  const poisoned = {
+    GIT_DIR: join(sentinel, '.git'),
+    GIT_WORK_TREE: sentinel,
+    GIT_INDEX_FILE: join(sentinel, '.git/index'),
+    GIT_OBJECT_DIRECTORY: join(sentinel, '.git/objects'),
+    GIT_TRACE: trace,
+  }
+  const original = Object.fromEntries(Object.keys(poisoned).map((key) => [key, process.env[key]]))
+  try {
+    git('init', '-q')
+    writeFileSync(join(sentinel, 'canary'), 'sentinel\n')
+    git('add', 'canary')
+    git('-c', 'maintenance.auto=false', '-c', 'gc.auto=0', 'commit', '-qm', 'sentinel')
+    const sentinelOid = git('rev-parse', 'HEAD')
+    const canaries = ['.git/config', '.git/index', 'canary'].map((path) => join(sentinel, path))
+    const before = canaries.map((path) => readFileSync(path))
+    Object.assign(process.env, poisoned)
+
+    failedPreflight()
+    protectedDriftPreflight()
+    successfulPreflight()
+
+    // Launch the harness as a hook would; do not sanitize the test's input.
+    const result = spawnSync(
+      process.execPath,
+      [
+        '--no-install',
+        '--no-env-file',
+        `--config=${join(root, 'config/kit/bunfig.gates.toml')}`,
+        join(import.meta.dirname, 'test-inheritance-preflight.ts'),
+      ],
+      { cwd: root, env: { ...invocationEnv(), ...poisoned }, encoding: 'utf8' },
+    )
+    if (result.error) throw result.error
+    assert.equal(result.status, 0, result.stdout + result.stderr)
+    // Empty SHA-1 tree, fixed author/committer and timestamp, subject "inheritance fixture".
+    assert.match(
+      result.stdout,
+      /^inheritance upstreamCommit=190e7a5beab6d2c738de2ddceaa69bb2d19d4466$/m,
+    )
+    assert.equal(existsSync(trace), false, 'fixture Git inherited the sentinel trace path')
+    assert.equal(git('rev-parse', 'HEAD'), sentinelOid, 'fixture changed the sentinel HEAD')
+    assert.deepEqual(
+      canaries.map((path) => readFileSync(path)),
+      before,
+      'fixture changed the sentinel',
+    )
+  } finally {
+    for (const [key, value] of Object.entries(original)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    rmSync(sentinel, { recursive: true, force: true })
+  }
+}
+
+proofSelectionGuard()
+portedLauncherInventory()
+hookLauncherInventory()
+coverageReceiptStaging()
+coverageParticipation()
+gitSentinelPreflight()
+kitJobBudget()
+outerProofParticipation()
+appIsolation()
+hostedPartitionProof()
+rawArtifactPattern()
+console.log('CI preflight workflow fixtures passed')

@@ -1,7 +1,8 @@
-import { createRoute, OpenAPIHono, type z } from '@hono/zod-openapi'
+import { createRoute, OpenAPIHono } from '@hono/zod-openapi'
 import { AppError } from '@kit/core'
 import { countUnread, hasInboxNotification, listInbox, markRead } from '@kit/notifications/repos'
 import type { MiddlewareHandler } from 'hono'
+import type * as z from 'zod'
 import {
   authErrorResponses,
   errorResponse,
@@ -142,7 +143,7 @@ const invalid = invalidRequest('Invalid notification request')
 notificationsInboxRoutes.openapi(
   countRoute,
   async (c) => {
-    const scope = await loadNotificationScope(c)
+    const scope = loadNotificationScope(c)
     const db = c.get('db')
     if (!db) throw AppError.internal()
     return c.json({ unreadCount: await countUnread(db, scope), requestId: c.get('requestId') }, 200)
@@ -152,7 +153,7 @@ notificationsInboxRoutes.openapi(
 notificationsInboxRoutes.openapi(
   readAllRoute,
   async (c) => {
-    const scope = await loadNotificationScope(c)
+    const scope = loadNotificationScope(c)
     const db = c.get('db')
     if (!db) throw AppError.internal()
     const updated = await markRead(db, scope, { now: Date.now() })
@@ -163,7 +164,7 @@ notificationsInboxRoutes.openapi(
 notificationsInboxRoutes.openapi(
   listRoute,
   async (c) => {
-    const scope = await loadNotificationScope(c)
+    const scope = loadNotificationScope(c)
     const db = c.get('db')
     if (!db) throw AppError.internal()
     const { filter, ...query } = c.req.valid('query')
@@ -183,7 +184,7 @@ notificationsInboxRoutes.openapi(
 notificationsInboxRoutes.openapi(
   readRoute,
   async (c) => {
-    const scope = await loadNotificationScope(c)
+    const scope = loadNotificationScope(c)
     const db = c.get('db')
     if (!db) throw AppError.internal()
     const { notificationId } = c.req.valid('param')
