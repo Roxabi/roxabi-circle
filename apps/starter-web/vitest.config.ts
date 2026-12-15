@@ -6,6 +6,7 @@ export default defineConfig({
   test: {
     maxWorkers: ciMaxWorkers,
     environment: 'happy-dom',
+    setupFiles: ['./src/test/setup.ts'],
     include: ['src/**/*.test.{ts,tsx}'],
     // Smoke tests cover authentication transitions; the browser entry remains unexercised.
     coverage: makeCoverage('starter-web', {

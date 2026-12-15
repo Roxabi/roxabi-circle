@@ -133,8 +133,7 @@ function checkInventory(rel: string, text: string, patterns: Map<string, RegExp[
   return !failed
 }
 
-// Compare the hook's input, command and verdict wiring, not its I/O or scheduler details.
-// This parser belongs to the installed Bar, not the hook.
+// The installed Bar checks inputs, commands and verdicts, not I/O or scheduling details.
 const hookContract = `
 import {
   assertChildPath,
@@ -147,8 +146,9 @@ import {
   validArgv,
 } from './lib/physical-path'
 const gateCli = ['--no-env-file', '--config=config/kit/bunfig.gates.toml', '--no-install']
-function runLane(bun, lane, fd = output) {
-  return Bun.spawn([bun, 'run', lane], { stdin: 'ignore', stdout: fd, stderr: fd }).exited
+function runLane(bun, lane, fd = output, affinity = null) {
+  const argv = [...(affinity?.prefix ?? []), bun, 'run', lane]
+  return Bun.spawn(argv, { stdin: 'ignore', stdout: fd, stderr: fd, env: laneEnv(affinity) }).exited
 }
 function deletesOnly(git, stdin) {
   if (!stdin.endsWith('\\n')) return false
@@ -177,8 +177,8 @@ async function runBothLanes(bun) {
     },
   )
   if (!tempRoot) return 1
-  const tooling = runLane(bun, 'validate:tooling', fd)
-  const full = runLane(bun, 'validate:full')
+  const tooling = runLane(bun, 'validate:tooling', fd, affinity.tooling)
+  const full = runLane(bun, 'validate:full', output, affinity.full)
   fullStatus = await full
   toolingStatus = await tooling
   fullStatus = await runLane(bun, 'validate:full')
