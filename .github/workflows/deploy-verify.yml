@@ -18,8 +18,8 @@ name: Deploy verify
 # the default branch's; a dispatch runs the YAML of the ref it selects. Read-only: no Cloudflare
 # credential, no App token, GITHUB_TOKEN limited to contents + actions read, the checkout keeps no
 # credential; nothing here can write to deploy/*. The Slack token never reaches a job that runs
-# promoted code: the verify job passes the alert text as a same-run artifact and the marker name
-# and artifact ID as job outputs. Each branch runs a separate copy of the reusable workflow.
+# promoted code: the verify job passes the alert text and marker name as job outputs.
+# Each branch runs a separate copy of the reusable workflow.
 # The alert job checks nothing out and runs no repository code; it checks
 # the marker name, reads the alert text as data and passes the token to curl on stdin.
 #

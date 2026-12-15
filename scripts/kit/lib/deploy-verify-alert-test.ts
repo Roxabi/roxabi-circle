@@ -8,7 +8,7 @@ type AlertStep = {
   if?: string
   run?: string
   uses?: string
-  with?: Record<string, string>
+  env?: Record<string, string>
 }
 type Context = { [name: string]: string | boolean | Context }
 type Artifact = { name: string; expired: boolean; workflow_run: { id: number } }
@@ -35,20 +35,27 @@ esac
 const CURL = `#!/bin/bash
 set -eu
 cat >/dev/null
+while [[ $# -gt 0 ]]; do
+  if [[ "$1" == --data-binary ]]; then printf '%s' "$2" > "$BODY"; break; fi
+  shift
+done
 printf 'post\n' >> "$CALLS"
 printf '%s\n' "$SLACK_RESPONSE"
 `
 
 export function deployAlertCases(
-  steps: AlertStep[],
-  group: string,
+  verify: { steps: AlertStep[]; outputs: Record<string, string> },
+  job: { steps: AlertStep[]; concurrency: { group: string } },
   evaluate: (condition: string, context: Context) => string,
 ) {
   const tmp = tempDir('verify-alert-')
   const marker = `deploy-verify-alert-main-${'c'.repeat(40)}`
   const outputs = join(tmp, 'outputs')
   const calls = join(tmp, 'calls')
-  const file = join(tmp, 'alert.txt')
+  const file = join(tmp, 'received.txt')
+  const source = join(tmp, 'produced.txt')
+  const body = join(tmp, 'slack-body.json')
+  const message = 'Unserved — fixture "alert"\nmarker=synthetic data\n'
   const fixtureCredential = crypto.randomUUID()
   const artifact = (id: number, expired = false): Artifact => ({
     name: marker,
@@ -56,11 +63,36 @@ export function deployAlertCases(
     workflow_run: { id },
   })
   const list = (...artifacts: Artifact[]) => JSON.stringify({ artifacts })
-  const record = steps.find(({ uses }) => uses?.startsWith('actions/upload-artifact@'))?.if
-  assert.ok(record, 'the alert job must conditionally record a marker')
+  const record = job.steps.find(({ uses }) => uses?.startsWith('actions/upload-artifact@'))?.if
+  const produce = verify.steps.find(({ id }) => id === 'handoff')?.run
+  assert.ok(record && produce, 'need a producer script and a conditional post marker')
+  const env = {
+    PATH: `${tmp}:/usr/bin:/bin`,
+    HOME: tmp,
+    GITHUB_OUTPUT: outputs,
+  }
+  let handoffJson: string
+
+  function execute(script: string, extra: Record<string, string>) {
+    writeFileSync(outputs, '')
+    return run('bash', ['-e', '-o', 'pipefail', '-c', script], {
+      cwd: tmp,
+      env: { ...env, ...extra },
+    })
+  }
+
+  function stepOutputs() {
+    return Object.fromEntries(
+      readFileSync(outputs, 'utf8')
+        .trimEnd()
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]),
+    )
+  }
 
   function slot(runId: string, name: string, pinned = '') {
-    return evaluate(group, {
+    return evaluate(job.concurrency.group, {
       github: { run_id: runId },
       inputs: { branch: 'main', expected_sha: pinned },
       needs: { verify: { outputs: { marker: name } } },
@@ -69,42 +101,36 @@ export function deployAlertCases(
 
   function alert(runId: string, artifacts: string, pinned = '', slackResponse = '{"ok":true}') {
     writeFileSync(calls, '')
-    const context: Context = { handoff: { outputs: { alert: 'true', marker } } }
-    for (const { id, if: condition, run: script } of steps) {
-      if (!id || id === 'handoff' || !script) continue
+    rmSync(file, { force: true })
+    rmSync(body, { force: true })
+    const context: Context = {}
+    for (const { id, if: condition, run: script, env: stepEnv } of job.steps) {
+      if (!(id && script)) continue
       if (
         condition &&
         evaluate(condition, { steps: context, inputs: { expected_sha: pinned } }) !== 'true'
       )
         continue
-      writeFileSync(outputs, '')
-      const result = run('bash', ['-e', '-o', 'pipefail', '-c', script], {
-        cwd: tmp,
-        env: {
-          PATH: `${tmp}:/usr/bin:/bin`,
-          HOME: tmp,
-          GITHUB_REPOSITORY: 'example/product',
-          GITHUB_RUN_ID: runId,
-          GITHUB_OUTPUT: outputs,
-          CHANNEL: 'fixture-channel',
-          SLACK_BOT_TOKEN: fixtureCredential,
-          SLACK_RESPONSE: slackResponse,
-          ALERT_FILE: file,
-          ARTIFACTS: artifacts,
-          CALLS: calls,
-          MARKER: marker,
-        },
+      const result = execute(script, {
+        GITHUB_REPOSITORY: 'example/product',
+        GITHUB_RUN_ID: runId,
+        CHANNEL: 'fixture-channel',
+        SLACK_BOT_TOKEN: fixtureCredential,
+        SLACK_RESPONSE: slackResponse,
+        SOURCE_BRANCH: 'main',
+        ALERT_FILE: file,
+        ARTIFACTS: artifacts,
+        CALLS: calls,
+        BODY: body,
+        MARKER: marker,
+        ...(id === 'handoff' && {
+          ALERT_JSON: evaluate(stepEnv?.ALERT_JSON ?? '', {
+            needs: { verify: { outputs: { alert_json: handoffJson } } },
+          }),
+        }),
       })
       assert.equal(result.code, 0, result.stdout || result.stderr)
-      context[id] = {
-        outputs: Object.fromEntries(
-          readFileSync(outputs, 'utf8')
-            .trim()
-            .split('\n')
-            .filter(Boolean)
-            .map((line) => line.split('=')),
-        ),
-      }
+      context[id] = { outputs: stepOutputs() }
     }
     const log = readFileSync(calls, 'utf8').trim().split('\n')
     return {
@@ -115,7 +141,7 @@ export function deployAlertCases(
   }
 
   try {
-    writeFileSync(file, 'fixture alert')
+    writeFileSync(source, message)
     writeFileSync(join(tmp, 'gh'), GH, { mode: 0o755 })
     writeFileSync(join(tmp, 'curl'), CURL, { mode: 0o755 })
     const jq = Bun.which('jq')
@@ -125,17 +151,37 @@ export function deployAlertCases(
     const timeout = Bun.which('timeout') ?? Bun.which('gtimeout')
     if (timeout) symlinkSync(timeout, join(tmp, 'timeout'))
     else writeFileSync(join(tmp, 'timeout'), '#!/bin/bash\nshift\nexec "$@"\n', { mode: 0o755 })
-    const download = steps.find(({ id }) => id === 'download')
-    for (const attempt of ['1', '2']) {
-      const context = {
-        needs: { verify: { outputs: { artifact_id: '42' } } },
-        github: { run_attempt: attempt },
-      }
-      assert.equal(
-        evaluate(download?.with?.['artifact-ids'] ?? '', context),
-        '42',
-        `attempt ${attempt} must download the producer's handoff`,
-      )
+    const link = join(tmp, 'link')
+    symlinkSync(source, link)
+    for (const path of [link, join(tmp, 'missing')]) {
+      assert.equal(execute(produce, { ALERT_FILE: path }).code, 1)
+      assert.deepEqual(stepOutputs(), {})
+    }
+    const large = join(tmp, 'large')
+    writeFileSync(large, 'x'.repeat(16_385))
+    assert.equal(execute(produce, { ALERT_FILE: large }).code, 1)
+    assert.deepEqual(stepOutputs(), {})
+    const produced = execute(produce, { ALERT_FILE: source })
+    assert.equal(produced.code, 0, produced.stdout || produced.stderr)
+    handoffJson = evaluate(verify.outputs.alert_json, {
+      steps: { handoff: { outputs: stepOutputs() } },
+    })
+    const materialize = job.steps.find(({ id }) => id === 'handoff')?.run
+    assert.ok(materialize)
+    for (const [name, json] of [
+      [`deploy-verify-alert-staging-${'c'.repeat(40)}`, handoffJson],
+      [marker.slice(0, -1), handoffJson],
+      [marker, ''],
+      [marker, '{}'],
+    ] as const) {
+      const bad = execute(materialize, {
+        SOURCE_BRANCH: 'main',
+        MARKER: name,
+        ALERT_JSON: json,
+        ALERT_FILE: file,
+      })
+      assert.equal(bad.code, 1, bad.stdout || bad.stderr)
+      assert.deepEqual(stepOutputs(), {})
     }
     const firstSlot = slot('10', marker)
     assert.equal(slot('20', marker), firstSlot, 'the same branch and SHA must serialize')
@@ -146,6 +192,7 @@ export function deployAlertCases(
     const first = alert('10', list())
     assert.equal(first.posts, 1)
     assert.equal(first.recorded, 'true')
+    assert.equal(JSON.parse(readFileSync(body, 'utf8')).text, message)
     assert.equal(alert('20', list(artifact(10))).posts, 0, 'a stale handoff must not repost')
     assert.equal(alert('20', list(artifact(10, true), artifact(11), artifact(12))).posts, 1)
     assert.equal(alert('20', 'unavailable').posts, 1, 'a lookup failure must not hide an alert')
@@ -158,6 +205,11 @@ export function deployAlertCases(
       'a failed post must leave the later job free to retry',
     )
     assert.equal(alert('20', list()).posts, 1)
+    assert.equal(
+      JSON.parse(readFileSync(body, 'utf8')).text,
+      message,
+      'retry keeps the original text',
+    )
   } finally {
     rmSync(tmp, { recursive: true, force: true })
   }
