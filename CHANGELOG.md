@@ -15,6 +15,11 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 - The command palette reuses downloaded notes while it stays open. Reopening it or changing
   notes refreshes the results on the next search (go-silex/unkillable-kit#768).
 
+### Tooling
+
+- On macOS without ripgrep, the banlist no longer flags allowed `/api/me` references in the
+  Example App. Direct calls outside the allowed files still fail the check.
+
 ## unkillable-kit/v0.36.0 — 2026-12-15
 
 ### Dependencies
