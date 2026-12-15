@@ -4,6 +4,11 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 
 ## Unreleased
 
+### Example App
+
+- The command palette reuses downloaded notes while it stays open. Reopening it or changing
+  notes refreshes the results on the next search (go-silex/unkillable-kit#768).
+
 ## unkillable-kit/v0.36.0 — 2026-12-15
 
 ### Dependencies
