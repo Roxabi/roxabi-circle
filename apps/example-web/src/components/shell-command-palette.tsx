@@ -1,11 +1,56 @@
 import { Button, CommandPalette, type CommandSource } from '@kit/ui'
-import { useQueryClient } from '@tanstack/react-query'
+import { type QueryClient, useQueryClient } from '@tanstack/react-query'
 import { SearchIcon } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
-import { apiFetch } from '../lib/api'
+import { apiFetch, StalePrincipalError } from '../lib/api'
+import { fetchMe, type MeResponse, meQueryKey, principalIdentity } from '../lib/auth'
 import { useLocale } from '../lib/locale'
 import type { NotesResponse } from '../lib/notes'
 import type { ShellMode } from './app-shell'
+
+async function paletteNotes(
+  queryClient: QueryClient,
+  notesKey: readonly unknown[],
+  signal: AbortSignal,
+): Promise<NotesResponse> {
+  const cached = queryClient.getQueryState<{ response: NotesResponse; owner?: string }>(notesKey)
+  if (cached?.data && !cached.isInvalidated) {
+    await queryClient.cancelQueries({ queryKey: meQueryKey, exact: true })
+    const me = await queryClient.fetchQuery({
+      queryKey: meQueryKey,
+      queryFn: fetchMe,
+      staleTime: 0,
+      retry: false,
+      networkMode: 'always',
+    })
+    if (signal.aborted) throw new DOMException('Aborted', 'AbortError')
+    if (cached.data.owner !== principalIdentity(me)) {
+      queryClient.removeQueries({ predicate: (item) => item.queryKey[0] !== meQueryKey[0] })
+      throw new StalePrincipalError()
+    }
+  }
+  const cancel = () => {
+    void queryClient.cancelQueries({ queryKey: notesKey, exact: true })
+  }
+  signal.addEventListener('abort', cancel, { once: true })
+  try {
+    const result = await queryClient.fetchQuery({
+      queryKey: notesKey,
+      queryFn: async ({ signal: querySignal }) => {
+        const me = queryClient.getQueryData<MeResponse>(meQueryKey)
+        const owner = me ? principalIdentity(me) : undefined
+        const response = await apiFetch<NotesResponse>('/api/notes', { signal: querySignal })
+        return { response, owner }
+      },
+      staleTime: Infinity,
+      retry: false,
+      networkMode: 'always',
+    })
+    return result.response
+  } finally {
+    signal.removeEventListener('abort', cancel)
+  }
+}
 
 export function ShellCommandPalette({
   mode,
@@ -69,25 +114,10 @@ export function ShellCommandPalette({
               label: m.notes,
               async search(query: string, { signal }: { signal: AbortSignal }) {
                 if (!query) return []
-                const cancel = () => {
-                  void queryClient.cancelQueries({ queryKey: notesKey, exact: true })
-                }
-                signal.addEventListener('abort', cancel, { once: true })
-                let response: NotesResponse
-                try {
-                  response = await queryClient.fetchQuery({
-                    queryKey: notesKey,
-                    queryFn: ({ signal: querySignal }) =>
-                      apiFetch<NotesResponse>('/api/notes', { signal: querySignal }),
-                    staleTime: Infinity,
-                    retry: false,
-                  })
-                } finally {
-                  signal.removeEventListener('abort', cancel)
-                }
+                const result = await paletteNotes(queryClient, notesKey, signal)
                 const needle = query.toLowerCase()
                 const reveal = crypto.randomUUID()
-                return response.notes
+                return result.notes
                   .filter(
                     ({ title, body }) =>
                       title.toLowerCase().includes(needle) || body.toLowerCase().includes(needle),

@@ -1,8 +1,10 @@
+import { onlineManager } from '@tanstack/react-query'
 import { RouterProvider } from '@tanstack/react-router'
 import { act, fireEvent, screen } from '@testing-library/react'
-import { expect, it, vi } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { apiFetch, HttpError } from '../lib/api'
 import { meQueryKey } from '../lib/auth'
+import { useCreateNote, useDeleteNote } from '../lib/notes'
 import { createAppQueryClient } from '../lib/query-client'
 import { fr } from '../messages/fr'
 import { routeTree } from '../routeTree'
@@ -15,6 +17,127 @@ vi.mock(import('../lib/api'), async (importOriginal) => ({
   ...(await importOriginal()),
   apiFetch: vi.fn(),
 }))
+
+afterEach(() => onlineManager.setOnline(true))
+
+function MutationButtons() {
+  const create = useCreateNote()
+  const remove = useDeleteNote()
+  return (
+    <>
+      <button type="button" onClick={() => create.mutate({ title: 'New', body: 'body' })}>
+        Create
+      </button>
+      <button type="button" onClick={() => remove.mutate('old')}>
+        Delete
+      </button>
+    </>
+  )
+}
+
+it('rechecks the session before using warm notes and does not expose a changed principal’s notes', async () => {
+  vi.useFakeTimers()
+  const queryClient = createTestQueryClient()
+  queryClient.setQueryData(meQueryKey, createMe())
+  vi.mocked(apiFetch).mockImplementation(async (path) => {
+    if (path === '/api/me') return createMe({ subject: 'another-user' })
+    if (path === '/api/notes') return { notes: [{ id: 'old', title: 'Private old', body: 'body' }] }
+    throw new Error(`Unexpected request: ${path}`)
+  })
+  renderWithAppProviders(
+    <ShellCommandPalette mode="app" delegated={false} onNavigate={vi.fn()} />,
+    { queryClient },
+  )
+  fireEvent.click(screen.getByRole('button', { name: fr.paletteTitle }))
+  const input = screen.getByRole('combobox')
+  fireEvent.change(input, { target: { value: 'private' } })
+  await act(() => vi.advanceTimersByTimeAsync(200))
+  expect(screen.getByRole('option', { name: 'Private old' })).toBeInTheDocument()
+  fireEvent.change(input, { target: { value: 'old' } })
+  await act(() => vi.advanceTimersByTimeAsync(200))
+  expect(vi.mocked(apiFetch).mock.calls.filter(([path]) => path === '/api/me')).toHaveLength(1)
+  expect(screen.queryByRole('option', { name: 'Private old' })).not.toBeInTheDocument()
+})
+
+it('does not expose warm notes when session revalidation returns 401', async () => {
+  vi.useFakeTimers()
+  const queryClient = createAppQueryClient()
+  queryClient.setQueryData(meQueryKey, createMe())
+  vi.mocked(apiFetch).mockImplementation(async (path) => {
+    if (path === '/api/me') throw new HttpError(401)
+    return { notes: [{ id: 'a', title: 'Private note', body: 'body' }] }
+  })
+  renderWithAppProviders(
+    <ShellCommandPalette mode="app" delegated={false} onNavigate={vi.fn()} />,
+    { queryClient },
+  )
+  fireEvent.click(screen.getByRole('button', { name: fr.paletteTitle }))
+  const input = screen.getByRole('combobox')
+  fireEvent.change(input, { target: { value: 'private' } })
+  await act(() => vi.advanceTimersByTimeAsync(200))
+  expect(screen.getByRole('option', { name: 'Private note' })).toBeInTheDocument()
+  fireEvent.change(input, { target: { value: 'note' } })
+  await act(() => vi.advanceTimersByTimeAsync(200))
+  expect(screen.queryByRole('option', { name: 'Private note' })).not.toBeInTheDocument()
+  expect(screen.getByRole('status')).toHaveTextContent(fr.loadFailed)
+})
+
+it('offers retry on the first offline search', async () => {
+  vi.useFakeTimers()
+  onlineManager.setOnline(false)
+  vi.mocked(apiFetch)
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce({ notes: [{ id: 'a', title: 'Online note', body: 'body' }] })
+  renderWithAppProviders(<ShellCommandPalette mode="app" delegated={false} onNavigate={vi.fn()} />)
+  fireEvent.click(screen.getByRole('button', { name: fr.paletteTitle }))
+  fireEvent.change(screen.getByRole('combobox'), { target: { value: 'note' } })
+  await act(() => vi.advanceTimersByTimeAsync(200))
+  expect(screen.getByRole('button', { name: fr.retry })).toBeInTheDocument()
+  onlineManager.setOnline(true)
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: fr.retry })))
+  expect(screen.getByRole('option', { name: 'Online note' })).toBeInTheDocument()
+})
+
+it.each(['Create', 'Delete'] as const)(
+  'does not reuse a pre-mutation download that finishes after %s',
+  async (action) => {
+    vi.useFakeTimers()
+    let finishOld!: (value: unknown) => void
+    let notesRequests = 0
+    vi.mocked(apiFetch).mockImplementation((path, options) => {
+      if (options?.method) return Promise.resolve({})
+      if (path === '/api/notes') {
+        notesRequests++
+        if (notesRequests === 1)
+          return new Promise((resolve) => {
+            finishOld = resolve
+          })
+        return Promise.resolve({ notes: [{ id: 'new', title: 'Fresh note', body: 'body' }] })
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+    const queryClient = createTestQueryClient()
+    renderWithAppProviders(
+      <>
+        <MutationButtons />
+        <ShellCommandPalette mode="app" delegated={false} onNavigate={vi.fn()} />
+      </>,
+      { queryClient },
+    )
+    fireEvent.click(screen.getByRole('button', { name: fr.paletteTitle }))
+    const input = screen.getByRole('combobox')
+    fireEvent.change(input, { target: { value: 'note' } })
+    await act(() => vi.advanceTimersByTimeAsync(200))
+    await act(async () =>
+      fireEvent.click(screen.getByRole('button', { name: action, hidden: true })),
+    )
+    await act(async () => finishOld({ notes: [{ id: 'old', title: 'Stale note', body: 'body' }] }))
+    fireEvent.change(input, { target: { value: 'fresh' } })
+    await act(() => vi.advanceTimersByTimeAsync(200))
+    expect(screen.getByRole('option', { name: 'Fresh note' })).toBeInTheDocument()
+    expect(notesRequests).toBe(2)
+  },
+)
 
 it('registers navigation and cancelable notes search, and passes the result href to routing', async () => {
   vi.useFakeTimers()
@@ -99,17 +222,16 @@ it('reveals the same note again after filtering it out without leaving Notes', a
 
 it('reuses notes while open, then refreshes after invalidation and reopening', async () => {
   vi.useFakeTimers()
-  vi.mocked(apiFetch)
-    .mockResolvedValueOnce({
-      notes: [{ id: 'a', title: 'First note', body: 'Agenda', createdAt: 1 }],
-    })
-    .mockResolvedValueOnce({
-      notes: [{ id: 'b', title: 'Updated note', body: 'Agenda', createdAt: 2 }],
-    })
-    .mockResolvedValueOnce({
-      notes: [{ id: 'c', title: 'Reopened note', body: 'Agenda', createdAt: 3 }],
-    })
+  const responses = [
+    { notes: [{ id: 'a', title: 'First note', body: 'Agenda', createdAt: 1 }] },
+    { notes: [{ id: 'b', title: 'Updated note', body: 'Agenda', createdAt: 2 }] },
+    { notes: [{ id: 'c', title: 'Reopened note', body: 'Agenda', createdAt: 3 }] },
+  ]
+  vi.mocked(apiFetch).mockImplementation(async (path) =>
+    path === '/api/me' ? createMe() : responses.shift(),
+  )
   const queryClient = createTestQueryClient()
+  queryClient.setQueryData(meQueryKey, createMe())
   renderWithAppProviders(
     <ShellCommandPalette mode="app" delegated={false} onNavigate={vi.fn()} />,
     { queryClient },
@@ -130,12 +252,13 @@ it('reuses notes while open, then refreshes after invalidation and reopening', a
   )
   await search('agenda')
   expect(screen.getByRole('option', { name: 'First note' })).toBeInTheDocument()
-  expect(apiFetch).toHaveBeenCalledTimes(1)
+  expect(vi.mocked(apiFetch).mock.calls.filter(([path]) => path === '/api/notes')).toHaveLength(1)
+  expect(vi.mocked(apiFetch).mock.calls.filter(([path]) => path === '/api/me')).toHaveLength(2)
 
   await act(() => queryClient.invalidateQueries({ queryKey: ['notes'] }))
   await search('updated')
   expect(screen.getByRole('option', { name: 'Updated note' })).toBeInTheDocument()
-  expect(apiFetch).toHaveBeenCalledTimes(2)
+  expect(vi.mocked(apiFetch).mock.calls.filter(([path]) => path === '/api/notes')).toHaveLength(2)
 
   fireEvent.keyDown(input, { key: 'Escape' })
   await act(() => vi.advanceTimersByTimeAsync(32))
@@ -144,7 +267,7 @@ it('reuses notes while open, then refreshes after invalidation and reopening', a
   await search('agenda')
   expect(screen.getByRole('option', { name: 'Reopened note' })).toBeInTheDocument()
   expect(screen.queryByRole('option', { name: 'Updated note' })).not.toBeInTheDocument()
-  expect(apiFetch).toHaveBeenCalledTimes(3)
+  expect(vi.mocked(apiFetch).mock.calls.filter(([path]) => path === '/api/notes')).toHaveLength(3)
 })
 
 it('cancels obsolete downloads and retries a failed search', async () => {
