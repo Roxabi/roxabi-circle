@@ -94,6 +94,35 @@ describe('task lifecycle HTTP fixture', () => {
       expect(await notices(task.id)).toHaveLength(1)
     })
 
+    it('filters mixed roles on creation and reassignment without accepting foreign members', async () => {
+      await f.db.insert(baMember).values({
+        id: 'mixed_reader_member',
+        organizationId: org,
+        userId: 'user_team_reader',
+        role: 'reader',
+        createdAt: new Date(),
+      })
+      const task = await create(
+        ['user_team_reader', recipient, 'user_staff', recipient],
+        'internal',
+      )
+      expect((await notices(task.id)).map((row) => row.userId)).toEqual([recipient])
+
+      await patch(task.id, { assigneeIds: [] })
+      await patch(task.id, { assigneeIds: ['user_team_reader', recipient, 'user_staff'] })
+      const rows = await notices(task.id)
+      expect(rows.map((row) => row.userId)).toEqual([recipient, recipient])
+      expect(rows.filter((row) => row.resolvedAt === null).map((row) => row.userId)).toEqual([
+        recipient,
+      ])
+
+      const rejected = await request(`/api/tasks/${task.id}`, 'PATCH', {
+        assigneeIds: [recipient, 'user_solo', 'user_team_reader'],
+      })
+      expect(rejected.status).toBe(400)
+      expect(await notices(task.id)).toEqual(rows)
+    })
+
     it('does not notify an assigned reader of an internal task and rejects foreign assignees', async () => {
       await f.db.insert(baMember).values({
         id: 'task_reader_member',
