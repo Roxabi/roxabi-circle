@@ -6,8 +6,9 @@ export function createRecordingNotificationRuntime() {
   const admissions: DeliveryRef[] = []
   const failures: Parameters<NotificationRuntimePorts['reportFailure']>[0][] = []
   const runtime: NotificationRuntimePorts = {
-    async ensureDeliveryAdmission(ref) {
-      admissions.push(ref)
+    async admitDeliveries(refs) {
+      admissions.push(...refs)
+      return []
     },
     reportFailure(input) {
       failures.push(input)

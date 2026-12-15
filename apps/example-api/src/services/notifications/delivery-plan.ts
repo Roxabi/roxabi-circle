@@ -10,7 +10,8 @@ import {
 import type { AdmissionBatch, ConfiguredDestination, NotifyResult } from '@kit/notifications/repos'
 
 export type NotificationRuntimePorts = Readonly<{
-  ensureDeliveryAdmission(ref: DeliveryRef): Promise<void>
+  /** Returns only interrupted handoffs. An uncertain native outcome has its own receipt. */
+  admitDeliveries(refs: readonly DeliveryRef[]): Promise<readonly DeliveryRef[]>
   reportFailure(input: { operation: 'admission'; ref: DeliveryRef; code: string }): void
 }>
 
@@ -73,19 +74,18 @@ export async function handoffDeliveries(
   result: NotifyResult,
   runtime: NotificationRuntimePorts,
 ): Promise<NotifyResult> {
-  for (const ref of result.createdDeliveries) {
+  if (!result.createdDeliveries.length) return result
+  let interrupted: readonly DeliveryRef[]
+  try {
+    interrupted = await runtime.admitDeliveries(result.createdDeliveries)
+  } catch {
+    interrupted = result.createdDeliveries
+  }
+  for (const ref of interrupted) {
     try {
-      await runtime.ensureDeliveryAdmission(ref)
+      runtime.reportFailure({ operation: 'admission', ref, code: 'delivery_admission_interrupted' })
     } catch {
-      try {
-        runtime.reportFailure({
-          operation: 'admission',
-          ref,
-          code: 'delivery_admission_interrupted',
-        })
-      } catch {
-        // Reporting must not undo the committed notification or block siblings.
-      }
+      // Reporting must not undo the committed notification or block siblings.
     }
   }
   return result

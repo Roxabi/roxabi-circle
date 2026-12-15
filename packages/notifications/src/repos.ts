@@ -1,6 +1,8 @@
 export {
   listDeliveryAdmissionCandidates,
+  loadPendingAdmissionStates,
   recordDeliveryAdmissionObservation,
+  recordDeliveryAdmissionObservations,
 } from './repos/admission'
 export type {
   DeliveryAdmissionCandidate,
