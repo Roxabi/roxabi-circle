@@ -1,22 +1,4 @@
-import {
-  Badge,
-  Button,
-  Card,
-  CardContent,
-  CardHeader,
-  CardTitle,
-  Empty,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyTitle,
-  Skeleton,
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@kit/ui'
+import { Button, Empty, EmptyDescription, EmptyHeader, EmptyTitle, Skeleton } from '@kit/ui'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ListTodo, Plus } from 'lucide-react'
 import { useMemo, useRef, useState } from 'react'
@@ -27,17 +9,7 @@ import { useLocale } from '../lib/locale'
 import { useOrgContext } from '../lib/org-context'
 import { TaskCommentsPanel } from './tasks-comments-panel'
 import { TaskCreateDialog } from './tasks-create-dialog'
-
-type TaskRow = {
-  id: string
-  title: string
-  description?: string | null
-  boardKey: string
-  stageId: string
-  visibility: 'internal' | 'shared'
-  done: boolean
-  createdAt: number
-}
+import { TaskList, type TaskRow } from './tasks-list'
 
 type StageRow = {
   id: string
@@ -196,50 +168,13 @@ export function TasksPage() {
         </Empty>
       ) : (
         <div className="grid gap-4 lg:grid-cols-[1fr_20rem]">
-          <Card>
-            <CardHeader>
-              <CardTitle>{m.tasksList}</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>{m.taskTitle}</TableHead>
-                    <TableHead>{m.taskStage}</TableHead>
-                    <TableHead>{m.taskVisibility}</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {tasks.data?.tasks.map((t) => (
-                    <TableRow
-                      key={t.id}
-                      data-state={selectedId === t.id ? 'selected' : undefined}
-                      className="cursor-pointer"
-                      tabIndex={0}
-                      aria-selected={selectedId === t.id}
-                      onClick={() => setSelectedId(t.id)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault()
-                          setSelectedId(t.id)
-                        }
-                      }}
-                    >
-                      <TableCell className="font-medium">{t.title}</TableCell>
-                      <TableCell>{stageLabel(t.stageId)}</TableCell>
-                      <TableCell>
-                        <Badge variant={t.visibility === 'internal' ? 'secondary' : 'default'}>
-                          {t.visibility === 'internal'
-                            ? m.taskVisibilityInternal
-                            : m.taskVisibilityShared}
-                        </Badge>
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </CardContent>
-          </Card>
+          <TaskList
+            tasks={tasks.data?.tasks}
+            selectedId={selectedId}
+            onSelect={setSelectedId}
+            stageLabel={stageLabel}
+            m={m}
+          />
 
           <TaskCommentsPanel
             m={m}

@@ -96,6 +96,26 @@ it.each(['pointer', 'keyboard'] as const)(
   },
 )
 
+it('updates stage labels without losing the selected task draft', async () => {
+  const { user, queryClient } = setup()
+  await user.click(await screen.findByText('Task a'))
+  fireEvent.change(screen.getByLabelText(en.taskCommentPlaceholder), {
+    target: { value: 'draft a' },
+  })
+
+  act(() => {
+    queryClient.setQueryData(['task-stages', 'org-a'], {
+      stages: [{ id: 'stage', label: 'In progress', boardKey: 'board', isTerminal: false }],
+    })
+  })
+
+  expect(await screen.findAllByText('In progress')).toHaveLength(2)
+  expect(screen.getByText('Task a').closest('tr')).toHaveAttribute('aria-selected', 'true')
+  expect((screen.getByLabelText(en.taskCommentPlaceholder) as HTMLTextAreaElement).value).toBe(
+    'draft a',
+  )
+})
+
 it('separates drafts for the same task across organizations', async () => {
   const { user } = setup()
   await user.click(await screen.findByText('Task a'))
