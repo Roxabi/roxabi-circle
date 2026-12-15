@@ -3,6 +3,7 @@ import { act, fireEvent, screen } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import { apiFetch, HttpError } from '../lib/api'
 import { meQueryKey } from '../lib/auth'
+import { createAppQueryClient } from '../lib/query-client'
 import { fr } from '../messages/fr'
 import { routeTree } from '../routeTree'
 import { createMe } from '../test/factories'
@@ -96,6 +97,82 @@ it('reveals the same note again after filtering it out without leaving Notes', a
   vi.mocked(apiFetch).mockReset()
 })
 
+it('reuses notes while open, then refreshes after invalidation and reopening', async () => {
+  vi.useFakeTimers()
+  vi.mocked(apiFetch)
+    .mockResolvedValueOnce({
+      notes: [{ id: 'a', title: 'First note', body: 'Agenda', createdAt: 1 }],
+    })
+    .mockResolvedValueOnce({
+      notes: [{ id: 'b', title: 'Updated note', body: 'Agenda', createdAt: 2 }],
+    })
+    .mockResolvedValueOnce({
+      notes: [{ id: 'c', title: 'Reopened note', body: 'Agenda', createdAt: 3 }],
+    })
+  const queryClient = createTestQueryClient()
+  renderWithAppProviders(
+    <ShellCommandPalette mode="app" delegated={false} onNavigate={vi.fn()} />,
+    { queryClient },
+  )
+  fireEvent.click(screen.getByRole('button', { name: fr.paletteTitle }))
+  let input = screen.getByRole('combobox', { name: fr.palettePlaceholder })
+
+  async function search(value: string) {
+    fireEvent.change(input, { target: { value } })
+    await act(() => vi.advanceTimersByTimeAsync(200))
+  }
+
+  await search('agenda')
+  const firstHref = screen.getByRole('option', { name: 'First note' }).getAttribute('href')
+  await search('first')
+  expect(screen.getByRole('option', { name: 'First note' }).getAttribute('href')).not.toBe(
+    firstHref,
+  )
+  await search('agenda')
+  expect(screen.getByRole('option', { name: 'First note' })).toBeInTheDocument()
+  expect(apiFetch).toHaveBeenCalledTimes(1)
+
+  await act(() => queryClient.invalidateQueries({ queryKey: ['notes'] }))
+  await search('updated')
+  expect(screen.getByRole('option', { name: 'Updated note' })).toBeInTheDocument()
+  expect(apiFetch).toHaveBeenCalledTimes(2)
+
+  fireEvent.keyDown(input, { key: 'Escape' })
+  await act(() => vi.advanceTimersByTimeAsync(32))
+  fireEvent.click(screen.getByRole('button', { name: fr.paletteTitle }))
+  input = screen.getByRole('combobox', { name: fr.palettePlaceholder })
+  await search('agenda')
+  expect(screen.getByRole('option', { name: 'Reopened note' })).toBeInTheDocument()
+  expect(screen.queryByRole('option', { name: 'Updated note' })).not.toBeInTheDocument()
+  expect(apiFetch).toHaveBeenCalledTimes(3)
+})
+
+it('cancels obsolete downloads and retries a failed search', async () => {
+  vi.useFakeTimers()
+  let cancelledSignal: AbortSignal | undefined
+  vi.mocked(apiFetch)
+    .mockImplementationOnce((_path, options) => {
+      cancelledSignal = options?.signal ?? undefined
+      return new Promise(() => {})
+    })
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce({
+      notes: [{ id: 'a', title: 'Recovered', body: 'second', createdAt: 1 }],
+    })
+  renderWithAppProviders(<ShellCommandPalette mode="app" delegated={false} onNavigate={vi.fn()} />)
+  fireEvent.click(screen.getByRole('button', { name: fr.paletteTitle }))
+  const input = screen.getByRole('combobox', { name: fr.palettePlaceholder })
+  fireEvent.change(input, { target: { value: 'first' } })
+  await act(() => vi.advanceTimersByTimeAsync(200))
+  fireEvent.change(input, { target: { value: 'second' } })
+  expect(cancelledSignal?.aborted).toBe(true)
+  await act(() => vi.advanceTimersByTimeAsync(200))
+  expect(screen.getByRole('status')).toHaveTextContent(fr.loadFailed)
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: fr.retry })))
+  expect(screen.getByRole('option', { name: 'Recovered' })).toBeInTheDocument()
+  expect(apiFetch).toHaveBeenCalledTimes(3)
+})
+
 it('does not register notes in the delegated shell', async () => {
   vi.useFakeTimers()
   vi.mocked(apiFetch).mockClear()
@@ -111,7 +188,7 @@ it('does not register notes in the delegated shell', async () => {
 it('clears the cached principal on a protected notes search 401', async () => {
   vi.useFakeTimers()
   vi.mocked(apiFetch).mockRejectedValueOnce(new HttpError(401))
-  const queryClient = createTestQueryClient()
+  const queryClient = createAppQueryClient()
   queryClient.setQueryData(meQueryKey, { subject: 'signed-in-user' })
   renderWithAppProviders(
     <ShellCommandPalette mode="app" delegated={false} onNavigate={vi.fn()} />,
