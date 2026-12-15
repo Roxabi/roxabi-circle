@@ -82,7 +82,7 @@
   "docs/kit/testing/critical-path.md": {
     "overLimitLines": 89,
     "maxLineBytes": 3706,
-    "fileBytes": 264622
+    "fileBytes": 264600
   },
   "docs/kit/testing/ops-model.md": {
     "overLimitLines": 10,
@@ -92,7 +92,7 @@
   "docs/kit/testing/ownership.md": {
     "overLimitLines": 15,
     "maxLineBytes": 1286,
-    "fileBytes": 19741
+    "fileBytes": 19731
   },
   "docs/kit/testing/risk-tiers.md": {
     "overLimitLines": 6,

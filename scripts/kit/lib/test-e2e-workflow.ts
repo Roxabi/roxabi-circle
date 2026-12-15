@@ -38,15 +38,17 @@ export function testE2eWorkflow(): void {
     on: unknown
   }
   assert.deepEqual(on, { push: { branches: ['main'] }, workflow_dispatch: {} })
-  const { browser, identity } = jobs
+  const { browser, identity, quickstart } = jobs
   assert.equal(browser.needs, 'identity')
+  assert.equal(quickstart.needs, 'identity')
   const classify = identity.steps.find((step) => step.id === 'tree')?.run
   const modeOutput = identity.outputs?.mode
-  const predicate = browser.if
+  const browserIf = browser.if
+  const quickstartIf = quickstart.if
   const lockedVersion = browser.steps.find((step) => step.id === 'playwright')?.run
   const cacheKey = browser.steps.find((step) => step.with?.path === '~/.cache/ms-playwright')?.with
     ?.key
-  assert.ok(classify && modeOutput && predicate && lockedVersion && cacheKey)
+  assert.ok(classify && modeOutput && browserIf && quickstartIf && lockedVersion && cacheKey)
   const zones = JSON.parse(readFileSync(join(ROOT, ZONES), 'utf8')) as {
     kit_origin_allowlist: string[]
     inheritance_file: string
@@ -81,16 +83,21 @@ export function testE2eWorkflow(): void {
           .map((line) => line.split('=')),
       ) as Record<string, string>
     }
-    const schedulesBrowser = (repo: string) => {
+    const schedule = (repo: string, event: string) => {
       const result = run(classify, repo)
       assert.equal(result.status, 0, result.stderr)
       const mode = evaluate(modeOutput, { steps: { tree: { outputs: outputs() } } })
-      return evaluate(predicate, { needs: { identity: { outputs: { mode } } } })
+      const context = { github: { event_name: event }, needs: { identity: { outputs: { mode } } } }
+      return {
+        browser: evaluate(browserIf, context) === 'true',
+        quickstart: evaluate(quickstartIf, context) === 'true',
+      }
     }
 
     const kit = zones.kit_origin_allowlist[0]
     const product = 'example/product-fixture'
-    assert.equal(schedulesBrowser(kit), 'true', 'Kit schedules the browser job')
+    assert.deepEqual(schedule(kit, 'push'), { browser: false, quickstart: true })
+    assert.deepEqual(schedule(kit, 'workflow_dispatch'), { browser: true, quickstart: true })
     const unknown = run(classify, product)
     assert.equal(unknown.status, 1, 'an unclassified checkout fails closed')
     assert.equal(readFileSync(output, 'utf8'), '')
@@ -99,7 +106,9 @@ export function testE2eWorkflow(): void {
     const marker = join(checkout, zones.inheritance_file)
     mkdirSync(dirname(marker), { recursive: true })
     writeFileSync(marker, JSON.stringify({ upstreamCommit: '1'.repeat(40) }))
-    assert.equal(schedulesBrowser(product), 'false', 'Product skips the entire browser job')
+    for (const event of ['push', 'workflow_dispatch']) {
+      assert.deepEqual(schedule(product, event), { browser: false, quickstart: false })
+    }
     assert.equal(run(classify, kit).status, 1, 'a Kit identity with Product markers fails closed')
 
     for (const version of ['1.2.3', '1.2.4']) {

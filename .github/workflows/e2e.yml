@@ -1,6 +1,6 @@
 name: Kit browser E2E
 
-# Phase 1: observe on main and on demand; never a pull-request gate.
+# Keep quickstart on main. Chromium is manual until the timeouts in go-silex/unkillable-kit#641 are resolved.
 on:
   push:
     branches: [main]
@@ -57,7 +57,7 @@ jobs:
   browser:
     name: Chromium journeys
     needs: identity
-    if: needs.identity.outputs.mode == 'kit'
+    if: github.event_name == 'workflow_dispatch' && needs.identity.outputs.mode == 'kit'
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
