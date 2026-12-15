@@ -4,6 +4,12 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 
 ## Unreleased
 
+### CI
+
+- Root coverage rebalances ordinary groups using recent Kit workspace timings. The full Kit
+  bar uses three groups instead of two. Product Apps, partitions and omissions determine the
+  inherited job count. The five-minute timeout, coverage floors and required receipts are unchanged.
+
 ### Example App
 
 - The command palette reuses downloaded notes while it stays open. Reopening it or changing
