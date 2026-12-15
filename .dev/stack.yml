@@ -34,6 +34,7 @@ shared:
   auth: packages/auth
   db: packages/db
   core: packages/core
+  health: packages/health
   storage: packages/storage
   email: packages/email
   api_client: packages/api-client
