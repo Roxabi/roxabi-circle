@@ -1,4 +1,4 @@
-import { findMembership } from '@kit/auth/repos/orgs'
+import { listMembershipRoles } from '@kit/auth/repos/orgs'
 import { AppError } from '@kit/core'
 import { executeD1Batch, type KitD1Database, prepareD1BatchAssertion } from '@kit/db'
 import { interpretAdmitResults, planAdmitNotifications } from '@kit/notifications/repos'
@@ -25,13 +25,19 @@ export async function insertTaskWithNotifications(
   const client = (db as KitDb & { $client: KitD1Database }).$client
   const recipients: string[] = []
   if (!(row.done || terminal)) {
+    const roles = new Map(
+      (await listMembershipRoles(db, row.orgId, assignees)).map(({ userId, role }) => [
+        userId,
+        role,
+      ]),
+    )
     for (const userId of assignees) {
-      const member = await findMembership(db, row.orgId, userId)
+      const role = roles.get(userId)
       if (
-        member &&
+        role !== undefined &&
         canViewTask(
           { visibility: row.visibility as 'internal' | 'shared' },
-          resolveAudience({ orgRole: member.role }),
+          resolveAudience({ orgRole: role }),
         )
       )
         recipients.push(userId)
