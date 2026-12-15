@@ -71,18 +71,23 @@ Partial clones run the whole recipe serially to preserve Git's lazy object fetch
 receipts keep recipe order. Pre-push runs the upstream guard, the secret scan, then one lane
 script. The script asks the tooling selector first because the selector reads the checkout
 and a lane writes there.
-It then runs `validate:full` and, unless the selector decided to skip it, the
-tooling lane: at once when the push may use at least eight logical processors, one after the
-other below that or when the count cannot be read. Pinned to four processors on a loaded
-machine, a test of `validate:full` ran out of time beside the tooling lane; six and seven were
-not measured. The script prints the count it read. Each lane runs to its end whatever the other
-returns and prints as one block, `validate:full` first; one failure refuses the push. When every
-record Git passes deletes a remote ref, the push sends no object of this repository and the lane
-script runs no lane; the upstream guard and the secret scan still run. Any other record, no
-record, an invalid ref name or a missing remote name keeps both lanes. A SHA-256 record keeps the
-checkout check, which refuses it. The lanes check this repository's checkout only: the submodule
-commits that a recursive push sends are not validated by these lanes, before or after this skip;
-Git pushes them from the submodule repository, which runs its own hooks if it has any installed.
+It then runs `validate:full` and, unless the selector skips it, the tooling lane. When the push
+can use at least eight logical processors and `taskset` can read that CPU set, the hook runs the
+lanes at once: four CPUs for tooling and the rest for `validate:full`, with no overlap.
+Descendants inherit their lane's CPU set, so Vitest sizes its default worker pool to the lane,
+and nested task batches cannot compete for the other lane's CPUs. In this mode, the hook caps
+an inherited `VITEST_MAX_WORKERS` at the lane's CPU count minus one, without raising a lower
+limit. With 12 visible CPUs, `validate:full` sees eight and tooling sees four. With fewer than
+eight, an unreadable count, or no usable affinity list (including systems without `taskset`),
+the lanes run in series on the push's whole CPU set. The hook prints the count it read. Each
+lane runs to its end whatever the other returns and prints as one block, `validate:full` first;
+one failure refuses the push. When every record Git passes deletes a remote ref, the push sends
+no object of this repository and the lane script runs no lane; the upstream guard and the
+secret scan still run. Any other record, no record, an invalid ref name or a missing remote
+name keeps both lanes. A SHA-256 record keeps the checkout check, which refuses it. The lanes
+check this repository's checkout only: the submodule commits that a recursive push sends are
+not validated by these lanes, before or after this skip. Git pushes them from the submodule
+repository, which runs its own hooks if it has any installed.
 
 The two lanes then share one checkout while `validate:full` writes into it: build outputs,
 coverage and Wrangler state. So a tooling self-test works on fixtures and on
@@ -106,6 +111,23 @@ reports a missing config in a Vitest workspace, a missing shared setting or `fil
 For an App copied from an older starter, import `ciMaxWorkers` from
 `../../packages/config/vitest-workers.mts` and set `test.maxWorkers` to it in the App's config.
 Keep any Product-specific worker limit if its suite needs it; the warning is advisory.
+
+Kit web Apps, web starters and `@kit/ui` use a shared 3,000 ms Testing Library wait limit for
+`findBy*` and `waitFor`. This tolerates a loaded host without raising the Vitest test timeout or
+adding a different wait limit to each test. In a Product App, import and apply the same options in
+its own Vitest setup file (here `apps/<product>-web/src/test/setup.ts`):
+
+```ts
+import { configure } from '@testing-library/react'
+import { domTestingLibraryConfig } from '../../../../packages/config/vitest-dom.mts'
+
+configure(domTestingLibraryConfig)
+```
+
+Register the file in `test.setupFiles` if the App has no setup yet. If a separate test
+`tsconfig` sets `rootDir`, include the monorepo root as the test `rootDir` and enable
+`allowImportingTsExtensions`, as the starters do. The App's build config and the Kit-owned
+options do not need edits.
 
 Vitest keeps transformed modules in `node_modules/.vitest-cache` and clears them only when
 `bun.lock` changes. A run between a lock change and the install records the new lock beside

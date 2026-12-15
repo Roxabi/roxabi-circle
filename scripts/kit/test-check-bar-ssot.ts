@@ -10,6 +10,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { delimiter, dirname, join, resolve } from 'node:path'
+import { fakeBun, fakeTaskset } from './lib/bar-ssot-push-fixture'
 import { hermeticGitEnv } from './lib/hermetic-git'
 import { createSuite, run, tempDir } from './lib/self-test'
 
@@ -35,7 +36,8 @@ const lefthook = `pre-push:
 `
 const hookSource = readFileSync(join(root, laneScript), 'utf8')
 const spawnLane =
-  "Bun.spawn([bun, 'run', lane], { stdin: 'ignore', stdout: fd, stderr: fd }).exited"
+  "Bun.spawn(argv, { stdin: 'ignore', stdout: fd, stderr: fd, env: laneEnv(affinity) }).exited"
+const laneArgv = "[...(affinity?.prefix ?? []), bun, 'run', lane]"
 const hookDiagnostic = 'the pre-push lane script must invoke both lanes and the tooling selector'
 
 function put(tree: string, path: string, content: string, mode?: number) {
@@ -392,17 +394,21 @@ function matrix() {
   )
   mutateHook(
     'shared launcher runs plan instead of lanes',
-    "[bun, 'run', lane]",
-    "[bun, 'run', lane, '--', '--plan']",
+    laneArgv,
+    laneArgv.replace("'run', lane", "'run', lane, '--', '--plan'"),
   )
   mutateHook('shared launcher resolves without running lanes', spawnLane, 'Promise.resolve(0)')
-  mutateHook('shared launcher executes no-op argv', "[bun, 'run', lane]", "[bun, '-e', '']")
+  mutateHook(
+    'shared launcher executes no-op argv',
+    laneArgv,
+    laneArgv.replace("'run', lane", "'-e', ''"),
+  )
   mutateHook(
     'shared launcher suppresses the child exit status',
     spawnLane,
     `${spawnLane}.then(() => 0)`,
   )
-  mutateHook('launcher must use resolved Bun', "[bun, 'run', lane]", "['bun', 'run', lane]")
+  mutateHook('launcher must use resolved Bun', laneArgv, laneArgv.replace('bun,', "'bun',"))
   mutateHook('gate must resolve Bun from checkout', "resolveTool('bun', cwd)", "'bun'")
   mutateHook('processor count must use resolved Bun', "[bun, '-e',", "['bun', '-e',")
   mutateHook(
@@ -541,65 +547,21 @@ function matrix() {
   fixture('missing package.json', 1, (tree) => rmSync(join(tree, 'package.json')))
 }
 
-// This executable replaces Bun at the hook boundary. The wrappers themselves still run with
-// real Bun; the selector and two lanes leave marks to prove their actual ordering.
-const fakeBun = String.raw`
-import assert from 'node:assert/strict'
-import { existsSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
-const env = process.env
-const argv = process.argv.slice(2)
-const script = argv[3]
-if (script === 'scripts/kit/pre-push-validate.ts' || script === 'scripts/kit/deny-upstream-push.ts') {
-  const child = Bun.spawn([env.REAL_BUN, ...argv], { stdin: 'inherit', stdout: 'inherit', stderr: 'inherit' })
-  process.exit(await child.exited)
-}
-const processors = env.FIXTURE_PROCESSORS ?? '8'
-const selecting = env.FIXTURE_SELECT ?? '0'
-const mark = (name) => writeFileSync(join(env.MEET, name), '')
-const marked = (name) => existsSync(join(env.MEET, name))
-if (argv[0] === 'run') {
-  const name = argv[1].slice('validate:'.length)
-  assert.ok(name === 'full' || name === 'tooling', argv.join(' '))
-  assert.deepEqual(argv, ['run', 'validate:' + name])
-  const other = name === 'full' ? 'tooling' : 'full'
-  console.log('fixture ' + name + ' lane starts')
-  mark(name)
-  assert.ok(marked('selected'), 'lane started before selector ended')
-  if (selecting === '0' && /^[0-9]+$/.test(processors) && Number(processors) >= 8) {
-    for (let i = 0; i < 100 && !marked(other); i++) await Bun.sleep(30)
-    assert.ok(marked(other), 'the ' + other + ' lane did not start while this one ran')
-  } else if (selecting === '0' && name === 'full') {
-    await Bun.sleep(300)
-    assert.ok(!marked('tooling'), 'fixture full lane overlapped the tooling lane')
-  } else if (selecting === '0') {
-    assert.ok(marked('full.ended'), 'fixture tooling lane ran before full ended')
+function onRealMask(count: number, verify: (taskset: string, mask: string) => void) {
+  const taskset = Bun.which('taskset')
+  const cpus =
+    taskset && run(taskset, ['-pc', String(process.pid)]).stdout.match(/:\s*(\d+)(?:-(\d+))?/)
+  if (taskset && cpus) {
+    const first = Number(cpus[1])
+    const last = first + count - 1
+    const mask = `${first}-${last}`
+    if (Number(cpus[2] ?? cpus[1]) >= last && run(taskset, ['-c', mask, 'true']).code === 0) {
+      verify(taskset, mask)
+      return
+    }
   }
-  console.error('fixture ' + name + ' lane warns')
-  console.log('fixture ' + name + ' lane ran')
-  mark(name + '.ended')
-  process.exit(Number(env['FIXTURE_' + name.toUpperCase()] ?? 0))
+  console.log(`  SKIP: cannot set a contiguous ${count}-CPU affinity mask here`)
 }
-if (argv[0] === '-e') {
-  if (env.FIXTURE_REAL_BUN) {
-    const child = Bun.spawn([env.REAL_BUN, ...argv], { stdout: 'inherit', stderr: 'inherit' })
-    process.exit(await child.exited)
-  }
-  if (processors === 'fail') process.exit(66)
-  console.log(processors)
-  process.exit(0)
-}
-assert.deepEqual(argv, ['--no-env-file', '--config=config/kit/bunfig.gates.toml', '--no-install',
-  'scripts/kit/select-tooling.ts', '--pre-push', env.PUSH_URL])
-const head = Bun.spawnSync(['git', 'rev-parse', 'HEAD']).stdout.toString().trimEnd()
-assert.equal(await Bun.stdin.text(), 'refs/heads/main ' + head + ' refs/heads/' + env.FIXTURE_REF + ' ' + '0'.repeat(40) + '\n')
-assert.ok(marked('scanned'), 'selector started before the secret scan ended')
-await Bun.sleep(300)
-assert.ok(!marked('full') && !marked('tooling'), 'a lane started before the selector ended')
-mark('selected')
-if (selecting === '3') console.log('tooling lane: skip')
-process.exit(Number(selecting))
-`
 
 function pushProbe() {
   const pushUrl = join(tmp, "remote's.git")
@@ -663,6 +625,7 @@ sleep "\${FIXTURE_SCAN_HOLD:-0}"
     `#!/usr/bin/env bash\nexec "$REAL_BUN" "\${MEET%/*}/fake-bun.ts" "$@"\n`,
     0o755,
   )
+  put(tmp, 'bin/taskset', fakeTaskset, 0o755)
   const installed = run('lefthook', ['install'], { cwd: probe, env, mergeOutput: true })
   assert.equal(installed.code, 0, installed.stdout)
 
@@ -686,18 +649,39 @@ sleep "\${FIXTURE_SCAN_HOLD:-0}"
   const assertOutput = (out: string, text: string) => assert.ok(out.includes(text), out)
 
   assertOutput(
-    push('probe', true, { FIXTURE_SCAN_HOLD: '0.3' }),
-    `pre-push: processor count 8: both lanes at once\n${fullBlock}${toolingBlock}${summary(0, 0)}`,
+    push('probe', true, { FIXTURE_SCAN_HOLD: '0.3', VITEST_MAX_WORKERS: '6' }),
+    `pre-push: processor count 8: both lanes at once\npre-push: CPU split: validate:full 4, validate:tooling 4\n${fullBlock}${toolingBlock}${summary(0, 0)}`,
   )
+  assert.equal(readFileSync(join(meet, 'full.workers'), 'utf8'), '3')
+  assert.equal(readFileSync(join(meet, 'tooling.workers'), 'utf8'), '3')
+  assertOutput(
+    push('split', true, {
+      FIXTURE_PROCESSORS: '12',
+      FIXTURE_AFFINITY: '2-7,12-17',
+      VITEST_MAX_WORKERS: '6',
+    }),
+    `pre-push: processor count 12: both lanes at once\npre-push: CPU split: validate:full 8, validate:tooling 4\n${fullBlock}${toolingBlock}${summary(0, 0)}`,
+  )
+  assert.equal(readFileSync(join(meet, 'full.cpus'), 'utf8'), '2,3,4,5,6,7,12,13')
+  assert.equal(readFileSync(join(meet, 'tooling.cpus'), 'utf8'), '14,15,16,17')
+  assert.equal(readFileSync(join(meet, 'full.workers'), 'utf8'), '6')
+  assert.equal(readFileSync(join(meet, 'tooling.workers'), 'utf8'), '3')
+  assertOutput(
+    push('affinity-mismatch', true, { FIXTURE_PROCESSORS: '12' }),
+    `pre-push: cannot split CPU affinity with taskset\npre-push: processor count 12: one lane after the other\n${fullBlock}${toolingBlock}${summary(0, 0)}`,
+  )
+  assert.ok(!(existsSync(join(meet, 'full.cpus')) || existsSync(join(meet, 'tooling.cpus'))))
   assertOutput(push('full-fails', false, { FIXTURE_FULL: '7' }), `${toolingBlock}${summary(7, 0)}`)
   assertOutput(
     push('tooling-fails', false, { FIXTURE_TOOLING: '7' }),
     `${fullBlock}${toolingBlock}${summary(0, 7)}`,
   )
   assertOutput(
-    push('few', true, { FIXTURE_PROCESSORS: '7' }),
-    `pre-push: processor count 7: one lane after the other\n${fullBlock}${toolingBlock}${summary(0, 0)}`,
+    push('few', true, { FIXTURE_PROCESSORS: '6', VITEST_MAX_WORKERS: '6' }),
+    `pre-push: processor count 6: one lane after the other\n${fullBlock}${toolingBlock}${summary(0, 0)}`,
   )
+  assert.equal(readFileSync(join(meet, 'full.workers'), 'utf8'), '6')
+  assert.equal(readFileSync(join(meet, 'tooling.workers'), 'utf8'), '6')
   assertOutput(
     push('few-full-fails', false, { FIXTURE_PROCESSORS: '7', FIXTURE_FULL: '7' }),
     `${toolingBlock}${summary(7, 0)}`,
@@ -712,22 +696,29 @@ sleep "\${FIXTURE_SCAN_HOLD:-0}"
       `pre-push: processor count not read: one lane after the other\n${fullBlock}${toolingBlock}${summary(0, 0)}`,
     )
   }
-  const taskset = Bun.which('taskset')
-  const cpu = taskset && run(taskset, ['-pc', String(process.pid)]).stdout.match(/:\s*(\d+)/)?.[1]
-  if (taskset && cpu && run(taskset, ['-c', cpu, 'true']).code === 0) {
+  onRealMask(1, (taskset, mask) => {
     assertOutput(
       push('counted', true, { FIXTURE_PROCESSORS: '1', FIXTURE_REAL_BUN: '1' }, [
         taskset,
         '-c',
-        cpu,
+        mask,
       ]),
       'pre-push: processor count 1: one lane after the other\n',
     )
-  } else {
-    console.log('  SKIP: no affinity mask can be set here, so the count under one is not exercised')
-  }
+  })
+  onRealMask(12, (taskset, mask) => {
+    assertOutput(
+      push('pinned-split', true, { FIXTURE_REAL_BUN: '1', FIXTURE_REAL_TASKSET: taskset }, [
+        taskset,
+        '-c',
+        mask,
+      ]),
+      `pre-push: processor count 12: both lanes at once\npre-push: CPU split: validate:full 8, validate:tooling 4\n${fullBlock}${toolingBlock}${summary(0, 0)}`,
+    )
+  })
   const skipped = push('skipped', true, { FIXTURE_SELECT: '3' })
   assert.ok(existsSync(join(meet, 'full')) && !existsSync(join(meet, 'tooling')), skipped)
+  assert.ok(!existsSync(join(meet, 'full.cpus')), skipped)
   const unselected = push('unselected', false, { FIXTURE_SELECT: '2' })
   assert.ok(!(existsSync(join(meet, 'full')) || existsSync(join(meet, 'tooling'))), unselected)
   const tempAlias = join(tmp, process.platform === 'linux' ? 'temp-\uFFFD' : 'temp-valid')

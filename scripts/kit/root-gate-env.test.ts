@@ -216,8 +216,8 @@ function astShape(node: Node): string {
   )
 }
 
-// Git consumes an open-ended family of keys, and zero-edit exports fixed local values
-// to its children and renderer. Only these exact top-level statements may use the namespace.
+// Only these exact top-level statements may use the namespace. Git checks an open-ended
+// key family; zero-edit exports fixed values, and pre-push forwards with one bounded override.
 const namespaceStatements = new Map(
   [
     [
@@ -227,6 +227,17 @@ const namespaceStatements = new Map(
           if (name.startsWith('GIT_') && value !== undefined && !matchesOriginalEnvValue(name, value)) {
             throw new Error(\`non-UTF-8 path in \${name}\`)
           }
+        }
+      }`,
+    ],
+    [
+      'pre-push-validate.ts',
+      `function laneEnv(affinity: LaneAffinity | null) {
+        const requested = process.env.VITEST_MAX_WORKERS
+        if (!(affinity && requested)) return
+        const ceiling = affinity.processors - 1
+        if (Number.parseInt(requested, 0) > ceiling) {
+          return { ...process.env, VITEST_MAX_WORKERS: String(ceiling) }
         }
       }`,
     ],
@@ -418,6 +429,7 @@ function scannerPolicyIsReviewed() {
     'lib/physical-path.ts:CDPATH': 'd: rejects ambiguous directory operands.',
     'lib/physical-path.ts:SHELLOPTS': 'd: rejects ambiguous physical-mode overrides.',
     'pre-push-validate.ts:TMPDIR': 'b: scratch location for parallel lane output.',
+    'pre-push-validate.ts:VITEST_MAX_WORKERS': 'b: worker limit capped by lane affinity.',
     'resolve-tree-identity.ts:GITHUB_REPOSITORY': 'c: CI identity paired with the marker.',
     'extract-compose-proof.ts:KIT_MIG_DIR': 'a: set for the proof child from the tree root.',
     'check-lock-ranges.ts:ROOT_GATE_INVOKER_BUN_OPTIONS': 'e: recorded by gateEnv for audit.',
