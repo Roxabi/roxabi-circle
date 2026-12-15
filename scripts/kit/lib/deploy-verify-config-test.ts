@@ -1,4 +1,9 @@
 import { strict as assert } from 'node:assert'
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { data, Evaluator, Lexer, Parser } from '@actions/expressions'
 
 type Run = {
   code: number
@@ -10,8 +15,8 @@ type Run = {
 }
 type Check = (name: string, body: () => void | Promise<void>) => Promise<void>
 type RunCli = (config: unknown, env?: Record<string, string>) => Run
-
-const root = '1'.repeat(40)
+type Step = { id?: string; if?: string; uses?: string; run?: string; env?: Record<string, string> }
+const rootTree = '1'.repeat(40)
 const configTree = '2'.repeat(40)
 const productTree = '3'.repeat(40)
 const blob = '4'.repeat(40)
@@ -25,136 +30,267 @@ const entry = (path: string, sha: string, type: string, mode: string, size?: num
   size,
 })
 
-export function configFixture(config: unknown, deploySha: string): Record<string, string> {
-  const content = Buffer.from(typeof config === 'string' ? config : JSON.stringify(config ?? null))
-  return {
-    STUB_COMMIT: JSON.stringify({ sha: deploySha, tree: { sha: root } }),
-    STUB_ROOT: tree(
-      root,
-      config === undefined ? [] : [entry('config', configTree, 'tree', '040000')],
-    ),
-    STUB_CONFIG_TREE: tree(configTree, [entry('product', productTree, 'tree', '040000')]),
-    STUB_PRODUCT_TREE: tree(productTree, [
-      entry('deploy-verify.json', blob, 'blob', '100644', content.length),
-    ]),
-    STUB_BLOB: JSON.stringify({
-      sha: blob,
-      size: content.length,
-      encoding: 'base64',
-      content: `${
-        content
-          .toString('base64')
-          .match(/.{1,60}/g)
-          ?.join('\n') ?? ''
-      }\n`,
+// The actual workflow command runs against this fake Git object API, with no network access.
+const fakeGh = `#!/usr/bin/env bash
+printf '%s\\n' "$*" >>"$STUB_LOG"
+[[ "$2" != "\${STUB_FAIL:-}" ]] || exit 1
+case "$2" in
+  */commits/*) printf '%s' "$STUB_COMMIT" ;;
+  */trees/1111111111111111111111111111111111111111) printf '%s' "$STUB_ROOT" ;; */trees/2222222222222222222222222222222222222222) printf '%s' "$STUB_CONFIG" ;; */trees/3333333333333333333333333333333333333333) printf '%s' "$STUB_PRODUCT" ;;
+  */blobs/4444444444444444444444444444444444444444)
+    [[ "$*" == *'Accept: application/vnd.github.raw+json'* ]] || exit 1; cat "$STUB_BYTES" ;;
+  *) exit 1 ;;
+esac
+`
+
+function guard(expression: string, configured: string): boolean {
+  const steps = new data.Dictionary({
+    key: 'cfg',
+    value: new data.Dictionary({
+      key: 'outputs',
+      value: new data.Dictionary({ key: 'configured', value: new data.StringData(configured) }),
     }),
-  }
+  })
+  const context = new data.Dictionary({ key: 'steps', value: steps })
+  const source = expression.trim().replace(/^\$\{\{\s*|\s*\}\}$/g, '')
+  return (
+    new Evaluator(new Parser(new Lexer(source).lex().tokens, ['steps'], []).parse(), context)
+      .evaluate()
+      .coerceString() === 'true'
+  )
 }
 
 export async function verifyConfigCliCases(
+  root: string,
   check: Check,
   runCli: RunCli,
   health: (url: string, answer: { status?: number; body?: unknown; exit?: number }) => void,
   { SHA, NEXT, API, WEB }: { SHA: string; NEXT: string; API: string; WEB: string },
 ): Promise<void> {
-  const config = { targets: { main: [API] } }
+  const workflow = Bun.YAML.parse(
+    readFileSync(join(root, '.github/workflows/deploy-verify-branch.yml'), 'utf8'),
+  ) as {
+    jobs: { verify: { steps: Step[] } }
+  }
+  const steps = workflow.jobs.verify.steps
+  const cfg = steps.find((step) => step.id === 'cfg')!
+  const setup = steps.find((step) => step.uses?.startsWith('oven-sh/setup-bun@'))!
+  const verify = steps.find((step) => step.id === 'verify')!
+  const checkout = steps.findIndex((step) => step.uses?.startsWith('actions/checkout@'))
+  const temp = mkdtempSync(join(tmpdir(), 'deploy-config-preflight-'))
   const prefix = 'repos/example/product/git'
+  const file = join(temp, 'deploy-verify.json')
+  const output = join(temp, 'output')
+  const log = join(temp, 'calls')
+  const bytes = join(temp, 'bytes')
+  writeFileSync(join(temp, 'gh'), fakeGh, { mode: 0o755 })
 
-  await check('CLI: only absent entries in complete trees mean no config', () => {
-    const absent: Array<Record<string, string>> = [
-      { STUB_ROOT: tree(root, []) },
-      { STUB_CONFIG_TREE: tree(configTree, []) },
-      { STUB_PRODUCT_TREE: tree(productTree, []) },
-    ]
-    for (const env of absent) {
-      const r = runCli(config, env)
-      assert.equal(r.code, 0, r.stderr)
-      assert.equal(r.outputs, 'verdict=no-config\nalert=false\n')
-      assert.doesNotMatch(r.calls, /curl |actions\/|activity\?/)
-      assert.equal(r.alert, null)
+  function preflight(
+    content: Buffer | string,
+    deploySha: string,
+    branch: string,
+    overrides: Record<string, string> = {},
+  ) {
+    const body = Buffer.isBuffer(content) ? content : Buffer.from(content)
+    writeFileSync(bytes, body)
+    writeFileSync(output, '')
+    writeFileSync(log, '')
+    rmSync(file, { force: true })
+    const r = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', cfg.run!], {
+      cwd: root,
+      encoding: 'utf8',
+      env: {
+        PATH: `${temp}:/usr/bin:/bin`,
+        HOME: temp,
+        GH_TOKEN: 'fixture',
+        GITHUB_REPOSITORY: 'example/product',
+        GITHUB_OUTPUT: output,
+        DEPLOY_CONFIG_FILE: file,
+        SOURCE_BRANCH: branch,
+        DEPLOY_SHA: deploySha,
+        STUB_LOG: log,
+        STUB_BYTES: bytes,
+        STUB_COMMIT: JSON.stringify({ sha: deploySha, tree: { sha: rootTree } }),
+        STUB_ROOT: tree(rootTree, [entry('config', configTree, 'tree', '040000')]),
+        STUB_CONFIG: tree(configTree, [entry('product', productTree, 'tree', '040000')]),
+        STUB_PRODUCT: tree(productTree, [
+          entry('deploy-verify.json', blob, 'blob', '100644', body.length),
+        ]),
+        ...overrides,
+      },
+    })
+    const outputs = readFileSync(output, 'utf8')
+    const configured = outputs === 'configured=true\n' ? 'true' : ''
+    return {
+      ...r,
+      outputs,
+      configured,
+      calls: readFileSync(log, 'utf8'),
+      data: configured ? readFileSync(file) : null,
+      setup: guard(setup.if!, configured),
+      verify: guard(verify.if!, configured),
     }
-  })
+  }
 
-  await check('CLI: unreadable or malformed Git objects refuse without effects', () => {
-    const invalid: Array<Record<string, string>> = [
-      ...[
-        `${prefix}/commits/${SHA}`,
-        `${prefix}/trees/${root}`,
-        `${prefix}/trees/${configTree}`,
-        `${prefix}/trees/${productTree}`,
-        `${prefix}/blobs/${blob}`,
-      ].map((path) => ({ STUB_FAIL: path })),
-      { STUB_FAIL: `${prefix}/trees/${root}`, STUB_FAIL_STATUS: '502' },
-      { STUB_COMMIT: '{}' },
-      { STUB_COMMIT: 'not json' },
-      { STUB_ROOT: tree(root, [], true) },
-      { STUB_ROOT: tree(root, [{}]) },
-      { STUB_CONFIG_TREE: '{}' },
-      { STUB_ROOT: tree(root, [entry('config', configTree, 'blob', '120000')]) },
-      { STUB_CONFIG_TREE: tree(configTree, [entry('product', productTree, 'blob', '100644')]) },
-      {
-        STUB_PRODUCT_TREE: tree(productTree, [
-          entry('deploy-verify.json', blob, 'blob', '120000', 1),
-        ]),
+  try {
+    await check(
+      'workflow: config preflight is between trusted checkout and Bun, with one shared file',
+      () => {
+        assert.ok(
+          checkout >= 0 &&
+            checkout < steps.indexOf(cfg) &&
+            steps.indexOf(cfg) < steps.indexOf(setup),
+        )
+        assert.ok(steps.indexOf(setup) < steps.indexOf(verify))
+        assert.equal(cfg.env?.DEPLOY_CONFIG_FILE, `\${{ runner.temp }}/deploy-verify.json`)
+        assert.equal(verify.env?.DEPLOY_CONFIG_FILE, cfg.env?.DEPLOY_CONFIG_FILE)
+        assert.equal(cfg.env?.DEPLOY_SHA, `\${{ steps.deploy.outputs.sha }}`)
+        assert.equal(verify.env?.DEPLOY_SHA, cfg.env?.DEPLOY_SHA)
       },
-      {
-        STUB_PRODUCT_TREE: tree(productTree, [entry('deploy-verify.json', blob, 'tree', '040000')]),
-      },
-      {
-        STUB_PRODUCT_TREE: tree(productTree, [
-          entry('deploy-verify.json', blob, 'blob', '100644', 65537),
-        ]),
-      },
-      {
-        STUB_PRODUCT_TREE: tree(productTree, [
-          entry('deploy-verify.json', blob, 'blob', '100644', 1),
-        ]),
-        STUB_BLOB: JSON.stringify({ sha: blob, size: 1, encoding: 'base64', content: '/w==' }),
-      },
-      { STUB_BLOB: JSON.stringify({ sha: blob, size: 1, encoding: 'base64', content: '!!!' }) },
-      { STUB_BLOB: '{}' },
-    ]
-    for (const env of invalid) {
-      const r = runCli(config, env)
-      assert.equal(r.code, 1, JSON.stringify(env))
-      assert.match(r.stderr, /REFUSED/)
-      assert.equal(r.outputs, '')
-      assert.equal(r.alert, null)
-      assert.doesNotMatch(r.calls, /curl |actions\/|activity\?/)
-    }
-  })
+    )
 
-  await check(
-    'CLI: deployed branch config wins in both version-skew directions, pinned SHA is compare-only',
-    () => {
-      health(API, { body: { versionTag: NEXT } })
-      health(WEB, { body: { versionTag: NEXT } })
-      for (const [branch, deploySha, url, timeoutMinutes] of [
-        ['main', SHA, API, 7],
-        ['staging', 'b'.repeat(40), WEB, undefined],
-      ] as const) {
-        const deployed = {
-          ...(timeoutMinutes === undefined ? {} : { timeoutMinutes }),
-          targets: { [branch]: [url] },
+    await check('preflight: only absence in a complete tree skips Bun and verification', () => {
+      for (const branch of ['main', 'staging']) {
+        for (const [key, sha] of [
+          ['STUB_ROOT', rootTree],
+          ['STUB_CONFIG', configTree],
+          ['STUB_PRODUCT', productTree],
+        ] as const) {
+          const r = preflight('{}', SHA, branch, { [key]: tree(sha, []) })
+          assert.deepEqual([r.status, r.outputs, r.setup, r.verify], [0, '', false, false])
+          assert.match(r.stdout, new RegExp(`::notice.*deploy/${branch}`))
+          assert.doesNotMatch(r.calls, /blobs\//)
         }
-        const local = {
-          ...(timeoutMinutes === undefined ? { timeoutMinutes: 7 } : {}),
-          targets: { [branch]: [url === API ? WEB : API] },
-        }
-        const r = runCli(deployed, {
-          SOURCE_BRANCH: branch,
-          DEPLOY_SHA: deploySha,
-          EXPECTED_SHA: NEXT,
-          STUB_LOCAL_CONFIG: JSON.stringify(local),
-        })
-        assert.equal(r.code, 0, r.stderr)
-        assert.equal(r.outputs, 'verdict=served\nalert=false\n')
-        assert.match(r.stdout, new RegExp(`${timeoutMinutes ?? 20} min from now`))
-        assert.ok(r.calls.includes(`api ${prefix}/commits/${deploySha}\n`))
-        assert.ok(!r.calls.includes(`${prefix}/commits/${NEXT}`))
-        assert.ok(r.calls.includes(`--url ${url}\n`))
-        assert.ok(!r.calls.includes(`--url ${url === API ? WEB : API}\n`))
       }
-    },
-  )
+    })
+
+    await check(
+      'preflight: object lookup failures and malformed or wrong-type objects stop before Bun',
+      () => {
+        const failures: Record<string, string>[] = [
+          ...[
+            `commits/${SHA}`,
+            `trees/${rootTree}`,
+            `trees/${configTree}`,
+            `trees/${productTree}`,
+            `blobs/${blob}`,
+          ].map((path) => ({ STUB_FAIL: `${prefix}/${path}` })),
+          { STUB_COMMIT: '{}' },
+          { STUB_COMMIT: 'not json' },
+          { STUB_COMMIT: JSON.stringify({ sha: NEXT, tree: { sha: rootTree } }) },
+          { STUB_ROOT: tree(rootTree, [], true) },
+          { STUB_ROOT: tree(rootTree, [{}]) },
+          { STUB_ROOT: `${tree(rootTree, [])}{}` },
+          { STUB_ROOT: tree(rootTree, [entry('config', configTree, 'blob', '120000')]) },
+          {
+            STUB_ROOT: tree(rootTree, [
+              entry('config', configTree, 'tree', '040000'),
+              entry('config', configTree, 'tree', '040000'),
+            ]),
+          },
+          { STUB_CONFIG: '{}' },
+          { STUB_CONFIG: tree(configTree, [entry('product', productTree, 'blob', '100644')]) },
+          {
+            STUB_PRODUCT: tree(productTree, [
+              entry('deploy-verify.json', blob, 'blob', '120000', 2),
+            ]),
+          },
+          {
+            STUB_PRODUCT: tree(productTree, [entry('deploy-verify.json', blob, 'tree', '040000')]),
+          },
+          {
+            STUB_PRODUCT: tree(productTree, [
+              entry('deploy-verify.json', blob, 'blob', '100644', 65537),
+            ]),
+          },
+          {
+            STUB_PRODUCT: tree(productTree, [
+              entry('deploy-verify.json', blob, 'blob', '100644', 1),
+            ]),
+          },
+        ]
+        for (const branch of ['main', 'staging']) {
+          for (const overrides of failures) {
+            const r = preflight('{}', SHA, branch, overrides)
+            assert.equal(r.status, 1, JSON.stringify(overrides))
+            assert.match(r.stderr, /::error.*not readable/)
+            assert.deepEqual([r.outputs, r.setup, r.verify], ['', false, false])
+          }
+        }
+        const tooLong = preflight(Buffer.alloc(65537), SHA, 'main')
+        assert.notEqual(tooLong.status, 0)
+        assert.doesNotMatch(tooLong.calls, /blobs\//)
+        const bounded = preflight(Buffer.alloc(65537), SHA, 'main', {
+          STUB_PRODUCT: tree(productTree, [
+            entry('deploy-verify.json', blob, 'blob', '100644', 65536),
+          ]),
+        })
+        assert.notEqual(bounded.status, 0)
+        assert.equal(bounded.outputs, '')
+        const max = preflight(Buffer.alloc(65536), SHA, 'main')
+        assert.equal(max.status, 0, max.stderr)
+        assert.equal(max.data?.length, 65536)
+      },
+    )
+
+    await check(
+      'preflight bytes feed the CLI at deploy SHA for both branches and pin modes',
+      () => {
+        for (const [branch, deploySha, url, other, timeout, localTimeout] of [
+          ['main', SHA, API, WEB, 7, undefined],
+          ['staging', 'b'.repeat(40), WEB, API, undefined, 7],
+        ] as const) {
+          const content = JSON.stringify({ timeoutMinutes: timeout, targets: { [branch]: [url] } })
+          for (const [expected, pin] of [
+            [deploySha, ''],
+            [NEXT, NEXT],
+          ] as const) {
+            health(url, { body: { versionTag: expected } })
+            const r = preflight(content, deploySha, branch)
+            assert.equal(r.status, 0, r.stderr)
+            assert.equal(r.outputs, 'configured=true\n')
+            assert.equal(r.setup, true)
+            assert.equal(r.verify, true)
+            assert.deepEqual(r.data, Buffer.from(content))
+            assert.match(r.calls, new RegExp(`api ${prefix}/commits/${deploySha}\\n`))
+            assert.ok(!r.calls.includes(`${prefix}/commits/${NEXT}`))
+            assert.equal(r.calls.trim().split('\n').length, 5)
+            const cli = runCli(r.data!, {
+              SOURCE_BRANCH: branch,
+              DEPLOY_SHA: deploySha,
+              EXPECTED_SHA: pin,
+              STUB_LOCAL_CONFIG: JSON.stringify({
+                timeoutMinutes: localTimeout,
+                targets: { [branch]: [other] },
+              }),
+            })
+            assert.equal(cli.code, 0, cli.stderr)
+            assert.equal(cli.outputs, 'verdict=served\nalert=false\n')
+            assert.match(cli.stdout, new RegExp(`${timeout ?? 20} min from (now|promotion)`))
+            assert.ok(cli.calls.includes(`--url ${url}\n`))
+            assert.ok(!cli.calls.includes(`--url ${other}\n`))
+            assert.doesNotMatch(cli.calls, /git\/(commits|trees|blobs)\//)
+          }
+        }
+      },
+    )
+
+    await check(
+      'CLI: real preflight invalid UTF-8 and JSON bytes are refused without effects',
+      () => {
+        for (const content of [Buffer.from([0xff]), Buffer.from('{')]) {
+          const r = preflight(content, SHA, 'main')
+          assert.equal(r.status, 0, r.stderr)
+          const cli = runCli(r.data!)
+          assert.equal(cli.code, 1)
+          assert.match(cli.stderr, /REFUSED/)
+          assert.equal(cli.outputs, '')
+          assert.equal(cli.alert, null)
+          assert.doesNotMatch(cli.calls, /curl |actions\/|activity\?/)
+        }
+      },
+    )
+  } finally {
+    rmSync(temp, { recursive: true, force: true })
+  }
 }

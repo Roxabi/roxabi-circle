@@ -29,7 +29,7 @@ import {
   type VerifyIo,
   verify,
 } from './lib/deploy-verify'
-import { configFixture, verifyConfigCliCases } from './lib/deploy-verify-config-test'
+import { verifyConfigCliCases } from './lib/deploy-verify-config-test'
 import { verifyWorkflowCases } from './lib/satellite-workflow-test'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
@@ -413,15 +413,9 @@ writeFileSync(
   `#!/usr/bin/env bash
 printf '%s\\n' "$*" >>"$STUB_LOG"
 case "$*" in
-  "api repos/example/product/git/"*)
-    [ "$2" != "\${STUB_FAIL:-}" ] || { echo "HTTP \${STUB_FAIL_STATUS:-404}" >&2; exit 1; }
-    case "$2" in
-      */commits/*) printf '%s' "$STUB_COMMIT" ;; */trees/1111111111111111111111111111111111111111) printf '%s' "$STUB_ROOT" ;;
-      */trees/2222222222222222222222222222222222222222) printf '%s' "$STUB_CONFIG_TREE" ;; */trees/3333333333333333333333333333333333333333) printf '%s' "$STUB_PRODUCT_TREE" ;;
-      */blobs/4444444444444444444444444444444444444444) printf '%s' "$STUB_BLOB" ;; *) echo "HTTP 404" >&2; exit 1 ;; esac ;;
-  "api repos/example/product/branches/deploy%2Fmain") printf '{"commit":{"sha":"%s"}}' "$STUB_TIP" ;;
-  "api repos/example/product/activity?ref=refs/heads/deploy/main&per_page=1") printf '%s' "$STUB_ACTIVITY" ;;
-  "api repos/example/product/actions/artifacts?name=deploy-verify-"*"-main-"*"&per_page=100")
+  "api repos/example/product/branches/deploy%2F$SOURCE_BRANCH") printf '{"commit":{"sha":"%s"}}' "$STUB_TIP" ;;
+  "api repos/example/product/activity?ref=refs/heads/deploy/$SOURCE_BRANCH&per_page=1") printf '%s' "$STUB_ACTIVITY" ;;
+  "api repos/example/product/actions/artifacts?name=deploy-verify-alert-$SOURCE_BRANCH-"*"&per_page=100")
     [ -z "\${STUB_ARTIFACTS_FAIL:-}" ] || { echo "HTTP 502" >&2; exit 1; }
     printf '%s' "$STUB_ARTIFACTS" ;;
   "api repos/example/product/actions/runs/"*)
@@ -487,6 +481,13 @@ function runCli(config: unknown, env: Record<string, string> = {}): Run {
   const log = join(work, 'calls.log')
   const outputs = join(work, 'github-output')
   const alertFile = join(work, 'alert.txt')
+  const configFile = join(work, 'promoted-config.json')
+  if (config !== undefined)
+    writeFileSync(
+      configFile,
+      typeof config === 'string' || Buffer.isBuffer(config) ? config : JSON.stringify(config),
+    )
+  const deploySha = env.DEPLOY_SHA ?? SHA
   writeFileSync(log, '')
   writeFileSync(outputs, '')
   const r = spawnSync(process.execPath, ['--no-env-file', CLI], {
@@ -501,15 +502,15 @@ function runCli(config: unknown, env: Record<string, string> = {}): Run {
       GITHUB_RUN_ID: '42',
       GATE_RUN_ID: '41',
       SOURCE_BRANCH: 'main',
-      DEPLOY_SHA: SHA,
+      DEPLOY_SHA: deploySha,
+      DEPLOY_CONFIG_FILE: configFile,
       ALERT_FILE: alertFile,
       GITHUB_OUTPUT: outputs,
-      ...configFixture(config, env.DEPLOY_SHA ?? SHA),
       STUB_LOG: log,
       STUB_HEALTH: HEALTH,
       STUB_RUNS: RUNS,
-      STUB_TIP: SHA,
-      STUB_ACTIVITY: JSON.stringify([{ after: SHA, timestamp: longAgo }]),
+      STUB_TIP: deploySha,
+      STUB_ACTIVITY: JSON.stringify([{ after: deploySha, timestamp: longAgo }]),
       STUB_ARTIFACTS: JSON.stringify({ total_count: 0, artifacts: [] }),
       ...env,
     },
@@ -534,20 +535,19 @@ function artifactsOf(name: string, ...from: Array<{ run: number; expired?: boole
   return JSON.stringify({ total_count: artifacts.length, artifacts })
 }
 
-await check('CLI: no config — a notice and no health request', () => {
+await check('CLI: a missing preflight file is a refusal, not an opt-out', () => {
   const r = runCli(undefined)
-  assert.equal(r.code, 0, r.stderr)
-  assert.ok(r.stdout.includes('::notice title=Deploy verify: no config::deploy/main has no'))
-  assert.equal(r.outputs, 'verdict=no-config\nalert=false\n')
-  assert.match(r.calls, /git\/commits\//)
-  assert.doesNotMatch(r.calls, /curl /)
+  assert.equal(r.code, 1)
+  assert.match(r.stderr, /REFUSED.*is not readable/)
+  assert.equal(r.outputs, '')
+  assert.equal(r.calls, '')
 })
 
 await check('CLI: a config without this branch verifies nothing', () => {
   const r = runCli({ targets: { staging: [API] } })
   assert.equal(r.code, 0, r.stderr)
   assert.equal(r.outputs, 'verdict=no-targets\nalert=false\n')
-  assert.doesNotMatch(r.calls, /curl /)
+  assert.equal(r.calls, '')
 })
 
 await check('CLI: an invalid config is refused with every finding, and alerts nobody', () => {
@@ -557,7 +557,7 @@ await check('CLI: an invalid config is refused with every finding, and alerts no
   assert.ok(r.stderr.includes('targets.main[0] is not https'))
   assert.ok(r.stderr.includes('REFUSED'))
   assert.equal(r.outputs, '')
-  assert.doesNotMatch(r.calls, /curl /)
+  assert.equal(r.calls, '')
   assert.equal(runCli('{"targets":', {}).code, 1)
 })
 
@@ -684,6 +684,6 @@ await check('CLI: health content cannot form a workflow command or a Slack menti
   assert.ok(!r.alert?.includes('<!channel>'))
 })
 
-await verifyConfigCliCases(check, runCli, health, { SHA, NEXT, API, WEB })
+await verifyConfigCliCases(ROOT, check, runCli, health, { SHA, NEXT, API, WEB })
 
 console.log(`deploy-verify: ${passed} checks OK`)

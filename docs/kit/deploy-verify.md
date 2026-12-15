@@ -112,7 +112,7 @@ with that staged ID and complete the post-deploy check above before moving on.
 
 ## Configuration
 
-`config/product/deploy-verify.json` is Product-owned. The verifier reads the regular JSON file
+`config/product/deploy-verify.json` is Product-owned. The workflow reads the regular JSON file
 at the exact commit resolved for `deploy/<branch>`, so a change applies once that branch is
 promoted. A verification of `main` and one of `staging` can read different configs.
 
@@ -135,8 +135,9 @@ promoted. A verification of `main` and one of `staging` can read different confi
 - Any other key, and any other problem, refuses the run with every finding listed.
 - A branch absent from `targets` gets a notice and is not verified.
 
-Without the file, the run posts a notice and verifies nothing. An unreadable or invalid file
-fails verification; neither case falls back to the workflow checkout. Keep config changes
+If the workflow confirms the file is absent, it posts a notice without installing Bun or
+starting the verifier. A failed read is not proof of absence. An unreadable or invalid file
+fails verification without falling back to the workflow checkout. Keep config changes
 compatible while the branches are on different Kit revisions: a newly installed verifier must
 still accept both promoted configs, and an older verifier must accept configs promoted before
 the verifier is upgraded.
@@ -164,8 +165,9 @@ the verifier is upgraded.
 The slim preflight checks which branches exist before allocating verification runners. HTTP 404
 means the branch is absent; any other read failure stops the workflow. With no selected branches,
 no verification runner starts. Each allocated job re-resolves its branch tip inside its
-concurrency group and reads only the config from that commit. It runs `scripts/kit/deploy-verify.ts`
-from the workflow revision. A branch that disappears before the second lookup gets a notice.
+concurrency group, then reads only the config from that commit. If present, the job passes those
+bytes to `scripts/kit/deploy-verify.ts` from the workflow revision. A branch that disappears before
+the second lookup gets a notice.
 
 - Each round requests every target. The run succeeds when one round sees every target serve the
   expected SHA; a target that served it and then regressed does not count.
@@ -290,9 +292,10 @@ The default is 20 minutes from promotion to alert, including build queue time. T
   config contract, health answers, the polling loop on a fake clock (served, served only on a full
   round, not served by the deadline, a decisive sample at or after it, recovery, superseded,
   pinned SHA), the earlier-alert lookup budget, the alert text and the CLI with stubbed `gh` and
-  `curl` (no config, no target, invalid config, success, a bracketed URL, one alert, no second
+  `curl` (missing or invalid config input, no target, success, a bracketed URL, one alert, no second
   alert, markers of other origins, refusals, inert output). Workflow fixtures also cover independent
-  branch inputs, workflow and deploy SHA selection, and notification retry and deduplication.
+  branch inputs, workflow and deploy SHA selection, opt-in before runtime setup, and notification
+  retry and deduplication.
 - `bun run test:cf-builds`: `api-deploy.ts` deploys with `--tag` and the tested commit, and
   the SHA guard refuses a missing, malformed or different CI SHA and a dirty laptop
   worktree, also with the HEAD SHA given or untracked files hidden from `git status`.

@@ -14,18 +14,20 @@
  * alerted; a pinned check reads no marker. The workflow posts the alert, then, on `workflow_run`
  * only, uploads that marker; this script never holds the Slack token.
  *
- * Trust: the workflow runs trusted default-branch code; only Product JSON is read from the resolved
- * deployment commit. Health answers, the config and API answers are untrusted: log lines are
- * rendered command-inert, annotations carry no value read from them, and the alert text escapes them.
+ * Trust: before installing Bun, the workflow reads only the Product JSON from the resolved
+ * deployment commit. This verifier runs trusted default-branch code and validates those bytes.
+ * Health answers, config and API answers are untrusted: log lines are command-inert, annotations
+ * carry no value read from them, and the alert text escapes them.
  * Env:   GITHUB_REPOSITORY · SOURCE_BRANCH (`main` | `staging`) · DEPLOY_SHA (deploy/<branch> as
  *        resolved) · EXPECTED_SHA (optional: verify this SHA, without following the branch) ·
- *        GATE_RUN_ID (optional) · GITHUB_SERVER_URL · GITHUB_RUN_ID · ALERT_FILE · GITHUB_OUTPUT ·
+ *        DEPLOY_CONFIG_FILE (JSON bytes from preflight) · GATE_RUN_ID (optional) · GITHUB_SERVER_URL ·
+ *        GITHUB_RUN_ID · ALERT_FILE · GITHUB_OUTPUT ·
  *        GH_TOKEN (contents: read, actions: read) for `gh api`
  * Exit:  0 — served, superseded, or nothing to verify; 1 — not served by the deadline, or refused
  *        (bad input or config).
  */
 import { execFile } from 'node:child_process'
-import { appendFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
 import {
   type AlertContext,
   alertText,
@@ -42,7 +44,6 @@ import {
   type VerifyIo,
   verify,
 } from './lib/deploy-verify'
-import { readDeployConfig } from './lib/deploy-verify-config'
 import { commandInert } from './lib/workflow-log'
 
 const MAX_BODY_BYTES = 64 * 1024
@@ -317,20 +318,14 @@ async function reportUnserved(context: AlertContext, inputs: Inputs): Promise<ne
 async function main(): Promise<void> {
   const inputs = readInputs()
   const { repo, branch } = inputs
-  let text: string | null
+  const configFile = envMatching('DEPLOY_CONFIG_FILE', /./, 'set')
+  let text: string
   try {
-    text = await readDeployConfig(repo, inputs.deploySha, ghJson)
+    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
+      readFileSync(configFile),
+    )
   } catch {
     refuse(`${CONFIG_PATH} at ${inputs.deploySha} (deploy/${branch}) is not readable`)
-  }
-  if (text === null) {
-    annotate(
-      'notice',
-      'Deploy verify: no config',
-      `deploy/${branch} has no ${CONFIG_PATH}: nothing verified.`,
-    )
-    output({ verdict: 'no-config', alert: 'false' })
-    return
   }
   const parsed = parseConfig(text)
   if (!parsed.ok) {
