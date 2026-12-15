@@ -1,4 +1,5 @@
 import { writeFileSync } from 'node:fs'
+import { createServer } from 'node:net'
 import { join } from 'node:path'
 import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
@@ -52,12 +53,36 @@ export default defineConfig(({ mode }) => {
     }
   }
 
+  /**
+   * `localhost` resolves to [::1] first: browsers reach 127.0.0.1 only when nothing
+   * listens on [::1]:<port>. Fail like a taken port instead of serving another app there.
+   */
+  function ipv6LoopbackGuard(): Plugin {
+    return {
+      name: 'kit-ipv6-loopback-guard',
+      apply: 'serve',
+      configureServer(server) {
+        const { port } = server.config.server
+        const { promise, resolve, reject } = Promise.withResolvers<void>()
+        const probe = createServer()
+        probe.once('error', (error: NodeJS.ErrnoException) => {
+          if (error.code === 'EADDRNOTAVAIL' || error.code === 'EAFNOSUPPORT') resolve()
+          else if (error.code === 'EADDRINUSE')
+            reject(new Error(`Port ${port} is already in use on [::1]`))
+          else reject(error)
+        })
+        probe.listen({ host: '::1', port, ipv6Only: true }, () => probe.close(() => resolve()))
+        return promise
+      },
+    }
+  }
+
   return {
-    plugins: [react(), tailwindcss(), spaCspPlugin()],
+    plugins: [react(), tailwindcss(), spaCspPlugin(), ipv6LoopbackGuard()],
     server: {
-      // Loopback only: `true` would listen on every network interface. The default
-      // (`localhost`) can bind [::1] only; browsers and curl fall back from `localhost`
-      // to 127.0.0.1, so both URLs keep working.
+      // Loopback only: `true` would listen on every network interface. `localhost` can
+      // bind [::1] alone, which would break http://127.0.0.1:5173; `ipv6LoopbackGuard`
+      // keeps http://localhost:5173 on this server.
       host: '127.0.0.1',
       port: 5173,
       strictPort: true,
