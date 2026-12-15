@@ -6,6 +6,9 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 
 ### CI
 
+- Root coverage rebalances ordinary groups using recent Kit workspace timings. The full Kit
+  bar uses three groups instead of two. Product Apps, partitions and omissions determine the
+  inherited job count. The five-minute timeout, coverage floors and required receipts are unchanged.
 - Deploy verify sends Slack notifications from a separate job and checks for a prior successful
   post before sending a queued alert for the same branch and revision.
 
