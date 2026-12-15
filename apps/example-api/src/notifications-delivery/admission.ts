@@ -1,8 +1,10 @@
 import { type DeliveryRef, deliveryRefSchema } from '@kit/notifications'
 import {
   listDeliveryAdmissionCandidates,
-  loadDelivery,
+  loadPendingAdmissionStates,
+  type RecordDeliveryAdmissionObservationInput,
   recordDeliveryAdmissionObservation,
+  recordDeliveryAdmissionObservations,
 } from '@kit/notifications/repos'
 import type { Env } from '../env'
 import type { KitDb } from '../lib/db-type'
@@ -23,6 +25,43 @@ const present: Record<string, true> = {
 }
 
 type Observation = { status: string; output?: unknown }
+
+// Bound the number of simultaneous native creates as well as the size of each D1 batch.
+const handoffSize = 10
+type PendingState = {
+  channel: string
+  workflowId: string
+  admissionStatus: string
+  admissionDeadlineAt: number
+}
+
+function supported(ref: DeliveryRef, channel: string) {
+  return channel === 'slack' || (ref.kind === 'user' && channel === 'email')
+}
+
+async function persistProofs(
+  db: KitDb,
+  proofs: RecordDeliveryAdmissionObservationInput[],
+  interrupted: DeliveryRef[],
+) {
+  if (!proofs.length) return
+  try {
+    await recordDeliveryAdmissionObservations(db, proofs)
+  } catch {
+    // A single rejected receipt rolls back the batch. Isolate the writes, never repeat create().
+    if (proofs.length === 1) {
+      interrupted.push(proofs[0]!.ref)
+      return
+    }
+    for (const proof of proofs) {
+      try {
+        await recordDeliveryAdmissionObservation(db, proof)
+      } catch {
+        interrupted.push(proof.ref)
+      }
+    }
+  }
+}
 
 function incident(ref: DeliveryRef, code: string): void {
   console.error(
@@ -70,42 +109,107 @@ export function createNotificationDeliveryRuntime(
     incident,
   )
 
-  async function loadSupportedPendingDelivery(ref: DeliveryRef) {
-    const row = await loadDelivery(db, ref)
-    if (row?.status !== 'pending') return null
-    const workflowId = await deliveryWorkflowId(ref)
-    if (row.workflowId !== workflowId) {
+  async function canObserve(ref: DeliveryRef, row: PendingState) {
+    const { workflowId, admissionDeadlineAt } = row
+    if (workflowId !== (await deliveryWorkflowId(ref))) {
       incident(ref, 'delivery_identity_mismatch')
-      return null
+      return false
     }
-    if (row.admissionStatus === 'expired') return null
-    if (row.channel !== 'slack' && (ref.kind !== 'user' || row.channel !== 'email')) {
-      await mark(ref, workflowId, now() >= row.admissionDeadlineAt ? 'expired' : 'unknown')
+    if (row.admissionStatus === 'expired') return false
+    if (!supported(ref, row.channel)) {
+      await mark(ref, workflowId, now() >= admissionDeadlineAt ? 'expired' : 'unknown')
       incident(ref, 'delivery_channel_not_enabled')
-      return null
+      return false
     }
-    return row
+    if (now() < admissionDeadlineAt) return true
+    if (row.admissionStatus !== 'admitted') await mark(ref, workflowId, 'expired')
+    return false
   }
 
-  async function ensureDeliveryAdmission(input: DeliveryRef): Promise<void> {
-    const ref = deliveryRefSchema.parse(input)
-    const row = await loadSupportedPendingDelivery(ref)
-    if (!row) return
-    const workflowId = row.workflowId
-    if (now() >= row.admissionDeadlineAt) {
-      if (row.admissionStatus !== 'admitted') await mark(ref, workflowId, 'expired')
-      return
+  async function observePending(
+    refs: DeliveryRef[],
+    pending: ReadonlyMap<string, PendingState>,
+    interrupted: DeliveryRef[],
+  ) {
+    const candidates: DeliveryRef[] = []
+    for (const ref of refs) {
+      const row = pending.get(ref.id)
+      if (!row) continue
+      try {
+        if (!(await canObserve(ref, row))) continue
+        const status = await observe(row.workflowId)
+        if (status) await project(ref, row.workflowId, status)
+        else candidates.push(ref)
+      } catch {
+        interrupted.push(ref)
+      }
     }
-    const status = await observe(workflowId)
-    if (status) {
-      await project(ref, workflowId, status)
-      return
+    return candidates
+  }
+
+  async function readPending(refs: DeliveryRef[], interrupted: DeliveryRef[]) {
+    const { orgId, kind } = refs[0]!
+    try {
+      return await loadPendingAdmissionStates(db, { orgId, kind, ids: refs.map((ref) => ref.id) })
+    } catch {
+      interrupted.push(...refs)
+      return null
     }
-    await createIfEligible(ref, workflowId)
+  }
+
+  async function admitPage(refs: DeliveryRef[], interrupted: DeliveryRef[]) {
+    const pending = await readPending(refs, interrupted)
+    if (!pending) return
+    const candidates = await observePending(refs, pending, interrupted)
+    if (!candidates.length) return
+
+    // A slow lookup may have raced a resolution or another observer. Re-read all candidates
+    // together, then check the server clock immediately before each native create.
+    const current = await readPending(candidates, interrupted)
+    if (!current) return
+    const proofs: RecordDeliveryAdmissionObservationInput[] = []
+    await Promise.all(
+      candidates.map(async (ref) => {
+        const row = current.get(ref.id)
+        if (!row || row.admissionStatus === 'expired') return
+        if (row.workflowId !== pending.get(ref.id)!.workflowId || !supported(ref, row.channel)) {
+          interrupted.push(ref)
+          return
+        }
+        try {
+          const proof = await createIfEligible(ref, row.workflowId, row)
+          if (proof) proofs.push(proof)
+        } catch {
+          interrupted.push(ref)
+        }
+      }),
+    )
+    await persistProofs(db, proofs, interrupted)
+  }
+
+  async function admitDeliveries(refs: readonly DeliveryRef[]) {
+    const interrupted: DeliveryRef[] = []
+    const page: DeliveryRef[] = []
+    for (const input of refs) {
+      const parsed = deliveryRefSchema.safeParse(input)
+      if (!parsed.success) {
+        interrupted.push(input)
+        continue
+      }
+      const { orgId, kind } = parsed.data
+      const first = page[0]
+      if (first && (page.length === handoffSize || orgId !== first.orgId || kind !== first.kind)) {
+        await admitPage(page, interrupted)
+        page.length = 0
+      }
+      page.push(parsed.data)
+    }
+    if (page.length) await admitPage(page, interrupted)
+    return interrupted
   }
 
   return {
-    ensureDeliveryAdmission,
+    admitDeliveries,
     reportFailure({ ref, code }) {
       incident(ref, code)
     },
@@ -116,11 +220,8 @@ export function createNotificationDeliveryRuntime(
         { now: input.now, limit: input.limit },
       )
       for (const candidate of page.items) {
-        try {
-          await ensureDeliveryAdmission(candidate.ref)
-        } catch {
-          incident(candidate.ref, 'delivery_admission_interrupted')
-        }
+        const interrupted = await admitDeliveries([candidate.ref])
+        if (interrupted.length) incident(candidate.ref, 'delivery_admission_interrupted')
       }
     },
   }

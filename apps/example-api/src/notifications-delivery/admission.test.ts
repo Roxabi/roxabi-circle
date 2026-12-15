@@ -1,4 +1,5 @@
 import { createDb } from '@kit/db'
+import { countD1RoundTrips } from '@kit/db/testing'
 import type { DeliveryRef } from '@kit/notifications'
 import { loadDelivery } from '@kit/notifications/repos'
 import {
@@ -6,7 +7,7 @@ import {
   kitNotificationOrganizationDeliveries,
   kitNotifications,
 } from '@kit/notifications/schema'
-import { eq } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import { describe, expect, it, vi } from 'vitest'
 import { schema } from '../db/schema'
 import { deliveryWorkflowId } from '../services/notifications/delivery-identity'
@@ -18,7 +19,8 @@ const deadline = 86_400_000
 describe('notification delivery admission', () => {
   function fixture() {
     const env = createMemoryEnv()
-    const db = createDb(env.DB as unknown as D1Database, schema)
+    const db = createDb(env.DB, schema)
+    const measured = countD1RoundTrips(env.DB)
     let time = 120_000
     const get = vi.fn(
       async (_id: string): Promise<{ status(): Promise<{ status: string; output?: unknown }> }> => {
@@ -28,7 +30,7 @@ describe('notification delivery admission', () => {
     const create = vi.fn(async (_input: { id: string; params: DeliveryRef }): Promise<void> => {})
     const binding = { get, create } as unknown as Workflow<DeliveryRef>
     const runtime = createNotificationDeliveryRuntime(
-      db,
+      createDb(measured.db, schema),
       { NOTIFICATION_DELIVERY: binding },
       () => time,
     )
@@ -85,7 +87,11 @@ describe('notification delivery admission', () => {
     }
     return {
       db,
+      measured,
       runtime,
+      async admit(ref: DeliveryRef) {
+        expect(await runtime.admitDeliveries([ref])).toEqual([])
+      },
       get,
       create,
       seed,
@@ -108,8 +114,8 @@ describe('notification delivery admission', () => {
       present = true
       throw new Error('response lost')
     })
-    await f.runtime.ensureDeliveryAdmission(ref)
-    await f.runtime.ensureDeliveryAdmission(ref)
+    await f.admit(ref)
+    await f.admit(ref)
     expect(f.create).toHaveBeenCalledTimes(1)
     expect(f.create).toHaveBeenCalledWith({ id, params: ref })
     expect(await loadDelivery(f.db, ref)).toMatchObject({
@@ -126,7 +132,7 @@ describe('notification delivery admission', () => {
       .update(kitNotificationDeliveries)
       .set({ admissionStatus: 'admitted', admittedAt: 1 })
       .where(eq(kitNotificationDeliveries.id, ref.id))
-    await f.runtime.ensureDeliveryAdmission(ref)
+    await f.admit(ref)
     expect(f.create).not.toHaveBeenCalled()
     expect(await loadDelivery(f.db, ref)).toMatchObject({
       status: 'pending',
@@ -139,17 +145,17 @@ describe('notification delivery admission', () => {
     const ref = await f.seed('ambiguous')
     const id = await deliveryWorkflowId(ref)
     f.create.mockRejectedValue(new Error('exists'))
-    await f.runtime.ensureDeliveryAdmission(ref)
+    await f.admit(ref)
     expect(await loadDelivery(f.db, ref)).toMatchObject({
       status: 'pending',
       admissionStatus: 'unknown',
     })
-    await f.runtime.ensureDeliveryAdmission(ref)
+    await f.admit(ref)
     expect(f.create).toHaveBeenCalledTimes(2)
     expect(f.create).toHaveBeenNthCalledWith(1, { id, params: ref })
     expect(f.create).toHaveBeenNthCalledWith(2, { id, params: ref })
     f.setTime(deadline)
-    await f.runtime.ensureDeliveryAdmission(ref)
+    await f.admit(ref)
     expect(f.create).toHaveBeenCalledTimes(2)
     expect(await loadDelivery(f.db, ref)).toMatchObject({
       status: 'pending',
@@ -169,8 +175,7 @@ describe('notification delivery admission', () => {
       .update(kitNotificationDeliveries)
       .set({ workflowId: `nd-v1-${'a'.repeat(64)}` })
       .where(eq(kitNotificationDeliveries.id, mismatch.id))
-    await f.runtime.ensureDeliveryAdmission(terminal)
-    await f.runtime.ensureDeliveryAdmission(mismatch)
+    expect(await f.runtime.admitDeliveries([terminal, mismatch])).toEqual([])
     expect(f.get).not.toHaveBeenCalled()
     expect(f.create).not.toHaveBeenCalled()
     expect(await loadDelivery(f.db, terminal)).toMatchObject({ status: 'sent', finishedAt: 1 })
@@ -188,7 +193,7 @@ describe('notification delivery admission', () => {
       f.setTime(deadline)
       throw new Error('timeout')
     })
-    await f.runtime.ensureDeliveryAdmission(ref)
+    await f.admit(ref)
     expect(f.create).not.toHaveBeenCalled()
     expect(await loadDelivery(f.db, ref)).toMatchObject({
       status: 'pending',
@@ -210,7 +215,7 @@ describe('notification delivery admission', () => {
         return { status: 'rollingBack' }
       },
     }))
-    await f.runtime.ensureDeliveryAdmission(ref)
+    await f.admit(ref)
     expect(f.create).not.toHaveBeenCalled()
     expect(await loadDelivery(f.db, ref)).toMatchObject({
       status: 'pending',
@@ -227,7 +232,7 @@ describe('notification delivery admission', () => {
     const f = fixture()
     const ref = await f.seed('projection')
     f.get.mockResolvedValue({ status: async () => ({ status, output }) })
-    await f.runtime.ensureDeliveryAdmission(ref)
+    await f.admit(ref)
     expect(f.create).not.toHaveBeenCalled()
     expect(await loadDelivery(f.db, ref)).toMatchObject({
       admissionStatus: 'admitted',
@@ -245,7 +250,7 @@ describe('notification delivery admission', () => {
         output: { status: 'sent', code: null, secret: 'private' },
       }),
     })
-    await f.runtime.ensureDeliveryAdmission(invalid)
+    await f.admit(invalid)
     expect(await loadDelivery(f.db, invalid)).toMatchObject({
       status: 'pending',
       admissionStatus: 'admitted',
@@ -260,7 +265,7 @@ describe('notification delivery admission', () => {
         return { status: 'complete', output: { status: 'sent', code: null } }
       },
     })
-    await f.runtime.ensureDeliveryAdmission(raced)
+    await f.admit(raced)
     expect(await loadDelivery(f.db, raced)).toMatchObject({
       status: 'skipped',
       errorCode: 'resolved',
@@ -274,13 +279,13 @@ describe('notification delivery admission', () => {
     async (kind, channel) => {
       const f = fixture()
       const ref = await f.seed('unsupported', { kind, channel })
-      await f.runtime.ensureDeliveryAdmission(ref)
+      await f.admit(ref)
       expect(await loadDelivery(f.db, ref)).toMatchObject({
         status: 'pending',
         admissionStatus: 'unknown',
       })
       f.setTime(deadline)
-      await f.runtime.ensureDeliveryAdmission(ref)
+      await f.admit(ref)
       expect(await loadDelivery(f.db, ref)).toMatchObject({
         status: 'pending',
         admissionStatus: 'expired',
@@ -295,7 +300,7 @@ describe('notification delivery admission', () => {
     async (kind) => {
       const f = fixture()
       const ref = await f.seed('slack', { kind, channel: 'slack' })
-      await f.runtime.ensureDeliveryAdmission(ref)
+      await f.admit(ref)
       expect(f.create).toHaveBeenCalledWith({ id: await deliveryWorkflowId(ref), params: ref })
       expect(await loadDelivery(f.db, ref)).toMatchObject({
         status: 'pending',
@@ -304,6 +309,75 @@ describe('notification delivery admission', () => {
       })
     },
   )
+
+  it('bounds round trips while admitting every new owner in a group', async () => {
+    const f = fixture()
+    const refs = []
+    for (let i = 0; i < 20; i++) refs.push(await f.seed(`user${i}`))
+    expect(await f.runtime.admitDeliveries(refs)).toEqual([])
+    f.measured.assertAtMost('20 new Deliveries', 6)
+    expect(f.create).toHaveBeenCalledTimes(refs.length)
+    for (const ref of refs) {
+      expect(await loadDelivery(f.db, ref)).toMatchObject({
+        admissionStatus: 'admitted',
+        workflowId: await deliveryWorkflowId(ref),
+        admittedAt: 120_000,
+      })
+    }
+  })
+
+  it('rechecks the whole group after lookups, including a sibling resolved in flight', async () => {
+    const f = fixture()
+    const resolved = await f.seed('resolved')
+    const live = await f.seed('live')
+    const foreign = await f.seed('foreign', { orgId: 'other' })
+    const organization = await f.seed('org', { kind: 'organization', channel: 'slack' })
+    f.get.mockRejectedValueOnce(new Error('missing')).mockImplementationOnce(async () => {
+      await f.db
+        .update(kitNotificationDeliveries)
+        .set({ status: 'skipped', errorCode: 'resolved', finishedAt: 5 })
+        .where(eq(kitNotificationDeliveries.id, resolved.id))
+      throw new Error('missing')
+    })
+    expect(
+      await f.runtime.admitDeliveries([resolved, live, { ...foreign, orgId: 'org' }, organization]),
+    ).toEqual([])
+    expect(f.create).toHaveBeenCalledTimes(2)
+    for (const ref of [live, organization]) {
+      expect(f.create).toHaveBeenCalledWith({ id: await deliveryWorkflowId(ref), params: ref })
+      expect(await loadDelivery(f.db, ref)).toMatchObject({ admissionStatus: 'admitted' })
+    }
+    expect(await loadDelivery(f.db, resolved)).toMatchObject({ status: 'skipped' })
+    expect(await loadDelivery(f.db, foreign)).toMatchObject({ admissionStatus: 'pending' })
+  })
+
+  it('isolates a rejected receipt without repeating a native create or dropping siblings', async () => {
+    const f = fixture()
+    const rejected = await f.seed('rejected')
+    const sibling = await f.seed('sibling')
+    await f.db.run(
+      sql.raw(`CREATE TRIGGER reject_one BEFORE UPDATE ON kit_notification_deliveries
+      WHEN OLD.id = 'u_rejected' BEGIN SELECT RAISE(ABORT, 'rejected'); END`),
+    )
+    expect(await f.runtime.admitDeliveries([sibling, rejected])).toEqual([rejected])
+    expect(f.create).toHaveBeenCalledTimes(2)
+    expect(await loadDelivery(f.db, rejected)).toMatchObject({ admissionStatus: 'pending' })
+    expect(await loadDelivery(f.db, sibling)).toMatchObject({ admissionStatus: 'admitted' })
+  })
+
+  it('does not turn a single ambiguous native create into proof for the whole batch', async () => {
+    const f = fixture()
+    const uncertain = await f.seed('uncertain')
+    const siblings = []
+    for (let i = 0; i < 12; i++) siblings.push(await f.seed(`sibling${i}`))
+    f.create.mockRejectedValueOnce(new Error('response lost'))
+    expect(await f.runtime.admitDeliveries([uncertain, ...siblings])).toEqual([])
+    expect(f.create).toHaveBeenCalledTimes(13)
+    expect(await loadDelivery(f.db, uncertain)).toMatchObject({ admissionStatus: 'unknown' })
+    for (const ref of siblings) {
+      expect(await loadDelivery(f.db, ref)).toMatchObject({ admissionStatus: 'admitted' })
+    }
+  })
 
   it('reconciles only the requested organization and one bounded page of old intentions', async () => {
     const f = fixture()

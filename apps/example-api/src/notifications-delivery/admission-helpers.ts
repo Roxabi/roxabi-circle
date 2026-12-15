@@ -3,6 +3,7 @@ import {
   type DeliveryAdmissionWriteResult,
   finishDelivery,
   loadDelivery,
+  type RecordDeliveryAdmissionObservationInput,
 } from '@kit/notifications/repos'
 import type { Env } from '../env'
 import type { KitDb } from '../lib/db-type'
@@ -96,14 +97,11 @@ export function createAdmissionHelpers(
     else await mark(ref, workflowId, now() >= deadline ? 'expired' : 'unknown')
   }
 
-  async function createIfEligible(ref: DeliveryRef, workflowId: string): Promise<void> {
-    const current = await loadDelivery(db, ref)
-    if (
-      current?.status !== 'pending' ||
-      current.workflowId !== workflowId ||
-      current.admissionStatus === 'expired'
-    )
-      return
+  async function createIfEligible(
+    ref: DeliveryRef,
+    workflowId: string,
+    current: { admissionStatus: string; admissionDeadlineAt: number },
+  ): Promise<RecordDeliveryAdmissionObservationInput | undefined> {
     const currentTime = now()
     if (currentTime >= current.admissionDeadlineAt) {
       if (current.admissionStatus !== 'admitted') await mark(ref, workflowId, 'expired')
@@ -119,7 +117,12 @@ export function createAdmissionHelpers(
       await recoverCreation(ref, workflowId, current.admissionDeadlineAt)
       return
     }
-    await mark(ref, workflowId, 'admitted', 'created')
+    return {
+      ref,
+      workflowId,
+      observedAt: now(),
+      observation: { kind: 'admitted', proof: 'created' },
+    }
   }
 
   return { project, createIfEligible }
