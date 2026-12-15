@@ -55,10 +55,13 @@ async function updateLogoutTokens(
   return count
 }
 
-// Hook is Better Auth's after-commit queue entry: `run` plus flags such as `handled`.
-function bindDeferredLogoutHooks<Hook extends { run: () => Promise<void> }>(
-  pending: Hook[],
-  queued: Hook[],
+type Run = () => Promise<void>
+// Better Auth's after-commit queue entry: a function, `{ run }` or both (core 1.7.30), plus `handled`.
+type AfterCommitHook = (Run | { run: Run }) & { handled?: boolean }
+
+function bindDeferredLogoutHooks(
+  pending: AfterCommitHook[],
+  queued: AfterCommitHook[],
   live: DBAdapter | undefined,
 ) {
   if (!pending.length) return true
@@ -71,11 +74,12 @@ function bindDeferredLogoutHooks<Hook extends { run: () => Promise<void> }>(
     updateMany: (query) => updateLogoutTokens(live, query),
   }
   for (const hook of pending) {
+    const run = typeof hook === 'function' ? hook : hook.run
     // Rebind only `run`; keep `handled` so the queue still skips or runs the hook as queued.
     queued.push({
-      ...hook,
+      handled: hook.handled === true,
       run: async () => {
-        await runWithAdapter(postCommit, hook.run)
+        await runWithAdapter(postCommit, run)
       },
     })
   }

@@ -4,6 +4,17 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 
 ## Unreleased
 
+### Dependencies
+
+- Update Better Auth to 1.7.30 (go-silex/unkillable-kit#579). Better Auth's cookie and
+  `getSession` modules and Better Call's signed-cookie code are unchanged from 1.7.28. The OIDC
+  logout plugin accepts the after-commit queue entries of core 1.7.30.
+- **Product action:** When OIDC is enabled, the provider now requires `better-auth`,
+  `@better-auth/core` and `@better-auth/oauth-provider` at exactly `1.7.30`; otherwise the first
+  auth request fails. Raise each App's `better-auth` range to `^1.7.30` and regenerate the Product
+  lock with Bun 1.4.5; keep the inherited `@better-auth/core` override and Better Auth's exact
+  `better-call` dependency.
+
 ### Automation instructions
 
 - Added `@kit/instructions` with the opt-in `instructions` schema set and its first module,

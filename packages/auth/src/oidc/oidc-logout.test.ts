@@ -1,5 +1,10 @@
 import { createHash } from 'node:crypto'
-import { runWithAdapter, runWithTransaction } from '@better-auth/core/context'
+import {
+  getCurrentDBAdapterAsyncLocalStorage,
+  queueAfterTransactionHook,
+  runWithAdapter,
+  runWithTransaction,
+} from '@better-auth/core/context'
 import { readKitSchemaSql } from '@kit/db/kit-schema'
 import { createSqliteD1 } from '@kit/db/testing'
 import type { DBAdapter } from 'better-auth'
@@ -559,6 +564,143 @@ it('revokes more than 100 refresh tokens when the D1 transaction queue drains', 
   await Promise.all(pending)
   expect(unrevoked()).toEqual({ count: 0 })
   expect(notifiedClients(delivery)).toEqual(['client'])
+})
+
+// Queue shape as core runs it: a function carrying `run`, or a `{ run }` object, plus `handled`.
+function queueShape(hooks: readonly unknown[]) {
+  return hooks.map((hook) => {
+    const entry = hook as { run?: unknown; handled?: unknown }
+    return {
+      callable: typeof hook === 'function',
+      ownRun: entry.run === hook,
+      run: typeof entry.run,
+      handled: entry.handled,
+    }
+  })
+}
+
+// Queues a core after-commit hook with `onError` while the logout deletes the sessions.
+function setupWithHandledHook(run: () => Promise<void>) {
+  const onError = vi.fn(async (_error: unknown) => {})
+  let queued: Promise<void> | undefined
+  const db = setup({
+    beforeDelete() {
+      queued ??= queueAfterTransactionHook(run, { onError })
+    },
+  })
+  db.addSession('session')
+  db.addClient('client')
+  db.addRefresh('refresh', 'session', 'client')
+  return { ...db, onError, queued: () => queued }
+}
+
+it('rebinds core after-commit entries as { run } objects that keep handled', async () => {
+  const probe = vi.fn(async () => {})
+  const { sqlite, auth, pending, delivery, onError, queued } = setupWithHandledHook(probe)
+  const contextAuth = auth as unknown as { $context: Promise<{ adapter: DBAdapter }> }
+  const { adapter } = await contextAuth.$context
+  const storage = await getCurrentDBAdapterAsyncLocalStorage()
+  let shape: unknown
+  const failure = new Error('injected after-commit failure')
+  await expect(
+    runWithTransaction(adapter, async () => {
+      await queueAfterTransactionHook(async () => {
+        throw failure
+      })
+      await endOidcUserSessions(auth, USER_ID)
+      shape = queueShape(storage.getStore()?.pendingHooks ?? [])
+    }),
+  ).rejects.toBe(failure)
+  await queued()
+  await Promise.all(pending)
+  expect(shape).toEqual([
+    { callable: true, ownRun: true, run: 'function', handled: false },
+    { callable: false, ownRun: false, run: 'function', handled: true },
+    { callable: false, ownRun: false, run: 'function', handled: false },
+  ])
+  // An unhandled failure skips the later unhandled logout entry; the handled entry still runs.
+  expect(probe).toHaveBeenCalledOnce()
+  expect(onError).not.toHaveBeenCalled()
+  expect(delivery).not.toHaveBeenCalled()
+  expect(sqlite.prepare('SELECT count(*) AS count FROM session').get()).toEqual({ count: 0 })
+  expect(sqlite.prepare('SELECT revoked FROM oauth_refresh_token').get()).toEqual({ revoked: null })
+})
+
+// Core copies up to 1.7.27 push plain functions and 1.7.28 pushes `{ run, handled }` objects into
+// the shared after-commit store; the logout must rebind both shapes as it does core 1.7.30's.
+it.each([
+  ['a plain function (core 1.7.27 and earlier)', false, false],
+  ['a plain function (core 1.7.27 and earlier)', false, true],
+  ['a { run, handled } object (core 1.7.28)', true, false],
+  ['a { run, handled } object (core 1.7.28)', true, true],
+] as const)(
+  'rebinds %s, handled=%s, after an earlier failure=%s',
+  async (_shape, handled, fail) => {
+    const storage = await getCurrentDBAdapterAsyncLocalStorage()
+    const scopes: Array<{ adapter: boolean; transaction: boolean | undefined }> = []
+    const run = async () => {
+      const store = storage.getStore()
+      scopes.push({
+        adapter: store?.adapter !== undefined,
+        transaction: store?.isTransactionActive,
+      })
+    }
+    let pushed = false
+    const db = setup({
+      beforeDelete() {
+        if (pushed) return
+        pushed = true
+        storage.getStore()?.pendingHooks.push(handled ? { run, handled } : run)
+      },
+    })
+    db.addSession('session')
+    db.addClient('client')
+    db.addRefresh('refresh', 'session', 'client')
+    const contextAuth = db.auth as unknown as { $context: Promise<{ adapter: DBAdapter }> }
+    const { adapter } = await contextAuth.$context
+    const failure = new Error('injected after-commit failure')
+    let shape: unknown
+    const transaction = runWithTransaction(adapter, async () => {
+      if (fail) {
+        await queueAfterTransactionHook(async () => {
+          throw failure
+        })
+      }
+      await endOidcUserSessions(db.auth, USER_ID)
+      shape = queueShape(storage.getStore()?.pendingHooks ?? [])
+    })
+    if (fail) await expect(transaction).rejects.toBe(failure)
+    else await transaction
+    await Promise.all(db.pending)
+    const rebound = { callable: false, ownRun: false, run: 'function' }
+    expect(shape).toEqual([
+      ...(fail ? [{ callable: true, ownRun: true, run: 'function', handled: false }] : []),
+      { ...rebound, handled },
+      { ...rebound, handled: false },
+    ])
+    // A rebound entry runs after commit on the logout's post-commit adapter, outside the transaction.
+    expect(scopes).toEqual(fail && !handled ? [] : [{ adapter: true, transaction: false }])
+    expect(notifiedClients(db.delivery)).toEqual(fail ? [] : ['client'])
+  },
+)
+
+it("routes a rebound entry's failure to its onError and still drains the logout", async () => {
+  const failure = new Error('injected handled failure')
+  const { sqlite, auth, pending, delivery, onError, queued } = setupWithHandledHook(async () => {
+    throw failure
+  })
+  const contextAuth = auth as unknown as { $context: Promise<{ adapter: DBAdapter }> }
+  const { adapter } = await contextAuth.$context
+  await runWithTransaction(adapter, async () => {
+    expect(await endOidcUserSessions(auth, USER_ID)).toEqual({ success: true, truncated: false })
+  })
+  await queued()
+  await Promise.all(pending)
+  expect(onError).toHaveBeenCalledExactlyOnceWith(failure)
+  expect(notifiedClients(delivery)).toEqual(['client'])
+  expect(
+    sqlite.prepare('SELECT revoked IS NOT NULL AS revoked FROM oauth_refresh_token').get(),
+  ).toEqual({ revoked: 1 })
 })
 
 it.each([false, true])(
