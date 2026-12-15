@@ -55,8 +55,10 @@ export default defineConfig(({ mode }) => {
   return {
     plugins: [react(), tailwindcss(), spaCspPlugin()],
     server: {
-      // Bind IPv4+IPv6 so both localhost and 127.0.0.1 work (default can be [::1] only).
-      host: true,
+      // Loopback only: `true` would listen on every network interface. The default
+      // (`localhost`) can bind [::1] only; browsers and curl fall back from `localhost`
+      // to 127.0.0.1, so both URLs keep working.
+      host: '127.0.0.1',
       port: 5173,
       strictPort: true,
       // No CSP here: @vitejs/plugin-react injects an inline Refresh preamble.
