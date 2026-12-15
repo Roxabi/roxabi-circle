@@ -21,6 +21,43 @@ describe('notification delivery admission', () => {
     const env = createMemoryEnv()
     const db = createDb(env.DB, schema)
     const measured = countD1RoundTrips(env.DB)
+    let onRead: (values: unknown[]) => void = () => {}
+    const statements = new WeakMap<object, object>()
+    const bindingDb = new Proxy(measured.db, {
+      get(target, key) {
+        if (key === 'batch') {
+          return (batch: object[]) =>
+            target.batch(batch.map((stmt) => statements.get(stmt) ?? stmt) as D1PreparedStatement[])
+        }
+        if (key !== 'prepare') return Reflect.get(target, key, target)
+        return (query: string) => {
+          const statement = target.prepare(query)
+          if (!(query.includes('admission_deadline_at') && query.startsWith('select'))) {
+            return statement
+          }
+          return new Proxy(statement, {
+            get(stmt, method) {
+              if (method !== 'bind') return Reflect.get(stmt, method, stmt)
+              return (...values: unknown[]) => {
+                const bound = stmt.bind(...values)
+                const wrapped = new Proxy(bound, {
+                  get(boundStmt, operation) {
+                    const value = Reflect.get(boundStmt, operation, boundStmt)
+                    if (operation !== 'raw' && operation !== 'all') return value
+                    return (...args: unknown[]) => {
+                      onRead(values)
+                      return Reflect.apply(value, boundStmt, args)
+                    }
+                  },
+                })
+                statements.set(wrapped, bound)
+                return wrapped
+              }
+            },
+          })
+        }
+      },
+    })
     let time = 120_000
     const get = vi.fn(
       async (_id: string): Promise<{ status(): Promise<{ status: string; output?: unknown }> }> => {
@@ -30,7 +67,7 @@ describe('notification delivery admission', () => {
     const create = vi.fn(async (_input: { id: string; params: DeliveryRef }): Promise<void> => {})
     const binding = { get, create } as unknown as Workflow<DeliveryRef>
     const runtime = createNotificationDeliveryRuntime(
-      createDb(measured.db, schema),
+      createDb(bindingDb, schema),
       { NOTIFICATION_DELIVERY: binding },
       () => time,
     )
@@ -95,6 +132,9 @@ describe('notification delivery admission', () => {
       get,
       create,
       seed,
+      onRead(callback: (values: unknown[]) => void) {
+        onRead = callback
+      },
       setTime(value: number) {
         time = value
       },
@@ -349,6 +389,71 @@ describe('notification delivery admission', () => {
     }
     expect(await loadDelivery(f.db, resolved)).toMatchObject({ status: 'skipped' })
     expect(await loadDelivery(f.db, foreign)).toMatchObject({ admissionStatus: 'pending' })
+  })
+
+  it.each(['first', 'pre-create'] as const)(
+    'isolates a failed %s pending read and continues healthy siblings',
+    async (phase) => {
+      const f = fixture()
+      const rejected = await f.seed(`read-${phase}-rejected`)
+      const sibling = await f.seed(`read-${phase}-sibling`)
+      let groupedReads = 0
+      const failingRead = phase === 'first' ? 1 : 2
+      let failedGroup = false
+      let failedSingleton = false
+      f.onRead((values) => {
+        const hasRejected = values.includes(rejected.id)
+        const hasSibling = values.includes(sibling.id)
+        if (hasRejected && hasSibling) groupedReads++
+        if (hasRejected && hasSibling && groupedReads === failingRead) {
+          failedGroup = true
+          throw new Error('group read failed')
+        }
+        if (failedGroup && hasRejected && !hasSibling) {
+          failedSingleton = true
+          throw new Error('singleton read failed')
+        }
+      })
+      expect(await f.runtime.admitDeliveries([rejected, sibling])).toEqual([rejected])
+      expect(failedGroup).toBe(true)
+      expect(failedSingleton).toBe(true)
+      expect(f.get).toHaveBeenCalledTimes(phase === 'first' ? 1 : 2)
+      expect(f.create).toHaveBeenCalledTimes(1)
+      expect(f.create).toHaveBeenCalledWith({
+        id: await deliveryWorkflowId(sibling),
+        params: sibling,
+      })
+      expect(await loadDelivery(f.db, sibling)).toMatchObject({ admissionStatus: 'admitted' })
+      expect(await loadDelivery(f.db, rejected)).toMatchObject({ admissionStatus: 'pending' })
+    },
+  )
+
+  it('starts sibling lookups before one lookup resolves a sibling', async () => {
+    const f = fixture()
+    const first = await f.seed('overlap-first')
+    const resolved = await f.seed('overlap-resolved')
+    const firstId = await deliveryWorkflowId(first)
+    const resolvedId = await deliveryWorkflowId(resolved)
+    let resolutionCompleted = false
+    let staleLookup = false
+    f.get.mockImplementation(async (id) => {
+      if (id === firstId) {
+        await f.db
+          .update(kitNotificationDeliveries)
+          .set({ status: 'skipped', errorCode: 'resolved', finishedAt: 5 })
+          .where(eq(kitNotificationDeliveries.id, resolved.id))
+        resolutionCompleted = true
+      } else if (id === resolvedId && resolutionCompleted) {
+        staleLookup = true
+      }
+      throw new Error('missing')
+    })
+    expect(await f.runtime.admitDeliveries([first, resolved])).toEqual([])
+    expect(f.get).toHaveBeenCalledTimes(2)
+    expect(staleLookup).toBe(false)
+    expect(f.create).toHaveBeenCalledTimes(1)
+    expect(f.create).toHaveBeenCalledWith({ id: firstId, params: first })
+    expect(await loadDelivery(f.db, resolved)).toMatchObject({ status: 'skipped' })
   })
 
   it('isolates a rejected receipt without repeating a native create or dropping siblings', async () => {

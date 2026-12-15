@@ -109,9 +109,46 @@ export function createNotificationDeliveryRuntime(
     incident,
   )
 
-  async function canObserve(ref: DeliveryRef, row: PendingState) {
+  async function readAndVisit(
+    refs: DeliveryRef[],
+    interrupted: DeliveryRef[],
+    visit: (refs: DeliveryRef[], pending: ReadonlyMap<string, PendingState>) => Promise<void>,
+  ) {
+    const read = (group: DeliveryRef[]) => {
+      const { orgId, kind } = group[0]!
+      return loadPendingAdmissionStates(db, { orgId, kind, ids: group.map((ref) => ref.id) })
+    }
+    let pending: ReadonlyMap<string, PendingState>
+    try {
+      pending = await read(refs)
+    } catch {
+      if (refs.length === 1) {
+        interrupted.push(refs[0]!)
+        return
+      }
+      for (const ref of refs) {
+        let single: ReadonlyMap<string, PendingState>
+        try {
+          single = await read([ref])
+        } catch {
+          interrupted.push(ref)
+          continue
+        }
+        await visit([ref], single)
+      }
+      return
+    }
+    await visit(refs, pending)
+  }
+
+  async function expirePending(ref: DeliveryRef, row: PendingState) {
+    if (row.admissionStatus !== 'admitted') await mark(ref, row.workflowId, 'expired')
+    return false
+  }
+
+  async function observeOne(ref: DeliveryRef, row: PendingState, identity: string) {
     const { workflowId, admissionDeadlineAt } = row
-    if (workflowId !== (await deliveryWorkflowId(ref))) {
+    if (workflowId !== identity) {
       incident(ref, 'delivery_identity_mismatch')
       return false
     }
@@ -121,69 +158,66 @@ export function createNotificationDeliveryRuntime(
       incident(ref, 'delivery_channel_not_enabled')
       return false
     }
-    if (now() < admissionDeadlineAt) return true
-    if (row.admissionStatus !== 'admitted') await mark(ref, workflowId, 'expired')
-    return false
-  }
-
-  async function observePending(
-    refs: DeliveryRef[],
-    pending: ReadonlyMap<string, PendingState>,
-    interrupted: DeliveryRef[],
-  ) {
-    const candidates: DeliveryRef[] = []
-    for (const ref of refs) {
-      const row = pending.get(ref.id)
-      if (!row) continue
-      try {
-        if (!(await canObserve(ref, row))) continue
-        const status = await observe(row.workflowId)
-        if (status) await project(ref, row.workflowId, status)
-        else candidates.push(ref)
-      } catch {
-        interrupted.push(ref)
-      }
-    }
-    return candidates
-  }
-
-  async function readPending(refs: DeliveryRef[], interrupted: DeliveryRef[]) {
-    const { orgId, kind } = refs[0]!
-    try {
-      return await loadPendingAdmissionStates(db, { orgId, kind, ids: refs.map((ref) => ref.id) })
-    } catch {
-      interrupted.push(...refs)
-      return null
-    }
+    if (now() >= admissionDeadlineAt) return expirePending(ref, row)
+    const status = await observe(workflowId)
+    if (status) await project(ref, workflowId, status)
+    return !status
   }
 
   async function admitPage(refs: DeliveryRef[], interrupted: DeliveryRef[]) {
-    const pending = await readPending(refs, interrupted)
-    if (!pending) return
-    const candidates = await observePending(refs, pending, interrupted)
-    if (!candidates.length) return
-
-    // A slow lookup may have raced a resolution or another observer. Re-read all candidates
-    // together, then check the server clock immediately before each native create.
-    const current = await readPending(candidates, interrupted)
-    if (!current) return
-    const proofs: RecordDeliveryAdmissionObservationInput[] = []
+    const identities = new Map<string, string>()
     await Promise.all(
-      candidates.map(async (ref) => {
-        const row = current.get(ref.id)
-        if (!row || row.admissionStatus === 'expired') return
-        if (row.workflowId !== pending.get(ref.id)!.workflowId || !supported(ref, row.channel)) {
-          interrupted.push(ref)
-          return
-        }
+      refs.map(async (ref) => {
         try {
-          const proof = await createIfEligible(ref, row.workflowId, row)
-          if (proof) proofs.push(proof)
+          identities.set(ref.id, await deliveryWorkflowId(ref))
         } catch {
           interrupted.push(ref)
         }
       }),
     )
+    const eligible = refs.filter((ref) => identities.has(ref.id))
+    if (!eligible.length) return
+
+    const candidates: DeliveryRef[] = []
+    await readAndVisit(eligible, interrupted, async (group, pending) => {
+      await Promise.all(
+        group.map(async (ref) => {
+          const row = pending.get(ref.id)
+          if (!row) return
+          try {
+            if (await observeOne(ref, row, identities.get(ref.id)!)) candidates.push(ref)
+          } catch {
+            interrupted.push(ref)
+          }
+        }),
+      )
+    })
+    if (!candidates.length) return
+
+    // A slow lookup may have raced a resolution or another observer. Re-read all candidates
+    // together, then check the server clock immediately before each native create.
+    const proofs: RecordDeliveryAdmissionObservationInput[] = []
+    async function createOne(ref: DeliveryRef, row: PendingState) {
+      if (row.admissionStatus === 'expired') return
+      if (row.workflowId !== identities.get(ref.id) || !supported(ref, row.channel)) {
+        interrupted.push(ref)
+        return
+      }
+      try {
+        const proof = await createIfEligible(ref, row.workflowId, row)
+        if (proof) proofs.push(proof)
+      } catch {
+        interrupted.push(ref)
+      }
+    }
+    await readAndVisit(candidates, interrupted, async (group, current) => {
+      await Promise.all(
+        group.map((ref) => {
+          const row = current.get(ref.id)
+          return row ? createOne(ref, row) : undefined
+        }),
+      )
+    })
     await persistProofs(db, proofs, interrupted)
   }
 
