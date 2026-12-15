@@ -1,6 +1,6 @@
 // Local candidate: promote only after the Kit's consumer-evidence requirement is met.
 // Measurement collection and private diagnostic access belong to the caller.
-export type ReadinessCheck = {
+type ReadinessCheck = {
   measurement: unknown
   maxAgeMs: number
   readError?: boolean
@@ -12,7 +12,7 @@ export type ReadinessInput = {
   checks: readonly ReadinessCheck[]
 }
 
-export type ReadinessFailure = {
+type ReadinessFailure = {
   check: number | null
   reason:
     | 'invalid-context'
@@ -27,7 +27,7 @@ export type ReadinessFailure = {
     | 'failed'
 }
 
-export type ReadinessResult = {
+type ReadinessResult = {
   ok: boolean
   failures: ReadinessFailure[]
 }
