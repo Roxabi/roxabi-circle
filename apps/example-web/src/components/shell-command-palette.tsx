@@ -7,10 +7,10 @@ import {
   fetchMe,
   type MeResponse,
   meQueryKey,
-  onSessionUnauthorized,
   principalIdentity,
   recheckPrincipal,
 } from '../lib/auth'
+import { onIdentityReadError } from '../lib/impersonation'
 import { useLocale } from '../lib/locale'
 import type { NotesResponse } from '../lib/notes'
 import type { ShellMode } from './app-shell'
@@ -26,7 +26,7 @@ async function paletteNotes(
     try {
       me = await fetchMe({ signal })
     } catch (error) {
-      if (!signal.aborted) onSessionUnauthorized(queryClient, error)
+      onIdentityReadError(queryClient, error)
       throw error
     }
     if (signal.aborted) throw new DOMException('Aborted', 'AbortError')

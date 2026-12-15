@@ -1,9 +1,11 @@
 import { onlineManager } from '@tanstack/react-query'
 import { RouterProvider } from '@tanstack/react-router'
-import { act, fireEvent, screen } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
+import * as api from '../lib/api'
 import { apiFetch, HttpError } from '../lib/api'
 import { meQueryKey, useMe } from '../lib/auth'
+import { configureImpersonation } from '../lib/impersonation'
 import { useCreateNote, useDeleteNote } from '../lib/notes'
 import { createAppQueryClient } from '../lib/query-client'
 import { fr } from '../messages/fr'
@@ -68,30 +70,6 @@ it('rechecks the session before using warm notes and does not expose a changed p
   expect(screen.queryByRole('option', { name: 'Private old' })).not.toBeInTheDocument()
 })
 
-it('does not expose warm notes when session revalidation returns 401', async () => {
-  vi.useFakeTimers()
-  const queryClient = createAppQueryClient()
-  queryClient.setQueryData(meQueryKey, createMe())
-  vi.mocked(apiFetch).mockImplementation(async (path) => {
-    if (path === '/api/me') throw new HttpError(401)
-    return { notes: [{ id: 'a', title: 'Private note', body: 'body' }] }
-  })
-  renderWithAppProviders(
-    <ShellCommandPalette mode="app" delegated={false} onNavigate={vi.fn()} />,
-    { queryClient },
-  )
-  fireEvent.click(screen.getByRole('button', { name: fr.paletteTitle }))
-  const input = screen.getByRole('combobox')
-  fireEvent.change(input, { target: { value: 'private' } })
-  await act(() => vi.advanceTimersByTimeAsync(200))
-  expect(screen.getByRole('option', { name: 'Private note' })).toBeInTheDocument()
-  fireEvent.change(input, { target: { value: 'note' } })
-  await act(() => vi.advanceTimersByTimeAsync(200))
-  expect(screen.queryByRole('option', { name: 'Private note' })).not.toBeInTheDocument()
-  expect(queryClient.getQueryData(meQueryKey)).toBeUndefined()
-  expect(screen.getByRole('status')).toHaveTextContent(fr.loadFailed)
-})
-
 it('keeps the session and query after a transient warm check failure and retries', async () => {
   vi.useFakeTimers()
   const queryClient = createAppQueryClient()
@@ -99,7 +77,7 @@ it('keeps the session and query after a transient warm check failure and retries
   let checks = 0
   vi.mocked(apiFetch).mockImplementation(async (path) => {
     if (path === '/api/notes') return { notes: [{ id: 'a', title: 'Private note', body: 'body' }] }
-    if (++checks === 1) throw new Error('offline')
+    if (++checks === 1) throw new HttpError(503)
     return createMe()
   })
   renderWithAppProviders(<SessionAwarePalette />, { queryClient })
@@ -448,4 +426,39 @@ it('clears the cached principal on a protected notes search 401', async () => {
   await act(() => vi.advanceTimersByTimeAsync(200))
   expect(queryClient.getQueryData(meQueryKey)).toBeUndefined()
   expect(screen.getByRole('status')).toHaveTextContent(fr.loadFailed)
+})
+
+it('goes to login after a confirmed warm 401 despite cancellation and later 503s', async () => {
+  const queryClient = createAppQueryClient()
+  queryClient.setQueryData(meQueryKey, createMe())
+  const router = createTestRouter(routeTree, '/app/notes', queryClient)
+  let identityReads = 0
+  vi.mocked(apiFetch).mockImplementation(async (path) => {
+    if (path === '/api/me') throw new HttpError(++identityReads === 1 ? 401 : 503)
+    if (path === '/api/notes')
+      return { notes: [{ id: 'a', title: 'Private note', body: 'body', createdAt: 1 }] }
+    if (path === '/health') return { ok: true, requestId: 'r' }
+    throw new Error(`Unexpected request: ${path}`)
+  })
+  configureImpersonation(queryClient, () => router.invalidate())
+  await router.load()
+  renderWithAppProviders(<RouterProvider router={router} />, { queryClient })
+  await screen.findByRole('row', { name: /Private note/ })
+  fireEvent.click(screen.getByRole('button', { name: fr.paletteTitle }))
+  const input = screen.getByRole('combobox')
+  fireEvent.change(input, { target: { value: 'private' } })
+  await screen.findByRole('option', { name: 'Private note' })
+  const recordLoss = api.recordIdentityLoss
+  const lossSpy = vi.spyOn(api, 'recordIdentityLoss').mockImplementation((error) => {
+    recordLoss(error)
+    fireEvent.keyDown(input, { key: 'Escape' })
+  })
+  fireEvent.change(input, { target: { value: 'note' } })
+  await waitFor(() => expect(router.state.location.pathname).toBe('/login'))
+  expect(lossSpy).toHaveBeenCalledOnce()
+  lossSpy.mockRestore()
+  expect(queryClient.getQueryData(meQueryKey)).toBeUndefined()
+  expect(queryClient.getQueriesData({ queryKey: ['notes'] })).toEqual([])
+  expect(screen.queryByText('Private note')).not.toBeInTheDocument()
+  expect(identityReads).toBeGreaterThanOrEqual(1)
 })
