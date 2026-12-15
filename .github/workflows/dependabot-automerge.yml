@@ -1,5 +1,6 @@
 # Dependabot grants are bound to a captured head and base, not to a label.
-# Every executable is checked out from the trusted default-branch event revision.
+# Every job checks its executables out from the trusted default-branch event revision,
+# `github.sha`, never from a value that another job produced.
 name: Dependabot Auto-merge
 
 on:
@@ -41,11 +42,9 @@ jobs:
     timeout-minutes: 5
     outputs:
       snapshot: ${{ steps.capture.outputs.snapshot }}
-      trusted_sha: ${{ steps.checkout.outputs.commit }}
       enabled: ${{ steps.cfg.outputs.enabled }}
     steps:
       - name: Checkout trusted authorization adapter
-        id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
@@ -104,7 +103,7 @@ jobs:
       - name: Checkout trusted guard
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.capture.outputs.trusted_sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       # Install a fresh Bun for each gate run, as Deploy Verify does.
       - name: Setup Bun
@@ -131,7 +130,7 @@ jobs:
       - name: Checkout trusted authorization adapter
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.capture.outputs.trusted_sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
           sparse-checkout: |
             /package.json

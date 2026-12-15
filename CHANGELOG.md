@@ -4,6 +4,16 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 
 ## Unreleased
 
+### CI
+
+- Deploy verify sends Slack notifications from a separate job and checks for a prior successful
+  post before sending a queued alert for the same branch and revision.
+
+### Documentation
+
+- **Product action:** Keep inherited Kit files and code-scanning checks unchanged, report inherited
+  alerts privately to the Kit maintainers, and verify the upstream fix after upgrading.
+
 ### Example App
 
 - The command palette reuses downloaded notes while it stays open. Reopening it or changing

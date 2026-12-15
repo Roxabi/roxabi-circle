@@ -271,7 +271,7 @@ function callers() {
     ['deletion without its newline', loadFailure, deletion().slice(0, -1), both, null],
     ['null object from a named source', loadFailure, update('0'.repeat(40)), both, null],
     ['deletion with tab separators', loadFailure, deletion().replaceAll(' ', '\t'), both, null],
-    ['deletion with a carriage return', loadFailure, deletion().replace('\n', '\r\n'), both, null],
+    ['deletion with a carriage return', loadFailure, `${deletion().slice(0, -1)}\r\n`, both, null],
     ['source with spaces', loadFailure, update(checkout, ':/fixture checkout'), both, null],
     ['another commit, no decision', loadFailure, update(older), null, null],
     ['another commit, decision to run', run, update(older), null, null],

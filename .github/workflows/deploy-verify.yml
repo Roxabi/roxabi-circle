@@ -17,19 +17,20 @@ name: Deploy verify
 # never restored from a cache that unpromoted code may have written. On workflow_run this YAML is
 # the default branch's; a dispatch runs the YAML of the ref it selects. Read-only: no Cloudflare
 # credential, no App token, GITHUB_TOKEN limited to contents + actions read, the checkout keeps no
-# credential; nothing here can write to deploy/*. The Slack token never reaches the script: only
-# the posting step reads it, and hands it to curl on stdin. That step runs after the promoted code
-# in the same job, as the Deploy gate mints its App token after promote-deploy.ts: the token is
-# kept from untrusted input, not from promoted code, since whoever can get code promoted can
-# already read repository secrets from a push workflow.
+# credential; nothing here can write to deploy/*. The Slack token never reaches a job that runs
+# promoted code: the verify job passes the alert text as a same-run artifact and the marker name
+# as a job output. The alert job checks nothing out and runs no repository code; it checks
+# the marker name, reads the alert text as data and passes the token to curl on stdin.
 #
 # One alert per branch and SHA across automatic runs: after a successful post, a run started by
 # workflow_run uploads an artifact named after them, and a later run that finds one uploaded by
 # such a run, whose YAML is the default branch's, does not post again (retention 90 days). No
 # dispatch records a marker; an unpinned one honours those of automatic runs, a pinned one reads
-# none, posts whenever it fails and has its own concurrency group, so it never displaces the
-# verification of a promotion. Runs for one branch are serialized. No token, no Slack channel
-# variable or a Slack error: a warning, and the failed run stays the alert of last resort.
+# none, posts whenever it fails and never displaces the verification of a promotion.
+# The alert job rechecks the marker while holding the slot for that branch and SHA,
+# so a handoff made before a preceding job recorded the marker does not post again.
+# If the lookup is unavailable, a duplicate beats a miss. No token, no Slack channel variable
+# or a Slack error: a warning, and the failed run stays the alert of last resort.
 
 on:
   workflow_run:
@@ -132,6 +133,10 @@ jobs:
     concurrency:
       group: deploy-verify-${{ matrix.branch }}${{ inputs.expected_sha && '-pinned' || '' }}
       cancel-in-progress: false
+    # Each matrix leg publishes only its own output. Empty outputs are not sent by the runner.
+    outputs:
+      main_alert: ${{ matrix.branch == 'main' && steps.handoff.outcome == 'success' && steps.verify.outputs.marker || '' }}
+      staging_alert: ${{ matrix.branch == 'staging' && steps.handoff.outcome == 'success' && steps.verify.outputs.marker || '' }}
     env:
       SOURCE_BRANCH: ${{ matrix.branch }}
     steps:
@@ -198,13 +203,101 @@ jobs:
           ALERT_FILE: ${{ runner.temp }}/deploy-verify-alert.txt
         run: bun --no-env-file --config=config/kit/bunfig.gates.toml scripts/kit/deploy-verify.ts
 
+      # This job holds no Slack token: the alert job posts what it hands over.
+      - name: Hand the alert over
+        id: handoff
+        if: failure() && steps.verify.outputs.alert == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deploy-verify-handoff-${{ matrix.branch }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/deploy-verify-alert.txt
+          retention-days: 1
+          if-no-files-found: error
+
+  alert:
+    needs: [evaluated, verify]
+    if: >-
+      !cancelled() && needs.verify.result == 'failure' &&
+      (needs.verify.outputs.main_alert != '' || needs.verify.outputs.staging_alert != '')
+    name: alert deploy/${{ matrix.branch }}
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        branch: ${{ fromJSON(needs.evaluated.outputs.branches) }}
+    # A pending alert can be replaced only by another for the same branch and SHA.
+    # A pinned check posts independently and does not contend for that slot.
+    concurrency:
+      group: ${{ format('deploy-verify-post-{0}-{1}', matrix.branch, !inputs.expected_sha && needs.verify.outputs[format('{0}_alert', matrix.branch)] || github.run_id) }}
+      cancel-in-progress: false
+    env:
+      SOURCE_BRANCH: ${{ matrix.branch }}
+      MARKER: ${{ needs.verify.outputs[format('{0}_alert', matrix.branch)] }}
+    steps:
+      - name: Receive the alert of deploy/${{ matrix.branch }}
+        id: download
+        if: env.MARKER != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: deploy-verify-handoff-${{ matrix.branch }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/deploy-verify-handoff
+
+      # The handoff is data from a job that ran promoted code.
+      - name: Check the alert handed over
+        id: handoff
+        if: env.MARKER != ''
+        env:
+          ALERT_FILE: ${{ steps.download.outputs.download-path }}/deploy-verify-alert.txt
+        run: |
+          set -euo pipefail
+          if [[ ! -f "$ALERT_FILE" || -L "$ALERT_FILE" || ! "$MARKER" =~ ^deploy-verify-alert-${SOURCE_BRANCH}-[0-9a-f]{40}$ ]]; then
+            echo "::error title=Deploy verify::invalid alert handoff for deploy/${SOURCE_BRANCH}."
+            exit 1
+          fi
+          echo "alert=true" >>"$GITHUB_OUTPUT"
+
+      - name: Check for an earlier successful post
+        id: prior
+        if: steps.handoff.outputs.alert == 'true' && !inputs.expected_sha
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          deadline=$((SECONDS + 60))
+          lookup() {
+            local left=$((deadline - SECONDS))
+            (( left > 0 )) && timeout "${left}s" gh api "$1" 2>/dev/null
+          }
+          if ! ids="$(lookup "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=${MARKER}&per_page=100" \
+            | jq -r --arg name "$MARKER" '.artifacts[] | select(.name == $name and .expired == false)
+                | .workflow_run.id | numbers | select(. > 0 and . == floor)')"; then
+            echo "::warning title=Deploy verify::cannot read earlier alerts; posting anyway."
+            exit 0
+          fi
+          [[ -n "$ids" ]] || exit 0
+          if ! workflow="$(lookup "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            | jq -e '.workflow_id | numbers')"; then
+            echo "::warning title=Deploy verify::cannot identify this workflow; posting anyway."
+            exit 0
+          fi
+          while IFS= read -r run; do
+            if lookup "repos/${GITHUB_REPOSITORY}/actions/runs/${run}" \
+              | jq -e --argjson workflow "$workflow" \
+                '.workflow_id == $workflow and .event == "workflow_run"' >/dev/null; then
+              echo "posted=true" >>"$GITHUB_OUTPUT"
+              echo "::notice title=Deploy verify::this branch and SHA were already alerted."
+              break
+            fi
+          done <<<"$ids"
+
       - name: Post the Slack alert
         id: slack
-        if: failure() && steps.verify.outputs.alert == 'true'
+        if: steps.handoff.outputs.alert == 'true' && steps.prior.outputs.posted != 'true'
         env:
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_FLINT_BOT_TOKEN }}
           CHANNEL: ${{ vars.SLACK_CHANNEL_BUGS_ALERT }}
-          ALERT_FILE: ${{ runner.temp }}/deploy-verify-alert.txt
+          ALERT_FILE: ${{ steps.download.outputs.download-path }}/deploy-verify-alert.txt
         run: |
           set -euo pipefail
           if [ -z "${SLACK_BOT_TOKEN:-}" ] || [ -z "${CHANNEL:-}" ]; then
@@ -230,10 +323,10 @@ jobs:
 
       # Only a run whose YAML is the default branch's records a marker that later runs trust.
       - name: Record the alert for this branch and SHA
-        if: failure() && github.event_name == 'workflow_run' && steps.slack.outputs.posted == 'true'
+        if: github.event_name == 'workflow_run' && steps.slack.outputs.posted == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ steps.verify.outputs.marker }}
-          path: ${{ runner.temp }}/deploy-verify-alert.txt
+          name: ${{ env.MARKER }}
+          path: ${{ steps.download.outputs.download-path }}/deploy-verify-alert.txt
           retention-days: 90
           if-no-files-found: error

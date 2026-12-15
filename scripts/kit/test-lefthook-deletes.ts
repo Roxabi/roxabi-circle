@@ -222,10 +222,12 @@ async function interrupt(
     // The release is written in the same signal emit as the driver's handlers: the gate cannot
     // exit before the driver has taken the signal, whatever the load.
     const probe = join(temp, 'signal-release.ts')
+    writeFileSync(join(temp, 'signal-release.json'), JSON.stringify({ signal, release }))
     writeFileSync(
       probe,
-      `import { writeFileSync } from 'node:fs'
-process.on(${JSON.stringify(signal)}, () => writeFileSync(${JSON.stringify(release)}, ''))
+      `import { readFileSync, writeFileSync } from 'node:fs'
+const { signal, release } = JSON.parse(readFileSync(new URL('./signal-release.json', import.meta.url), 'utf8'))
+process.on(signal, () => writeFileSync(release, ''))
 `,
     )
     preload.push('--preload', probe)

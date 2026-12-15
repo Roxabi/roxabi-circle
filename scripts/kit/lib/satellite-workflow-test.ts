@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
-import { readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { data, Evaluator, Lexer, Parser } from '@actions/expressions'
+import { deployAlertCases } from './deploy-verify-alert-test'
 import { run, type SelfTestSuite, tempDir } from './self-test'
 
 type Context = { [name: string]: string | boolean | Context }
@@ -118,11 +119,12 @@ export async function verifyWorkflowCases(
   root: string,
   check: (name: string, body: () => void) => Promise<void>,
 ) {
-  type Step = { run?: string }
+  type Step = { id?: string; if?: string; run?: string; uses?: string }
   const { jobs } = workflow(root, 'deploy-verify') as {
     jobs: {
       evaluated: { steps: Step[] }
       verify: { if: string; strategy: { matrix: { branch: string } }; steps: Step[] }
+      alert: { concurrency: { group: string }; steps: Step[] }
     }
   }
   const tmp = tempDir('verify-workflow-')
@@ -130,9 +132,9 @@ export async function verifyWorkflowCases(
   const outputs = join(tmp, 'github-output')
   const sha = 'c'.repeat(40)
 
-  function runStep(job: keyof typeof jobs, env: Record<string, string> = {}) {
-    const script = jobs[job].steps[0].run
-    assert.ok(script, `${job} should start with the branch lookup`)
+  function runStep(job: keyof typeof jobs, env: Record<string, string> = {}, step = 0) {
+    const script = jobs[job].steps[step].run
+    assert.ok(script, `${job} step ${step} should run a script`)
     writeFileSync(log, '')
     writeFileSync(outputs, '')
     const r = run('bash', ['-e', '-o', 'pipefail', '-c', script], {
@@ -254,6 +256,30 @@ export async function verifyWorkflowCases(
       assert.equal(invalid.code, 1, invalid.stdout)
       assert.equal(invalid.outputs, '')
     })
+
+    await check('workflow: the alert job takes only a regular alert and its branch marker', () => {
+      const step = jobs.alert.steps.findIndex(({ id }) => id === 'handoff')
+      const file = join(tmp, 'alert.txt')
+      const link = join(tmp, 'alert-link')
+      const marker = `deploy-verify-alert-main-${sha}`
+      writeFileSync(file, 'fixture alert')
+      symlinkSync(file, link)
+      for (const [label, path, name, accepted] of [
+        ['missing alert', join(tmp, 'absent'), marker, false],
+        ['a valid alert', file, marker, true],
+        ['another branch', file, `deploy-verify-alert-staging-${sha}`, false],
+        ['a short SHA', file, marker.slice(0, -1), false],
+        ['a linked alert', link, marker, false],
+      ] as const) {
+        const r = runStep('alert', { ALERT_FILE: path, MARKER: name }, step)
+        assert.equal(r.code, accepted ? 0 : 1, `${label}: ${r.stdout}`)
+        assert.equal(r.outputs, accepted ? 'alert=true\n' : '', label)
+      }
+    })
+
+    await check('workflow: queued alerts re-check the marker before posting', () =>
+      deployAlertCases(jobs.alert.steps, jobs.alert.concurrency.group, workflowValue),
+    )
   } finally {
     rmSync(tmp, { recursive: true, force: true })
   }

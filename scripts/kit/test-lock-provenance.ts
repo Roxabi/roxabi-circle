@@ -181,7 +181,7 @@ try {
   verify('invalid lock', file('bun.lock', '{'), /bun\.lock cannot be read/)
   verify(
     'duplicate lock key',
-    file('bun.lock', base['bun.lock']!.replace('{', '{"lockfileVersion": 1,')),
+    file('bun.lock', `{"lockfileVersion": 1,${base['bun.lock']!.slice(1)}`),
     /duplicate decoded keys/,
   )
   verify(
@@ -207,7 +207,7 @@ try {
   )
   verify(
     'special property is still an unknown key',
-    file('bun.lock', base['bun.lock']!.replace('{', '{"__proto__": null,')),
+    file('bun.lock', `{"__proto__": null,${base['bun.lock']!.slice(1)}`),
     /unknown top-level key "__proto__"/,
   )
   verify(

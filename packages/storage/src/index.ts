@@ -52,7 +52,11 @@ function pushPathSegments(target: string[], part: string): void {
  * Used by {@link StorageClient} and prefix-required {@link createPresignedUrl}.
  */
 function normalizePrefix(prefix: string): string {
-  const trimmed = prefix.replace(/^\/+|\/+$/g, '')
+  let start = 0
+  let end = prefix.length
+  while (start < end && prefix.charCodeAt(start) === 47) start++
+  while (end > start && prefix.charCodeAt(end - 1) === 47) end--
+  const trimmed = prefix.slice(start, end)
   if (!trimmed) {
     throw new StorageError('PATH_TRAVERSAL', 'invalid base prefix')
   }

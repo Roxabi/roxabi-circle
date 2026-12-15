@@ -811,7 +811,7 @@ function selfTest() {
   for (const [kind, mutate] of Object.entries({
     cr: (text: string) => text.replaceAll('\n', '\r\n'),
     bom: (text: string) => `\xef\xbb\xbf${text}`,
-    comment: (text: string) => text.replace('{', '{\n  // comment'),
+    comment: (text: string) => `{\n  // comment${text.slice(1)}`,
     crdup: (text: string) => {
       const index = text.indexOf('"packages":')
       assert.ok(index > 0, 'canonical duplicate fixture: missing packages')
