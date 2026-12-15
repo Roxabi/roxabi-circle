@@ -12,13 +12,12 @@ name: Deploy verify
 # jobs ran) verifies the existing branches among deploy/main and deploy/staging. A gate run
 # with only skipped jobs verifies nothing. A branch already served passes on the first round.
 #
-# Trust: the same as the Deploy gate's. The script, its Bun version and the config come from a
-# checkout of the already-promoted deploy/<branch>, never from an untested tip; Bun is downloaded,
-# never restored from a cache that unpromoted code may have written. On workflow_run this YAML is
-# the default branch's; a dispatch runs the YAML of the ref it selects. Read-only: no Cloudflare
-# credential, no App token, GITHUB_TOKEN limited to contents + actions read, the checkout keeps no
-# credential; nothing here can write to deploy/*. The Slack token never reaches a job that runs
-# promoted code: the verify job passes the alert text and marker name as job outputs.
+# Trust: the verifier and Bun version come from the default-branch workflow's immutable revision.
+# The workflow refuses a dispatch on another ref. The resolved deploy/<branch> SHA supplies only
+# the JSON config; expected_sha changes only the tag to expect. Bun is downloaded without a cache.
+# Read-only: no Cloudflare credential, no App token, GITHUB_TOKEN limited to contents + actions read,
+# and the checkout keeps no credential; nothing here can write to deploy/*. The verify job never
+# holds the Slack token: it passes the alert text and marker name as job outputs.
 # Each branch runs a separate copy of the reusable workflow.
 # The alert job checks nothing out and runs no repository code; it checks
 # the marker name, reads the alert text as data and passes the token to curl on stdin.
@@ -68,12 +67,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           GATE_RUN_ID: ${{ github.event.workflow_run.id }}
           GATE_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           DISPATCH_BRANCH: ${{ inputs.branch || 'main' }}
         run: |
           set -euo pipefail
           if [ "$EVENT_NAME" = workflow_dispatch ]; then
+            if [[ -z "$DEFAULT_BRANCH" || "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]]; then
+              echo "::error title=Deploy verify::dispatch this workflow from the default branch; use the branch input to choose the target."
+              exit 1
+            fi
             case "$DISPATCH_BRANCH" in
               main|staging) candidates=("$DISPATCH_BRANCH") ;;
               *) echo "::error title=Deploy verify::expected dispatch branch main or staging"; exit 1 ;;

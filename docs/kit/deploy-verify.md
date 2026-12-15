@@ -112,8 +112,9 @@ with that staged ID and complete the post-deploy check above before moving on.
 
 ## Configuration
 
-`config/product/deploy-verify.json` is Product-owned. The workflow reads it from the checkout of
-`deploy/<branch>`, so a change applies once the Deploy gate promotes it.
+`config/product/deploy-verify.json` is Product-owned. The verifier reads the regular JSON file
+at the exact commit resolved for `deploy/<branch>`, so a change applies once that branch is
+promoted. A verification of `main` and one of `staging` can read different configs.
 
 ```json
 {
@@ -134,7 +135,11 @@ with that staged ID and complete the post-deploy check above before moving on.
 - Any other key, and any other problem, refuses the run with every finding listed.
 - A branch absent from `targets` gets a notice and is not verified.
 
-Without the file, the run posts a notice and verifies nothing.
+Without the file, the run posts a notice and verifies nothing. An unreadable or invalid file
+fails verification; neither case falls back to the workflow checkout. Keep config changes
+compatible while the branches are on different Kit revisions: a newly installed verifier must
+still accept both promoted configs, and an older verifier must accept configs promoted before
+the verifier is upgraded.
 
 ## When it runs
 
@@ -146,9 +151,10 @@ Without the file, the run posts a notice and verifies nothing.
   completion, verifies nothing. An empty list, a read error or a read past 60 seconds still checks
   for existing branches.
   This YAML is the default branch's.
-- **By hand.** `workflow_dispatch` verifies one branch with the YAML of the ref it selects: select
-  the default branch. The optional `expected_sha` input pins the commit to expect instead of the
-  `deploy/<branch>` tip, for a test or after a break-glass push.
+- **By hand.** Select the default branch for `workflow_dispatch`; this workflow refuses any
+  other ref. Use the `branch` input to choose `main` or `staging`. The optional `expected_sha`
+  pins only the tag to expect, for a test or after a break-glass push. The config still comes
+  from the resolved `deploy/<branch>` commit.
 - Runs for one branch are serialized. A running one is never cancelled; a newer queued run
   replaces an older queued one, and each run resolves `deploy/<branch>` when it starts. A pinned
   run has its own queue: it never replaces the verification of a promotion.
@@ -158,8 +164,8 @@ Without the file, the run posts a notice and verifies nothing.
 The slim preflight checks which branches exist before allocating verification runners. HTTP 404
 means the branch is absent; any other read failure stops the workflow. With no selected branches,
 no verification runner starts. Each allocated job re-resolves its branch tip inside its
-concurrency group, checks out that commit and runs `scripts/kit/deploy-verify.ts` from it. A branch
-that disappears before the second lookup gets a notice.
+concurrency group and reads only the config from that commit. It runs `scripts/kit/deploy-verify.ts`
+from the workflow revision. A branch that disappears before the second lookup gets a notice.
 
 - Each round requests every target. The run succeeds when one round sees every target serve the
   expected SHA; a target that served it and then regressed does not count.
@@ -206,21 +212,19 @@ to the Deploy verify run and, when there is one, the Deploy gate run.
   handoff skips posting if the preceding job recorded the alert.
 - A missing secret or variable, or a Slack error, gives a warning; the failed run remains the
   alert.
-- An invalid config fails the run without a Slack alert.
+- An unreadable or invalid config fails the run without a Slack alert.
 
 ## Trust
 
-- The script, its Bun version and the config come from the already-promoted `deploy/<branch>`,
-  never from an untested tip. Bun is downloaded on each run, never restored from a cache that
-  unpromoted code may have written.
-- On `workflow_run`, the workflow YAML is the default branch's, as for the gate; a dispatch runs
-  the YAML of the selected ref.
+- The default-branch workflow pins the verifier and its Bun version to its own immutable
+  revision (`github.workflow_sha`) on both triggers. Bun is downloaded without a cache.
+  The deployed commit supplies only the validated JSON; no code from it is checked out or run.
 - The workflow holds no Cloudflare credential and no App token. `GITHUB_TOKEN` has `contents: read`
   and `actions: read`, and the checkout keeps no credential: nothing in it can write to `deploy/*`.
-- The Slack token never reaches a job that runs promoted code. The verifier sends bounded alert
-  text and the marker name as job outputs; no download is needed before posting. The alert job
-  checks nothing out and runs no repository code. It checks the marker against its branch and
-  a 40-character SHA, reads the alert text as data, and passes the token to `curl` on stdin.
+- The verifier never receives the Slack token. It sends bounded alert text and the marker name
+  as job outputs; no download is needed before posting. The alert job checks nothing out and
+  runs no repository code. It checks the branch and 40-character SHA in the marker, reads
+  the alert text as data, and passes the token to `curl` on stdin.
 - Health answers, the config and API answers are untrusted. Log lines are made inert as workflow
   commands, annotations carry no value read from them, and the alert text escapes them.
 - The dispatch branch input selects a fixed matrix value and is never interpolated into a script;
@@ -262,8 +266,8 @@ The default is 20 minutes from promotion to alert, including build queue time. T
   runners, without credentials.
 - **`deploy-verify.json` is invalid** — every finding is logged; fix the file on `main` or
   `staging` and let the gate promote it.
-- **`Deploy verify missing on deploy/<branch>`** — the config was promoted before the kit upgrade
-  that ships the script. Promote that upgrade.
+- **`deploy-verify.json` is not readable** — check that the resolved commit contains a regular
+  UTF-8 file of up to 64 KiB and that GitHub can read its objects. A failed read is not an opt-out.
 - **`no Slack alert`** — the secret or the variable is missing, or Slack refused the post. The
   warning names the Slack error.
 
@@ -287,7 +291,8 @@ The default is 20 minutes from promotion to alert, including build queue time. T
   round, not served by the deadline, a decisive sample at or after it, recovery, superseded,
   pinned SHA), the earlier-alert lookup budget, the alert text and the CLI with stubbed `gh` and
   `curl` (no config, no target, invalid config, success, a bracketed URL, one alert, no second
-  alert, markers of other origins, refusals, inert output).
+  alert, markers of other origins, refusals, inert output). Workflow fixtures also cover independent
+  branch inputs, workflow and deploy SHA selection, and notification retry and deduplication.
 - `bun run test:cf-builds`: `api-deploy.ts` deploys with `--tag` and the tested commit, and
   the SHA guard refuses a missing, malformed or different CI SHA and a dirty laptop
   worktree, also with the HEAD SHA given or untracked files hidden from `git status`.

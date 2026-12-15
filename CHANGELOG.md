@@ -9,8 +9,10 @@ New entries go under `Unreleased`. A release moves them under a `<component>/vX.
 - Root coverage rebalances ordinary groups using recent Kit workspace timings. The full Kit
   bar uses three groups instead of two. Product Apps, partitions and omissions determine the
   inherited job count. The five-minute timeout, coverage floors and required receipts are unchanged.
-- Deploy verify sends Slack notifications from a separate job and checks for a prior successful
-  post before sending a queued alert for the same branch and revision.
+- Deploy verify runs the verifier and Bun from the default-branch workflow revision and reads
+  only the JSON config from the deployed commit. Select the default branch for manual runs,
+  then choose `main` or `staging` as the target. Each branch notifies Slack independently and
+  checks for a prior successful post before sending a queued alert for the same revision.
 
 ### Documentation
 

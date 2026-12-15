@@ -29,6 +29,7 @@ import {
   type VerifyIo,
   verify,
 } from './lib/deploy-verify'
+import { configFixture, verifyConfigCliCases } from './lib/deploy-verify-config-test'
 import { verifyWorkflowCases } from './lib/satellite-workflow-test'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
@@ -412,6 +413,12 @@ writeFileSync(
   `#!/usr/bin/env bash
 printf '%s\\n' "$*" >>"$STUB_LOG"
 case "$*" in
+  "api repos/example/product/git/"*)
+    [ "$2" != "\${STUB_FAIL:-}" ] || { echo "HTTP \${STUB_FAIL_STATUS:-404}" >&2; exit 1; }
+    case "$2" in
+      */commits/*) printf '%s' "$STUB_COMMIT" ;; */trees/1111111111111111111111111111111111111111) printf '%s' "$STUB_ROOT" ;;
+      */trees/2222222222222222222222222222222222222222) printf '%s' "$STUB_CONFIG_TREE" ;; */trees/3333333333333333333333333333333333333333) printf '%s' "$STUB_PRODUCT_TREE" ;;
+      */blobs/4444444444444444444444444444444444444444) printf '%s' "$STUB_BLOB" ;; *) echo "HTTP 404" >&2; exit 1 ;; esac ;;
   "api repos/example/product/branches/deploy%2Fmain") printf '{"commit":{"sha":"%s"}}' "$STUB_TIP" ;;
   "api repos/example/product/activity?ref=refs/heads/deploy/main&per_page=1") printf '%s' "$STUB_ACTIVITY" ;;
   "api repos/example/product/actions/artifacts?name=deploy-verify-"*"-main-"*"&per_page=100")
@@ -425,22 +432,16 @@ case "$*" in
 esac
 `,
 )
-// Workflow runs as the API reports them: this Deploy verify run (42) and an earlier one (40), both
-// started by workflow_run; each other run differs from them in one field only.
 const deployVerifyRun = { workflow_id: 7, event: 'workflow_run' }
 const runs: Record<string, unknown> = {
   42: deployVerifyRun,
   40: deployVerifyRun,
-  // Another workflow of the repository, started the same way.
   39: { ...deployVerifyRun, workflow_id: 9 },
-  // This workflow dispatched by hand, from any ref and so with any YAML.
   38: { ...deployVerifyRun, event: 'workflow_dispatch' },
-  // This workflow run for a pull request, fork included.
   37: { ...deployVerifyRun, event: 'pull_request' },
 }
 for (const [id, run] of Object.entries(runs))
   writeFileSync(join(RUNS, `${id}.json`), JSON.stringify(run))
-// curl: the answer for the --url value, from files named by its md5; the argv is logged.
 writeFileSync(
   join(BIN, 'curl'),
   `#!/usr/bin/env bash
@@ -479,12 +480,9 @@ type Run = {
 }
 function runCli(config: unknown, env: Record<string, string> = {}): Run {
   const work = mkdtempSync(join(TMP, 'work-'))
-  if (config !== undefined) {
+  if (env.STUB_LOCAL_CONFIG) {
     mkdirSync(join(work, 'config/product'), { recursive: true })
-    writeFileSync(
-      join(work, 'config/product/deploy-verify.json'),
-      typeof config === 'string' ? config : JSON.stringify(config),
-    )
+    writeFileSync(join(work, 'config/product/deploy-verify.json'), env.STUB_LOCAL_CONFIG)
   }
   const log = join(work, 'calls.log')
   const outputs = join(work, 'github-output')
@@ -506,6 +504,7 @@ function runCli(config: unknown, env: Record<string, string> = {}): Run {
       DEPLOY_SHA: SHA,
       ALERT_FILE: alertFile,
       GITHUB_OUTPUT: outputs,
+      ...configFixture(config, env.DEPLOY_SHA ?? SHA),
       STUB_LOG: log,
       STUB_HEALTH: HEALTH,
       STUB_RUNS: RUNS,
@@ -526,7 +525,6 @@ function runCli(config: unknown, env: Record<string, string> = {}): Run {
 }
 const config = { targets: { main: [API, WEB] } }
 const marker = markerName('main', SHA)
-/** The artifact list for `name`, each entry uploaded by the given run. */
 function artifactsOf(name: string, ...from: Array<{ run: number; expired?: boolean }>): string {
   const artifacts = from.map(({ run, expired }) => ({
     name,
@@ -536,19 +534,20 @@ function artifactsOf(name: string, ...from: Array<{ run: number; expired?: boole
   return JSON.stringify({ total_count: artifacts.length, artifacts })
 }
 
-await check('CLI: no config — a notice, nothing verified, no request', () => {
+await check('CLI: no config — a notice and no health request', () => {
   const r = runCli(undefined)
   assert.equal(r.code, 0, r.stderr)
   assert.ok(r.stdout.includes('::notice title=Deploy verify: no config::deploy/main has no'))
   assert.equal(r.outputs, 'verdict=no-config\nalert=false\n')
-  assert.equal(r.calls, '')
+  assert.match(r.calls, /git\/commits\//)
+  assert.doesNotMatch(r.calls, /curl /)
 })
 
 await check('CLI: a config without this branch verifies nothing', () => {
   const r = runCli({ targets: { staging: [API] } })
   assert.equal(r.code, 0, r.stderr)
   assert.equal(r.outputs, 'verdict=no-targets\nalert=false\n')
-  assert.equal(r.calls, '')
+  assert.doesNotMatch(r.calls, /curl /)
 })
 
 await check('CLI: an invalid config is refused with every finding, and alerts nobody', () => {
@@ -558,7 +557,7 @@ await check('CLI: an invalid config is refused with every finding, and alerts no
   assert.ok(r.stderr.includes('targets.main[0] is not https'))
   assert.ok(r.stderr.includes('REFUSED'))
   assert.equal(r.outputs, '')
-  assert.equal(r.calls, '')
+  assert.doesNotMatch(r.calls, /curl /)
   assert.equal(runCli('{"targets":', {}).code, 1)
 })
 
@@ -614,20 +613,17 @@ await check('CLI: another run for the same branch and SHA does not alert again',
   assert.equal(r.outputs, `verdict=unserved\nalert=false\nmarker=${marker}\n`)
   assert.equal(r.alert, null)
   assert.ok(r.stdout.includes('was already alerted'))
-  // An expired marker no longer counts; an unreadable one alerts rather than stay silent.
   const expired = artifactsOf(marker, { run: 40, expired: true })
   assert.ok(runCli(config, { STUB_ARTIFACTS: expired }).outputs.includes('alert=true'))
   assert.ok(runCli(config, { STUB_ARTIFACTS_FAIL: '1' }).outputs.includes('alert=true'))
 })
 
 await check('CLI: a marker that Deploy verify did not record does not silence the alert', () => {
-  // Another workflow, a dispatch, a pull request, a run that cannot be read (404).
   for (const run of [39, 38, 37, 99]) {
     const r = runCli(config, { STUB_ARTIFACTS: artifactsOf(marker, { run }) })
     assert.equal(r.code, 1)
     assert.ok(r.outputs.includes('alert=true'), `run ${run}`)
   }
-  // A trusted marker after untrusted or unreadable ones still counts.
   const mixed = artifactsOf(marker, { run: 39 }, { run: 99 }, { run: 40 })
   assert.ok(runCli(config, { STUB_ARTIFACTS: mixed }).outputs.includes('alert=false'))
 })
@@ -657,7 +653,7 @@ await check('CLI: a pinned SHA is verified as given, without the branch or its a
   const r = runCli(config, { EXPECTED_SHA: NEXT })
   assert.equal(r.code, 0, r.stderr)
   assert.equal(r.outputs, 'verdict=served\nalert=false\n')
-  assert.doesNotMatch(r.calls, /^api /m)
+  assert.doesNotMatch(r.calls, /branches\/|activity\?|actions\/|git\/commits\/c{40}/)
 })
 
 await check('CLI: bad inputs are refused before any request', () => {
@@ -687,5 +683,7 @@ await check('CLI: health content cannot form a workflow command or a Slack menti
   assert.ok(r.alert?.includes('&lt;!channel&gt;'))
   assert.ok(!r.alert?.includes('<!channel>'))
 })
+
+await verifyConfigCliCases(check, runCli, health, { SHA, NEXT, API, WEB })
 
 console.log(`deploy-verify: ${passed} checks OK`)

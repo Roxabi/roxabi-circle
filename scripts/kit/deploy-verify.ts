@@ -14,19 +14,18 @@
  * alerted; a pinned check reads no marker. The workflow posts the alert, then, on `workflow_run`
  * only, uploads that marker; this script never holds the Slack token.
  *
- * Trust: the workflow runs this from a checkout of `deploy/<branch>` at the verified SHA, so the
- * code, the config and the Bun runtime are that reviewed, green revision. Health answers, the config
- * and API answers are untrusted: log lines are rendered command-inert, annotation messages carry no
- * value read from them, and the alert text escapes them.
+ * Trust: the workflow runs trusted default-branch code; only Product JSON is read from the resolved
+ * deployment commit. Health answers, the config and API answers are untrusted: log lines are
+ * rendered command-inert, annotations carry no value read from them, and the alert text escapes them.
  * Env:   GITHUB_REPOSITORY · SOURCE_BRANCH (`main` | `staging`) · DEPLOY_SHA (deploy/<branch> as
- *        checked out) · EXPECTED_SHA (optional: verify this SHA, without following the branch) ·
+ *        resolved) · EXPECTED_SHA (optional: verify this SHA, without following the branch) ·
  *        GATE_RUN_ID (optional) · GITHUB_SERVER_URL · GITHUB_RUN_ID · ALERT_FILE · GITHUB_OUTPUT ·
  *        GH_TOKEN (contents: read, actions: read) for `gh api`
  * Exit:  0 — served, superseded, or nothing to verify; 1 — not served by the deadline, or refused
  *        (bad input or config).
  */
 import { execFile } from 'node:child_process'
-import { appendFileSync, lstatSync, readFileSync, type Stats, writeFileSync } from 'node:fs'
+import { appendFileSync, writeFileSync } from 'node:fs'
 import {
   type AlertContext,
   alertText,
@@ -43,9 +42,9 @@ import {
   type VerifyIo,
   verify,
 } from './lib/deploy-verify'
+import { readDeployConfig } from './lib/deploy-verify-config'
 import { commandInert } from './lib/workflow-log'
 
-const MAX_CONFIG_BYTES = 64 * 1024
 const MAX_BODY_BYTES = 64 * 1024
 /** Budget of the earlier-alert lookup: past it the run alerts, well inside the job time limit. */
 const DEDUP_MS = 60_000
@@ -292,20 +291,6 @@ async function alreadyAlerted(
   }
 }
 
-function readConfigText(): string | null {
-  let stat: Stats
-  try {
-    stat = lstatSync(CONFIG_PATH)
-  } catch (error) {
-    if (field(error, 'code') === 'ENOENT') return null
-    refuse(`${CONFIG_PATH} is not readable`)
-  }
-  if (!stat.isFile()) refuse(`${CONFIG_PATH} is not a regular file`)
-  if (stat.size > MAX_CONFIG_BYTES)
-    refuse(`${CONFIG_PATH} is larger than ${MAX_CONFIG_BYTES} bytes`)
-  return readFileSync(CONFIG_PATH, 'utf8')
-}
-
 /** Annotates an unserved verification, then hands the alert to the workflow unless already posted. */
 async function reportUnserved(context: AlertContext, inputs: Inputs): Promise<never> {
   const { repository, branch, expected, last } = context
@@ -332,7 +317,12 @@ async function reportUnserved(context: AlertContext, inputs: Inputs): Promise<ne
 async function main(): Promise<void> {
   const inputs = readInputs()
   const { repo, branch } = inputs
-  const text = readConfigText()
+  let text: string | null
+  try {
+    text = await readDeployConfig(repo, inputs.deploySha, ghJson)
+  } catch {
+    refuse(`${CONFIG_PATH} at ${inputs.deploySha} (deploy/${branch}) is not readable`)
+  }
   if (text === null) {
     annotate(
       'notice',
