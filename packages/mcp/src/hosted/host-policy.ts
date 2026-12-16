@@ -93,7 +93,8 @@ export function isReservedPath(pathname: string): boolean {
   } catch {
     return true
   }
-  path = path.replace(/\/{2,}/g, '/').replace(/\/+$/, '')
+  path = path.replace(/\/{2,}/g, '/')
+  if (path.endsWith('/')) path = path.slice(0, -1)
   return (
     path.startsWith(MCP_PATH) || RESERVED_EXACT.has(path) || path.startsWith('/.well-known/oauth-')
   )

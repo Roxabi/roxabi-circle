@@ -4195,7 +4195,6 @@ function depsFixture(directory: string) {
     await fake.writer.rest.issues.removeLabel({ ...repo, issue_number: 7, name: 'deps-automerge' })
     const snapshot = { ...depsSnapshot, previous: withdrawal.id }
     steps.cfg = { outputs: { enabled: 'true' } }
-    steps.checkout = { outputs: { commit: BASE_A } }
     steps.capture = { outputs: { snapshot: JSON.stringify(snapshot) } }
     return snapshot
   }
@@ -4216,7 +4215,6 @@ function depsFixture(directory: string) {
     const cfg = await script(externalStep('capture', 'cfg'), 'cfg', { ...context, steps }, {})
     steps.cfg = { outputs: outputsFrom(path('cfg')) }
     assert.deepEqual(cfg.outputs, { enabled: 'true' })
-    steps.checkout = { outputs: { commit: BASE_A } }
     const step = externalStep('capture', 'capture')
     assert.equal(guardOpen(step.if, { steps }), true)
     const output = await script(step, 'capture', { ...context, steps }, event)
@@ -4258,7 +4256,11 @@ function depsFixture(directory: string) {
   }
   function guard(child: Parameters<typeof runGuard>[4]) {
     const step = externalStep('evaluate', 'guard')
-    const context = { vars, needs: needs('evaluate'), github: { repository: 'kit/fixture' } }
+    const context = {
+      vars,
+      needs: needs('evaluate'),
+      github: { repository: 'kit/fixture', sha: BASE_A },
+    }
     assert.equal(guardOpen(jobs.evaluate.if, context), true)
     assertTrustedCheckout(jobs.evaluate, context, BASE_A)
     const credential = fixtureCredential(DEPS_WORKFLOW, 'evaluate', 'guard', 'guard')
@@ -4277,7 +4279,7 @@ function depsFixture(directory: string) {
     const context = {
       needs: dependencies,
       steps,
-      github: { event: depsCompletionEvent() },
+      github: { event: depsCompletionEvent(), sha: BASE_A },
     }
     assert.equal(guardOpen(jobs.publish.if, context), true)
     assert.equal(guardOpen(jobs.publish.if, context, true), false)

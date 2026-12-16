@@ -20,7 +20,7 @@ const INTRO = /^(?:Bumps |Updates the requirements on |Removes )/
 const DEPENDENCY_INTRO = /^(?:Updates|Removes) `[^`]+`(?: |$)/
 const BODY_BOUNDARY =
   /^ {0,3}(?:(?:#{1,6}\s+)?(?:release notes|change\s?log|commits)\b|[-*+]\s*\[(?:release notes|change\s?log|commits)\])/i
-const BLOCK = /<!--|-->|<\/?(details|blockquote|pre)\b[^>]*>/gi
+const BLOCK = /<!--|--!?>|<\/?(details|blockquote|pre)\b[^>]*>/gi
 const BLOCK_LINE = /^ {0,3}<|<!--/
 const QUOTED_OR_INDENTED = /^ {0,3}(?:>| {4}|\t)/
 const FENCE = /^ {0,3}(`{3,}|~{3,})/
@@ -85,7 +85,7 @@ function updateTag(blocks: string[], token: string, name: string) {
 function updateBlocks(line: string, blocks: string[]) {
   for (const [token, tag] of line.matchAll(BLOCK)) {
     if (blocks.at(-1) === 'comment') {
-      if (token === '-->') blocks.pop()
+      if (token === '-->' || token === '--!>') blocks.pop()
     } else if (token === '<!--') {
       blocks.push('comment')
     } else if (tag) updateTag(blocks, token, tag.toLowerCase())
