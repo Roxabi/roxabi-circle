@@ -24,6 +24,13 @@ const WHEN: Record<DigestBucket, string> = {
   other: 'ça colle au cercle IA/OSS et ça décolle cette semaine',
 }
 
+function escapeDigestText(text: string): string {
+  // Keep metadata inline, and escape list markers only at the start of a line.
+  return text
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/(^\d+)([.)])(?= )|(^[+-](?= )|[\\`*_~|[\]()<>#])/g, '$1\\$2$3')
+}
+
 export function formatDigestMessage(repos: DigestRepo[], dateLabel: string): string {
   const lines = [
     `## GitHub qui décolle — ${dateLabel}`,
@@ -33,11 +40,15 @@ export function formatDigestMessage(repos: DigestRepo[], dateLabel: string): str
   ]
   for (const r of repos) {
     const pente = formatPente(r)
-    const why = clip(r.desc || r.readmeExcerpt, 180)
-    const context = [r.lang, r.ageDays < 120 ? `${r.ageDays} j` : null, `${fmtStars(r.stars)} ★`]
+    const why = escapeDigestText(clip(r.desc || r.readmeExcerpt, 180))
+    const context = [
+      r.lang ? escapeDigestText(r.lang) : null,
+      r.ageDays < 120 ? `${r.ageDays} j` : null,
+      `${fmtStars(r.stars)} ★`,
+    ]
       .filter(Boolean)
       .join(' · ')
-    lines.push(`**${bucketLabel(r.bucket)}** · **${r.full}** · ${pente}`)
+    lines.push(`**${bucketLabel(r.bucket)}** · **${escapeDigestText(r.full)}** · ${pente}`)
     lines.push(`<${r.url}>`)
     lines.push(`${why} **Quand :** ${WHEN[r.bucket]}. **Contexte :** ${context}.`)
     lines.push('')
