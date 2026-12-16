@@ -153,7 +153,7 @@ export function createNpmRegistry(options: Options = {}): Registry {
   function packument(name: string): Promise<Packument | undefined> {
     let p = packuments.get(name)
     if (!p) {
-      p = request(`${baseUrl}/${name.replace('/', '%2F')}`).then(
+      p = request(`${baseUrl}/${name.replaceAll('/', '%2F')}`).then(
         (r) => r?.json() as Promise<Packument>,
       )
       packuments.set(name, p)

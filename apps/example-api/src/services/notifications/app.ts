@@ -30,25 +30,31 @@ export function createAppNotificationPersistencePorts(db: KitDb): NotificationPe
       const active = organization?.status === 'active'
       const roles = new Map<string, Promise<boolean>>()
       const facts = new Map<string, AccessFacts>()
+      const memberships = new Map(
+        (await orgs.listMembershipRoles(db, orgId, userIds)).map(({ userId, role }) => [
+          userId,
+          role,
+        ]),
+      )
       for (const userId of userIds) {
-        const membership = await orgs.findMembership(db, orgId, userId)
+        const role = memberships.get(userId)
         let readable = !moduleId
-        if (active && membership && moduleId) {
-          let result = roles.get(membership.role)
+        if (active && role !== undefined && moduleId) {
+          let result = roles.get(role)
           if (!result) {
             result = resolveModuleAccess(db, {
               organizationId: orgId,
-              roleKey: membership.role,
+              roleKey: role,
               moduleId,
               op: 'read',
             })
-            roles.set(membership.role, result)
+            roles.set(role, result)
           }
           readable = await result
         }
         facts.set(userId, {
           organizationActive: active,
-          member: Boolean(membership),
+          member: role !== undefined,
           moduleReadable: readable,
         })
       }

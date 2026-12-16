@@ -1,6 +1,8 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
+    "rootDir": "../..",
+    "allowImportingTsExtensions": true,
     // Web Vitest test project: retain Vite env and Node typings used by the runner.
     "types": ["vite/client", "node"]
   },

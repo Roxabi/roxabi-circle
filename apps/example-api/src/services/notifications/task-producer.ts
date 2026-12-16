@@ -1,4 +1,4 @@
-import { findMembership } from '@kit/auth/repos/orgs'
+import { listMembershipRoles } from '@kit/auth/repos/orgs'
 import { AppError } from '@kit/core'
 import { canViewTask, isTerminalStage, type TaskMutationEvent } from '@kit/tasks'
 import * as tasksRepo from '@kit/tasks/repos'
@@ -44,14 +44,17 @@ export async function notifyTaskMutation(
     const added = [...new Set(event.assignees?.added ?? [])].filter((id) =>
       current.assigned.has(id),
     )
+    const roles = new Map(
+      (await listMembershipRoles(db, orgId, added)).map(({ userId, role }) => [userId, role]),
+    )
     const recipients: string[] = []
     for (const userId of added) {
-      const member = await findMembership(db, orgId, userId)
+      const role = roles.get(userId)
       if (
-        member &&
+        role !== undefined &&
         canViewTask(
           { visibility: current.task.visibility as 'internal' | 'shared' },
-          resolveAudience({ orgRole: member.role }),
+          resolveAudience({ orgRole: role }),
         )
       )
         recipients.push(userId)

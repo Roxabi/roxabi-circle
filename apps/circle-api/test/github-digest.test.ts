@@ -236,9 +236,44 @@ describe('formatDigestMessage', () => {
     expect(body).toContain('GitHub qui décolle —')
     expect(body).toContain('<https://github.com/chaitanyagiri/munder-difflin>')
     expect(body).not.toMatch(/(?<!<)https:\/\/github.com\/chaitanyagiri/)
-    expect(body).toMatch(/Quand/)
-    expect(body).toMatch(/Contexte/)
+    expect(body).toContain('local multi-agent harness wrapping Claude Code / Codex **Quand :**')
+    expect(body).toContain('**Contexte :** TypeScript · 80 j · 2k ★.')
     expect(body.length).toBeLessThanOrEqual(2000)
+  })
+
+  it('decodes trending HTML once and escapes displayed metadata without changing the repo URL', () => {
+    const [hit] = parseTrendingHtml(
+      `<article class="Box-row">
+        <h2><a href="/example/sample_repo">example / sample_repo</a></h2>
+        <p class="col-9">C++ &amp; Python, *notes* [alpha] &lt;draft&gt; &amp;lt; dev&#39;s \\ paths &copy;.</p>
+        <span itemprop="programmingLanguage">C++ [preview]</span>
+      </article>`,
+      'daily',
+    )
+    if (!hit) throw new Error('Expected the sample trending repository')
+    expect(hit.desc).toBe("C++ & Python, *notes* [alpha] <draft> &lt; dev's \\ paths &copy;.")
+    const body = formatDigestMessage([repo({ ...hit, bucket: 'other' })], '22 août 2026')
+    expect(body).toContain(String.raw`**OSS** · **example/sample\_repo** ·`)
+    expect(body).toContain('\n<https://github.com/example/sample_repo>\n')
+    expect(body).toContain(
+      String.raw`C++ & Python, \*notes\* \[alpha\] \<draft\> &lt; dev's \\ paths &copy;. **Quand :**`,
+    )
+    expect(body).toContain(String.raw`**Contexte :** C++ \[preview\] · 80 j · 2k ★.`)
+  })
+
+  it('renders README fallback punctuation as text, not a list or quote', () => {
+    const body = formatDigestMessage(
+      [
+        repo({
+          full: 'example/sample',
+          bucket: 'other',
+          desc: '',
+          readmeExcerpt: readmeExcerpt('1. Notes (draft) > recap'),
+        }),
+      ],
+      '22 août 2026',
+    )
+    expect(body).toContain(String.raw`1\. Notes \(draft\) \> recap **Quand :**`)
   })
 })
 

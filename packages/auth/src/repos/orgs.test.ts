@@ -9,6 +9,7 @@ import {
   insertOrganization,
   listAllOrgs,
   listMembers,
+  listMembershipRoles,
   listMembershipsForUser,
   listMembersInOrgs,
 } from './orgs'
@@ -115,5 +116,14 @@ describe('auth orgs repo', () => {
     ])
     expect(await filterMemberUserIds(db, 'org-b', ['user-1', 'user-2'])).toEqual(['user-2'])
     expect(await filterMemberUserIds(db, 'org-a', [...crowd, 'user-2'])).toHaveLength(90)
+    expect(await listMembershipRoles(db, 'org-a', [])).toEqual([])
+    const roles = await listMembershipRoles(db, 'org-a', [...crowd, 'user-2', 'nobody'])
+    expect(roles).toHaveLength(90)
+    expect(new Map(roles.map(({ userId, role }) => [userId, role]))).toEqual(
+      new Map(crowd.map((userId) => [userId, 'member'])),
+    )
+    expect(await listMembershipRoles(db, 'org-b', ['user-1', 'user-2'])).toEqual([
+      { userId: 'user-2', role: 'member' },
+    ])
   })
 })

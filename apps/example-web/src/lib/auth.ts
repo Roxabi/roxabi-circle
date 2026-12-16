@@ -132,9 +132,7 @@ export function useMe(opts?: { enabled?: boolean }) {
   })
 }
 
-/**
- * Drop every cached query after explicit sign-in, sign-up, or sign-out.
- */
+/** Drop all cached queries on explicit sign-in, sign-up or sign-out. */
 export function dropPrincipalCache(qc: QueryClient): void {
   const session = sessionChecks.get(qc)
   if (session) {
@@ -226,18 +224,20 @@ export function onSessionQuerySuccess(qc: QueryClient, query: SessionQuery): voi
   }
 }
 
-/** Unmount the current shell before discarding and rechecking its principal. */
 export function onSessionUnauthorized(
   qc: QueryClient,
   error: unknown,
   source?: SessionQuery,
 ): void {
-  if (!(error instanceof HttpError) || error.status !== 401) return
-  if (source && !isProtectedQuery(source.queryKey)) return
+  if (isUnauthorized(error)) recheckPrincipal(qc, source)
+}
+
+/** Unmount the current shell before discarding and rechecking its principal. */
+export function recheckPrincipal(qc: QueryClient, source?: SessionQuery): void {
   const session = sessionChecks.get(qc)
   if (session && session.phase !== 'idle') return
+  if (source && !isProtectedQuery(source.queryKey)) return
   if (source && session?.checkedHashes.has(source.queryHash)) return
-
   if (!setImpersonationFence(null)) invalidatePrincipalGeneration()
   // Route loaders must not use the previous principal while React commits the boundary.
   qc.getQueryCache().find({ queryKey: meQueryKey, exact: true })?.reset()

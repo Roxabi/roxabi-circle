@@ -1,6 +1,12 @@
 import type { ListPage } from '@kit/types'
-import { and, eq, sql } from 'drizzle-orm'
-import { kitNotificationDeliveries, kitNotificationOrganizationDeliveries } from '../drizzle-schema'
+import { and, eq, inArray, sql } from 'drizzle-orm'
+import * as z from 'zod'
+import { deliveryRefSchema } from '../delivery-ref'
+import {
+  kitNotificationDeliveries,
+  kitNotificationOrganizationDeliveries,
+  kitNotifications,
+} from '../drizzle-schema'
 import { encodeAdmissionCursor, parseAdmissionCursor } from './admission-cursor'
 import type {
   DeliveryAdmissionCandidate,
@@ -48,10 +54,40 @@ function receipt(
   }
 }
 
-export async function recordDeliveryAdmissionObservation(
-  db: Db,
-  input: RecordDeliveryAdmissionObservationInput,
-): Promise<DeliveryAdmissionWriteResult> {
+const stateQuery = deliveryRefSchema.omit({ id: true }).extend({
+  ids: z.array(deliveryRefSchema.shape.id).min(1).max(80),
+})
+
+/** Only the fields needed to check an owner, without loading Notification content. */
+export async function loadPendingAdmissionStates(db: Db, input: z.input<typeof stateQuery>) {
+  const { orgId, kind, ids } = parseRepositoryInput(stateQuery, input)
+  const t = kind === 'user' ? kitNotificationDeliveries : kitNotificationOrganizationDeliveries
+  const fields = {
+    id: t.id,
+    channel: t.channel,
+    workflowId: t.workflowId,
+    admissionStatus: t.admissionStatus,
+    admissionDeadlineAt: t.admissionDeadlineAt,
+  }
+  const scope = and(eq(t.orgId, orgId), eq(t.status, 'pending'), inArray(t.id, ids))
+  const rows =
+    kind === 'user'
+      ? await db
+          .select(fields)
+          .from(kitNotificationDeliveries)
+          .innerJoin(
+            kitNotifications,
+            and(
+              eq(kitNotificationDeliveries.notificationId, kitNotifications.id),
+              eq(kitNotificationDeliveries.orgId, kitNotifications.orgId),
+            ),
+          )
+          .where(scope)
+      : await db.select(fields).from(kitNotificationOrganizationDeliveries).where(scope)
+  return new Map(rows.map((row) => [row.id, row]))
+}
+
+function prepareObservation(db: Db, input: RecordDeliveryAdmissionObservationInput) {
   const { ref, workflowId, observedAt, observation } = parseRepositoryInput(
     observationInputSchema,
     input,
@@ -68,6 +104,42 @@ export async function recordDeliveryAdmissionObservation(
       ? sql`coalesce(${t.admittedAt}, ${observedAt})`
       : sql`${t.admittedAt}`
   const nextCheck = sql`case when ${t.lastAdmissionCheckAt} is null or ${t.lastAdmissionCheckAt} < ${observedAt} then ${observedAt} else ${t.lastAdmissionCheckAt} end`
+  const update = db
+    .update(t)
+    .set({
+      admissionStatus: nextStatus,
+      admittedAt: nextAdmitted,
+      lastAdmissionCheckAt: nextCheck,
+    })
+    .where(
+      and(
+        eq(t.orgId, ref.orgId),
+        eq(t.id, ref.id),
+        eq(t.workflowId, workflowId),
+        applicable,
+        sql`(${t.admissionStatus} is not (${nextStatus}) or ${t.admittedAt} is not (${nextAdmitted}) or ${t.lastAdmissionCheckAt} is not (${nextCheck}))`,
+      ),
+    )
+  return { ref, workflowId, t, update }
+}
+
+/** Positive handoff proofs need no projection receipt. Never replay a native create on failure. */
+export async function recordDeliveryAdmissionObservations(
+  db: Db,
+  inputs: readonly RecordDeliveryAdmissionObservationInput[],
+): Promise<void> {
+  if (!inputs.length) return
+  type Update = ReturnType<typeof prepareObservation>['update']
+  const statements: [Update, ...Update[]] = [prepareObservation(db, inputs[0]!).update]
+  for (let i = 1; i < inputs.length; i++) statements.push(prepareObservation(db, inputs[i]!).update)
+  await db.batch(statements)
+}
+
+export async function recordDeliveryAdmissionObservation(
+  db: Db,
+  input: RecordDeliveryAdmissionObservationInput,
+): Promise<DeliveryAdmissionWriteResult> {
+  const { ref, workflowId, t, update } = prepareObservation(db, input)
   const fields = {
     id: t.id,
     workflowId: t.workflowId,
@@ -80,23 +152,7 @@ export async function recordDeliveryAdmissionObservation(
     finishedAt: t.finishedAt,
   }
   const [changed, found] = await db.batch([
-    db
-      .update(t)
-      .set({
-        admissionStatus: nextStatus,
-        admittedAt: nextAdmitted,
-        lastAdmissionCheckAt: nextCheck,
-      })
-      .where(
-        and(
-          eq(t.orgId, ref.orgId),
-          eq(t.id, ref.id),
-          eq(t.workflowId, workflowId),
-          applicable,
-          sql`(${t.admissionStatus} is not (${nextStatus}) or ${t.admittedAt} is not (${nextAdmitted}) or ${t.lastAdmissionCheckAt} is not (${nextCheck}))`,
-        ),
-      )
-      .returning(fields),
+    update.returning(fields),
     db
       .select(fields)
       .from(t)

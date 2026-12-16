@@ -611,33 +611,44 @@ Do **not** commit live `product-*.yml` into the **kit** repo under `.github/work
 bun run kit-upgrade
 ```
 
-The script runs only in a clean product clone, refuses an in-progress merge, and never pushes:
+The script requires a clean Product clone, refuses an open merge, and never pushes:
 
-1. Fetch `upstream`, report a `packageManager` move, and stop before merging a new `actions/create-github-app-token` pin; exit if already current.
-2. Merge without committing, prune the omitted Kit Apps, restore the pre-merge root `LICENSE` presence and bytes, and record the incoming tip in the inheritance marker.
-3. Stage `bun.lock` and the inheritance marker, frozen-install (`--minimum-release-age 0`), then `lock-ranges:check` with `LOCK_RANGES_ROOT` unset and, with a declaration, `lock-provenance:check`; failure leaves the merge open. Ordinary-install-stable locks pass even if `--lockfile-only` would re-serialize.
-4. Commit as `chore(kit): merge Kit <12-char tip>`, refresh the Product Dependabot scan separately if needed, and run `zero-edit`, green or with exceptions refreshed deliberately.
+1. Fetch `upstream`; exit if current. Report a `packageManager` move and stop at a new App token pin.
+2. Open the merge, prune omitted Apps, restore the root `LICENSE`, and record the Kit tip.
+3. Stage `bun.lock` and the marker. Frozen-install (`--minimum-release-age 0`), unset
+   `LOCK_RANGES_ROOT` and run `lock-ranges:check`; run `lock-provenance:check` with an omission
+   declaration. Failure leaves the merge open. Ordinary-install-stable locks pass even if
+   `--lockfile-only` would re-serialize.
+4. Commit as `chore(kit): merge Kit <12-char tip>`, refresh the Product Dependabot scan separately
+   if needed, and run `zero-edit`, deliberately refreshing any exceptions that need it.
 
-With a declaration, the merge skips rename detection; a rename across an omitted prefix in the base-to-tip diff stops it.
-A collision with an ignored file stops before the merge; with ignored files present, that preview needs Git 2.38 or later.
-A `bun.lock` conflict resolves row by row only when no other conflict is left and the Product's lock pruned omitted-App rows; otherwise it stays manual.
+With omissions, the merge skips rename detection and stops if a rename crosses an omitted prefix.
+The ignored-file preview requires Git 2.38+ when ignored files exist and stops on a collision.
+Lock conflicts resolve row by row only if no other conflict remains and the Product lock pruned
+omitted-App rows; otherwise resolve by hand.
 
-For a token pin, conflict, lock-ranges resume, or independent-lineage join, run the applicable lines of `scripts/kit/kit-upgrade.ts` by hand, including the ignored-file preview (add `--allow-unrelated-histories` for the join) and `LICENSE` lines.
+For a token pin, conflict, lock-ranges resume, or independent-lineage join, follow the applicable
+lines in `scripts/kit/kit-upgrade.ts` by hand, including the preview and `LICENSE` restore. Add
+`--allow-unrelated-histories` for a join.
 
-`bun run kit-upgrade -- --check` prints notices and the cached `upstream/main` pending range (commits, Kit merges, CHANGELOG pointer); no fetch or write.
-For pins predating the script, use the manual block at that pin. An older script stopped by commitlint needs `git commit -m 'chore(kit): merge Kit'`, then the scan refresh and `zero-edit`.
+`bun run kit-upgrade -- --check` prints notices and the cached `upstream/main` range (commits,
+Kit merges, CHANGELOG pointer), without fetching or writing. At pins predating the script use
+the manual block at that pin. If commitlint stops an older script, use
+`git commit -m 'chore(kit): merge Kit'`, then refresh the scan and run `zero-edit`.
 
-A range that sets a new pin of `actions/create-github-app-token` stops before the merge. Establish the effective `CI_APP_ID` mode using [CI App setup](./ci-app-setup.md#trust-and-setup):
-verified absence permits the inactive, separately authorized manual-merge path; a nonempty value requires the installed App's Client ID, valid authorization configuration and a successful mint established through a separately authorized exercise.
-A missing key or unknown state stops. Then run the script's merge lines by hand. Neither path waives review, local gates or CI.
+For a new `actions/create-github-app-token` pin, establish `CI_APP_ID` mode
+([CI App setup](./ci-app-setup.md#trust-and-setup)) before running the merge lines. Verified
+absence permits the separately authorized manual-merge path; a nonempty value requires the
+installed App's Client ID, valid authorization and a successful mint in a separately authorized
+exercise. A missing key or unknown state stops. Review, local gates and CI still apply.
 
-After a conflict, resolve by hand any rename that crosses an omitted Kit App's prefix, without discarding a Product edit.
-Then remove only the tracked or conflicted entries under omitted prefixes, leaving ignored files in place, and drop the entries of retired Apps from `config/product/omitted-kit-apps.json`.
-Delete an emptied declaration.
-Stage resolutions, set the inheritance marker to the merged tip, and run the remaining lines by hand; the declaration change and the marker update land in the same merge commit.
-In a merge `lock-ranges:check` reads the staged tree; else it scans the working lock and probes committed `HEAD`. No offline cache fails it.
+Resolve renames across omitted prefixes by hand, preserving Product edits. Remove only tracked
+or conflicted entries under omitted prefixes. Drop retired Apps from `config/product/omitted-kit-apps.json`
+and delete an empty declaration. Stage the resolutions and the marker for the merged tip, then run
+the remaining lines by hand. The declaration and marker update land in the same merge commit.
 
-If `lock-ranges:check` fails, the merge is still open (no merge commit yet). Each finding names its workspace; resume by owner:
+`lock-ranges:check` reads the staged tree in a merge; otherwise it reads the working lock and
+probes `HEAD`. A missing offline cache fails it. Resume findings by workspace owner:
 
 ```bash
 # Product workspace (apps/<product>-*): bun update rewrites that package.json too, so stage both.
@@ -655,14 +666,33 @@ unset LOCK_RANGES_ROOT LOCK_PROVENANCE_ROOT && git add bun.lock config/product/i
 # Then the conditional Product scan refresh and final zero-edit from scripts/kit/kit-upgrade.ts.
 ```
 
-If conflict in a **kit zone**, restore the Kit version and move the Product change to a Product path / design override, **except** the bounded `.github/dependabot.yml` customization: preserve the Product scan and regenerate it after the upgrade merge as above. A conflict on that customization does not justify restoring the legacy root scan.
-For a declared omitted Kit App, follow the omission recovery rule above instead of restoring the Kit version.
+For Kit-zone conflicts, restore Kit bytes and move Product changes to a Product path or design
+override. Apply the omission rules above instead of restoring omitted Apps. Preserve the Product
+scan in a `.github/dependabot.yml` conflict; do not restore the legacy scan. After the merge and
+marker commit, regenerate it with the inherited generator, commit any refresh through normal
+hooks, then run `zero-edit` and local gates before pushing ([configuration](#product-dependabot-configuration)).
 
-Root `LICENSE` is not a kit zone ([Zones](#zones)). After opening the merge, the script restores its pre-merge `HEAD` presence and bytes; on unresolved conflicts it stops first, so restore them yourself, also on a `LICENSE` conflict. A change of Product terms is its own reviewed commit, never part of a Kit merge.
+Root `LICENSE` is not a Kit zone. On conflicts, restore its pre-merge `HEAD` presence and bytes
+by hand. Changes to Product terms need their own reviewed commit. Review the full shared `bun.lock`:
+taking the Kit lock wholesale may erase or re-resolve Product dependencies.
 
-The bounded `.github/dependabot.yml` customization is the other deliberate content difference: preserve the Product scan through conflict resolution. After the upgrade merge and marker are committed, regenerate with the inherited generator, stage and commit any refresh through ordinary hooks, then run the final zero-edit and applicable local gates before any push ([configuration and migration limits](#product-dependabot-configuration)). The shared `bun.lock` is always reviewed in full; taking the Kit lock wholesale can erase or re-resolve Product dependencies and is not a safe conflict-resolution recipe.
+If the Product build breaks after an upgrade, fix Product code or contribute the fix in Kit first.
 
-If product build breaks after pull → fix product code or contribute a kit fix **in kit first**.
+---
+
+## Inherited code-scanning alerts
+
+On upgrade, an alert on a [Kit-owned path](#zones) whose contents match `upstreamCommit` in
+`config/product/inheritance.json` is **inherited**. The Product fixes alerts on its own paths.
+
+1. Keep the Kit file and the check unchanged. Do not edit the file, add a zero-edit exception,
+   dismiss the alert to pass the check, or exclude paths, reduce queries, lower failure thresholds
+   or disable analysis. A failed check still blocks `merge-on-green`.
+2. Escalate privately to Kit maintainers via [SECURITY.md](../../SECURITY.md): provide the rule,
+   Kit path and `upstreamCommit`. Do not report the alert in public or include exploit details.
+3. Track the fix with the Kit maintainers. Once they merge it, take it with `bun run kit-upgrade`.
+4. After the upgrade merges, confirm scanning on the Product's default branch shows the alert
+   fixed. If it is still open, escalate back to the Kit maintainers.
 
 ---
 

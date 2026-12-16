@@ -1,8 +1,13 @@
+import { onlineManager } from '@tanstack/react-query'
 import { RouterProvider } from '@tanstack/react-router'
-import { act, fireEvent, screen } from '@testing-library/react'
-import { expect, it, vi } from 'vitest'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
+import { afterEach, expect, it, vi } from 'vitest'
+import * as api from '../lib/api'
 import { apiFetch, HttpError } from '../lib/api'
-import { meQueryKey } from '../lib/auth'
+import { meQueryKey, useMe } from '../lib/auth'
+import { configureImpersonation } from '../lib/impersonation'
+import { useCreateNote, useDeleteNote } from '../lib/notes'
+import { createAppQueryClient } from '../lib/query-client'
 import { fr } from '../messages/fr'
 import { routeTree } from '../routeTree'
 import { createMe } from '../test/factories'
@@ -14,6 +19,229 @@ vi.mock(import('../lib/api'), async (importOriginal) => ({
   ...(await importOriginal()),
   apiFetch: vi.fn(),
 }))
+
+afterEach(() => onlineManager.setOnline(true))
+
+function SessionAwarePalette() {
+  const me = useMe()
+  return me.isError ? (
+    <p>Session error</p>
+  ) : (
+    <ShellCommandPalette mode="app" delegated={false} onNavigate={vi.fn()} />
+  )
+}
+
+function MutationButtons() {
+  const create = useCreateNote()
+  const remove = useDeleteNote()
+  return (
+    <>
+      <button type="button" onClick={() => create.mutate({ title: 'New', body: 'body' })}>
+        Create
+      </button>
+      <button type="button" onClick={() => remove.mutate('old')}>
+        Delete
+      </button>
+    </>
+  )
+}
+
+it('rechecks the session before using warm notes and does not expose a changed principal’s notes', async () => {
+  vi.useFakeTimers()
+  const queryClient = createTestQueryClient()
+  queryClient.setQueryData(meQueryKey, createMe())
+  vi.mocked(apiFetch).mockImplementation(async (path) => {
+    if (path === '/api/me') return createMe({ subject: 'another-user' })
+    if (path === '/api/notes') return { notes: [{ id: 'old', title: 'Private old', body: 'body' }] }
+    throw new Error(`Unexpected request: ${path}`)
+  })
+  renderWithAppProviders(
+    <ShellCommandPalette mode="app" delegated={false} onNavigate={vi.fn()} />,
+    { queryClient },
+  )
+  fireEvent.click(screen.getByRole('button', { name: fr.paletteTitle }))
+  const input = screen.getByRole('combobox')
+  fireEvent.change(input, { target: { value: 'private' } })
+  await act(() => vi.advanceTimersByTimeAsync(200))
+  expect(screen.getByRole('option', { name: 'Private old' })).toBeInTheDocument()
+  fireEvent.change(input, { target: { value: 'old' } })
+  await act(() => vi.advanceTimersByTimeAsync(200))
+  expect(vi.mocked(apiFetch).mock.calls.filter(([path]) => path === '/api/me')).toHaveLength(1)
+  expect(screen.queryByRole('option', { name: 'Private old' })).not.toBeInTheDocument()
+})
+
+it('keeps the session and query after a transient warm check failure and retries', async () => {
+  vi.useFakeTimers()
+  const queryClient = createAppQueryClient()
+  queryClient.setQueryData(meQueryKey, createMe())
+  let checks = 0
+  vi.mocked(apiFetch).mockImplementation(async (path) => {
+    if (path === '/api/notes') return { notes: [{ id: 'a', title: 'Private note', body: 'body' }] }
+    if (++checks === 1) throw new HttpError(503)
+    return createMe()
+  })
+  renderWithAppProviders(<SessionAwarePalette />, { queryClient })
+  fireEvent.click(screen.getByRole('button', { name: fr.paletteTitle }))
+  const input = screen.getByRole('combobox')
+  fireEvent.change(input, { target: { value: 'private' } })
+  await act(() => vi.advanceTimersByTimeAsync(200))
+  fireEvent.change(input, { target: { value: 'note' } })
+  await act(() => vi.advanceTimersByTimeAsync(200))
+  expect(queryClient.getQueryState(meQueryKey)?.status).toBe('success')
+  expect(screen.queryByText('Session error')).not.toBeInTheDocument()
+  expect(input).toHaveValue('note')
+  expect(screen.getByRole('status')).toHaveTextContent(fr.loadFailed)
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: fr.retry })))
+  expect(screen.getByRole('option', { name: 'Private note' })).toBeInTheDocument()
+  expect(vi.mocked(apiFetch).mock.calls.filter(([path]) => path === '/api/notes')).toHaveLength(1)
+})
+
+it.each(['supersede', 'escape'] as const)(
+  'aborts a warm check on %s without changing the session',
+  async (action) => {
+    vi.useFakeTimers()
+    const queryClient = createAppQueryClient()
+    queryClient.setQueryData(meQueryKey, createMe())
+    let checkSignal: AbortSignal | undefined
+    vi.mocked(apiFetch).mockImplementation((path, options) => {
+      if (path === '/api/notes')
+        return Promise.resolve({ notes: [{ id: 'a', title: 'Private note', body: 'body' }] })
+      checkSignal = options?.signal ?? undefined
+      return new Promise(() => {})
+    })
+    renderWithAppProviders(
+      <ShellCommandPalette mode="app" delegated={false} onNavigate={vi.fn()} />,
+      { queryClient },
+    )
+    fireEvent.click(screen.getByRole('button', { name: fr.paletteTitle }))
+    const input = screen.getByRole('combobox')
+    fireEvent.change(input, { target: { value: 'private' } })
+    await act(() => vi.advanceTimersByTimeAsync(200))
+    fireEvent.change(input, { target: { value: 'note' } })
+    await act(() => vi.advanceTimersByTimeAsync(200))
+    expect(checkSignal?.aborted).toBe(false)
+    if (action === 'escape') fireEvent.keyDown(input, { key: 'Escape' })
+    else fireEvent.change(input, { target: { value: 'other' } })
+    expect(checkSignal?.aborted).toBe(true)
+    expect(queryClient.getQueryState(meQueryKey)?.status).toBe('success')
+  },
+)
+
+it('does not cancel a concurrent shared session read during a warm check', async () => {
+  vi.useFakeTimers()
+  const queryClient = createTestQueryClient()
+  queryClient.setQueryData(meQueryKey, createMe())
+  let sharedSignal: AbortSignal | undefined
+  void queryClient
+    .fetchQuery({
+      queryKey: meQueryKey,
+      queryFn: ({ signal }) => {
+        sharedSignal = signal
+        return new Promise(() => {})
+      },
+    })
+    .catch(() => {})
+  vi.mocked(apiFetch).mockImplementation(async (path) =>
+    path === '/api/me' ? createMe() : { notes: [{ id: 'a', title: 'Private note', body: 'body' }] },
+  )
+  renderWithAppProviders(
+    <ShellCommandPalette mode="app" delegated={false} onNavigate={vi.fn()} />,
+    { queryClient },
+  )
+  fireEvent.click(screen.getByRole('button', { name: fr.paletteTitle }))
+  const input = screen.getByRole('combobox')
+  fireEvent.change(input, { target: { value: 'private' } })
+  await act(() => vi.advanceTimersByTimeAsync(200))
+  fireEvent.change(input, { target: { value: 'note' } })
+  await act(() => vi.advanceTimersByTimeAsync(200))
+  expect(screen.getByRole('option', { name: 'Private note' })).toBeInTheDocument()
+  expect(sharedSignal?.aborted).toBe(false)
+})
+
+it('rejects warm notes when the current principal changes during the check', async () => {
+  vi.useFakeTimers()
+  const queryClient = createAppQueryClient()
+  queryClient.setQueryData(meQueryKey, createMe())
+  let finishCheck!: (value: unknown) => void
+  vi.mocked(apiFetch).mockImplementation((path) => {
+    if (path === '/api/notes')
+      return Promise.resolve({ notes: [{ id: 'a', title: 'Private note', body: 'body' }] })
+    return new Promise((resolve) => {
+      finishCheck = resolve
+    })
+  })
+  renderWithAppProviders(
+    <ShellCommandPalette mode="app" delegated={false} onNavigate={vi.fn()} />,
+    { queryClient },
+  )
+  fireEvent.click(screen.getByRole('button', { name: fr.paletteTitle }))
+  const input = screen.getByRole('combobox')
+  fireEvent.change(input, { target: { value: 'private' } })
+  await act(() => vi.advanceTimersByTimeAsync(200))
+  fireEvent.change(input, { target: { value: 'note' } })
+  await act(() => vi.advanceTimersByTimeAsync(200))
+  queryClient.setQueryData(meQueryKey, createMe({ subject: 'another-user' }))
+  await act(async () => finishCheck(createMe()))
+  expect(screen.queryByRole('option', { name: 'Private note' })).not.toBeInTheDocument()
+  expect(queryClient.getQueryData(meQueryKey)).toBeUndefined()
+})
+
+it('offers retry on the first offline search', async () => {
+  vi.useFakeTimers()
+  onlineManager.setOnline(false)
+  vi.mocked(apiFetch)
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce({ notes: [{ id: 'a', title: 'Online note', body: 'body' }] })
+  renderWithAppProviders(<ShellCommandPalette mode="app" delegated={false} onNavigate={vi.fn()} />)
+  fireEvent.click(screen.getByRole('button', { name: fr.paletteTitle }))
+  fireEvent.change(screen.getByRole('combobox'), { target: { value: 'note' } })
+  await act(() => vi.advanceTimersByTimeAsync(200))
+  expect(screen.getByRole('button', { name: fr.retry })).toBeInTheDocument()
+  onlineManager.setOnline(true)
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: fr.retry })))
+  expect(screen.getByRole('option', { name: 'Online note' })).toBeInTheDocument()
+})
+
+it.each(['Create', 'Delete'] as const)(
+  'does not reuse a pre-mutation download that finishes after %s',
+  async (action) => {
+    vi.useFakeTimers()
+    let finishOld!: (value: unknown) => void
+    let notesRequests = 0
+    vi.mocked(apiFetch).mockImplementation((path, options) => {
+      if (options?.method) return Promise.resolve({})
+      if (path === '/api/notes') {
+        notesRequests++
+        if (notesRequests === 1)
+          return new Promise((resolve) => {
+            finishOld = resolve
+          })
+        return Promise.resolve({ notes: [{ id: 'new', title: 'Fresh note', body: 'body' }] })
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+    const queryClient = createTestQueryClient()
+    renderWithAppProviders(
+      <>
+        <MutationButtons />
+        <ShellCommandPalette mode="app" delegated={false} onNavigate={vi.fn()} />
+      </>,
+      { queryClient },
+    )
+    fireEvent.click(screen.getByRole('button', { name: fr.paletteTitle }))
+    const input = screen.getByRole('combobox')
+    fireEvent.change(input, { target: { value: 'note' } })
+    await act(() => vi.advanceTimersByTimeAsync(200))
+    await act(async () =>
+      fireEvent.click(screen.getByRole('button', { name: action, hidden: true })),
+    )
+    await act(async () => finishOld({ notes: [{ id: 'old', title: 'Stale note', body: 'body' }] }))
+    fireEvent.change(input, { target: { value: 'fresh' } })
+    await act(() => vi.advanceTimersByTimeAsync(200))
+    expect(screen.getByRole('option', { name: 'Fresh note' })).toBeInTheDocument()
+    expect(notesRequests).toBe(2)
+  },
+)
 
 it('registers navigation and cancelable notes search, and passes the result href to routing', async () => {
   vi.useFakeTimers()
@@ -96,6 +324,82 @@ it('reveals the same note again after filtering it out without leaving Notes', a
   vi.mocked(apiFetch).mockReset()
 })
 
+it('reuses notes while open, then refreshes after invalidation and reopening', async () => {
+  vi.useFakeTimers()
+  const responses = [
+    { notes: [{ id: 'a', title: 'First note', body: 'Agenda', createdAt: 1 }] },
+    { notes: [{ id: 'b', title: 'Updated note', body: 'Agenda', createdAt: 2 }] },
+    { notes: [{ id: 'c', title: 'Reopened note', body: 'Agenda', createdAt: 3 }] },
+  ]
+  vi.mocked(apiFetch).mockImplementation(async (path) =>
+    path === '/api/me' ? createMe() : responses.shift(),
+  )
+  const queryClient = createTestQueryClient()
+  queryClient.setQueryData(meQueryKey, createMe())
+  renderWithAppProviders(
+    <ShellCommandPalette mode="app" delegated={false} onNavigate={vi.fn()} />,
+    { queryClient },
+  )
+  fireEvent.click(screen.getByRole('button', { name: fr.paletteTitle }))
+  let input = screen.getByRole('combobox', { name: fr.palettePlaceholder })
+
+  async function search(value: string) {
+    fireEvent.change(input, { target: { value } })
+    await act(() => vi.advanceTimersByTimeAsync(200))
+  }
+
+  await search('agenda')
+  const firstHref = screen.getByRole('option', { name: 'First note' }).getAttribute('href')
+  await search('first')
+  expect(screen.getByRole('option', { name: 'First note' }).getAttribute('href')).not.toBe(
+    firstHref,
+  )
+  await search('agenda')
+  expect(screen.getByRole('option', { name: 'First note' })).toBeInTheDocument()
+  expect(vi.mocked(apiFetch).mock.calls.filter(([path]) => path === '/api/notes')).toHaveLength(1)
+  expect(vi.mocked(apiFetch).mock.calls.filter(([path]) => path === '/api/me')).toHaveLength(2)
+
+  await act(() => queryClient.invalidateQueries({ queryKey: ['notes'] }))
+  await search('updated')
+  expect(screen.getByRole('option', { name: 'Updated note' })).toBeInTheDocument()
+  expect(vi.mocked(apiFetch).mock.calls.filter(([path]) => path === '/api/notes')).toHaveLength(2)
+
+  fireEvent.keyDown(input, { key: 'Escape' })
+  await act(() => vi.advanceTimersByTimeAsync(32))
+  fireEvent.click(screen.getByRole('button', { name: fr.paletteTitle }))
+  input = screen.getByRole('combobox', { name: fr.palettePlaceholder })
+  await search('agenda')
+  expect(screen.getByRole('option', { name: 'Reopened note' })).toBeInTheDocument()
+  expect(screen.queryByRole('option', { name: 'Updated note' })).not.toBeInTheDocument()
+  expect(vi.mocked(apiFetch).mock.calls.filter(([path]) => path === '/api/notes')).toHaveLength(3)
+})
+
+it('cancels obsolete downloads and retries a failed search', async () => {
+  vi.useFakeTimers()
+  let cancelledSignal: AbortSignal | undefined
+  vi.mocked(apiFetch)
+    .mockImplementationOnce((_path, options) => {
+      cancelledSignal = options?.signal ?? undefined
+      return new Promise(() => {})
+    })
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce({
+      notes: [{ id: 'a', title: 'Recovered', body: 'second', createdAt: 1 }],
+    })
+  renderWithAppProviders(<ShellCommandPalette mode="app" delegated={false} onNavigate={vi.fn()} />)
+  fireEvent.click(screen.getByRole('button', { name: fr.paletteTitle }))
+  const input = screen.getByRole('combobox', { name: fr.palettePlaceholder })
+  fireEvent.change(input, { target: { value: 'first' } })
+  await act(() => vi.advanceTimersByTimeAsync(200))
+  fireEvent.change(input, { target: { value: 'second' } })
+  expect(cancelledSignal?.aborted).toBe(true)
+  await act(() => vi.advanceTimersByTimeAsync(200))
+  expect(screen.getByRole('status')).toHaveTextContent(fr.loadFailed)
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: fr.retry })))
+  expect(screen.getByRole('option', { name: 'Recovered' })).toBeInTheDocument()
+  expect(apiFetch).toHaveBeenCalledTimes(3)
+})
+
 it('does not register notes in the delegated shell', async () => {
   vi.useFakeTimers()
   vi.mocked(apiFetch).mockClear()
@@ -111,7 +415,7 @@ it('does not register notes in the delegated shell', async () => {
 it('clears the cached principal on a protected notes search 401', async () => {
   vi.useFakeTimers()
   vi.mocked(apiFetch).mockRejectedValueOnce(new HttpError(401))
-  const queryClient = createTestQueryClient()
+  const queryClient = createAppQueryClient()
   queryClient.setQueryData(meQueryKey, { subject: 'signed-in-user' })
   renderWithAppProviders(
     <ShellCommandPalette mode="app" delegated={false} onNavigate={vi.fn()} />,
@@ -122,4 +426,39 @@ it('clears the cached principal on a protected notes search 401', async () => {
   await act(() => vi.advanceTimersByTimeAsync(200))
   expect(queryClient.getQueryData(meQueryKey)).toBeUndefined()
   expect(screen.getByRole('status')).toHaveTextContent(fr.loadFailed)
+})
+
+it('goes to login after a confirmed warm 401 despite cancellation and later 503s', async () => {
+  const queryClient = createAppQueryClient()
+  queryClient.setQueryData(meQueryKey, createMe())
+  const router = createTestRouter(routeTree, '/app/notes', queryClient)
+  let identityReads = 0
+  vi.mocked(apiFetch).mockImplementation(async (path) => {
+    if (path === '/api/me') throw new HttpError(++identityReads === 1 ? 401 : 503)
+    if (path === '/api/notes')
+      return { notes: [{ id: 'a', title: 'Private note', body: 'body', createdAt: 1 }] }
+    if (path === '/health') return { ok: true, requestId: 'r' }
+    throw new Error(`Unexpected request: ${path}`)
+  })
+  configureImpersonation(queryClient, () => router.invalidate())
+  await router.load()
+  renderWithAppProviders(<RouterProvider router={router} />, { queryClient })
+  await screen.findByRole('row', { name: /Private note/ })
+  fireEvent.click(screen.getByRole('button', { name: fr.paletteTitle }))
+  const input = screen.getByRole('combobox')
+  fireEvent.change(input, { target: { value: 'private' } })
+  await screen.findByRole('option', { name: 'Private note' })
+  const recordLoss = api.recordIdentityLoss
+  const lossSpy = vi.spyOn(api, 'recordIdentityLoss').mockImplementation((error) => {
+    recordLoss(error)
+    fireEvent.keyDown(input, { key: 'Escape' })
+  })
+  fireEvent.change(input, { target: { value: 'note' } })
+  await waitFor(() => expect(router.state.location.pathname).toBe('/login'))
+  expect(lossSpy).toHaveBeenCalledOnce()
+  lossSpy.mockRestore()
+  expect(queryClient.getQueryData(meQueryKey)).toBeUndefined()
+  expect(queryClient.getQueriesData({ queryKey: ['notes'] })).toEqual([])
+  expect(screen.queryByText('Private note')).not.toBeInTheDocument()
+  expect(identityReads).toBeGreaterThanOrEqual(1)
 })
