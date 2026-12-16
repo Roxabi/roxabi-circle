@@ -245,18 +245,18 @@ describe('formatDigestMessage', () => {
     const [hit] = parseTrendingHtml(
       `<article class="Box-row">
         <h2><a href="/example/sample_repo">example / sample_repo</a></h2>
-        <p class="col-9">C++ &amp; Python, *notes* [alpha] &lt;draft&gt; &amp;lt; and \\ paths.</p>
+        <p class="col-9">C++ &amp; Python, *notes* [alpha] &lt;draft&gt; &amp;lt; dev&#39;s \\ paths &copy;.</p>
         <span itemprop="programmingLanguage">C++ [preview]</span>
       </article>`,
       'daily',
     )
     if (!hit) throw new Error('Expected the sample trending repository')
-    expect(hit.desc).toBe('C++ & Python, *notes* [alpha] <draft> &lt; and \\ paths.')
+    expect(hit.desc).toBe("C++ & Python, *notes* [alpha] <draft> &lt; dev's \\ paths &copy;.")
     const body = formatDigestMessage([repo({ ...hit, bucket: 'other' })], '22 août 2026')
     expect(body).toContain(String.raw`**OSS** · **example/sample\_repo** ·`)
     expect(body).toContain('\n<https://github.com/example/sample_repo>\n')
     expect(body).toContain(
-      String.raw`C++ & Python, \*notes\* \[alpha\] \<draft\> &lt; and \\ paths. **Quand :**`,
+      String.raw`C++ & Python, \*notes\* \[alpha\] \<draft\> &lt; dev's \\ paths &copy;. **Quand :**`,
     )
     expect(body).toContain(String.raw`**Contexte :** C++ \[preview\] · 80 j · 2k ★.`)
   })

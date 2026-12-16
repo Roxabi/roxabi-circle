@@ -249,7 +249,7 @@ const HTML_ENTITIES: Record<string, string> = {
 }
 
 function decodeHtml(s: string): string {
-  return s.replace(/&(?:amp|lt|gt|quot|#39|nbsp);/g, (entity) => HTML_ENTITIES[entity] ?? entity)
+  return s.replace(/&(?:[a-z]+|#\d+);/g, (entity) => HTML_ENTITIES[entity] ?? entity)
 }
 
 export function clip(s: string, n: number): string {
