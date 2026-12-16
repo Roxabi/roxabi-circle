@@ -124,7 +124,6 @@ export async function verifyConfigCliCases(
     return {
       ...r,
       outputs,
-      configured,
       calls: readFileSync(log, 'utf8'),
       data: configured ? readFileSync(file) : null,
       setup: guard(setup.if!, configured),
@@ -158,7 +157,8 @@ export async function verifyConfigCliCases(
         ] as const) {
           const r = preflight('{}', SHA, branch, { [key]: tree(sha, []) })
           assert.deepEqual([r.status, r.outputs, r.setup, r.verify], [0, '', false, false])
-          assert.match(r.stdout, new RegExp(`::notice.*deploy/${branch}`))
+          const notice = `::notice title=Deploy verify: no config::deploy/${branch} `
+          assert.ok(r.stdout.startsWith(notice), r.stdout)
           assert.doesNotMatch(r.calls, /blobs\//)
         }
       }
@@ -236,37 +236,38 @@ export async function verifyConfigCliCases(
     await check(
       'preflight bytes feed the CLI at deploy SHA for both branches and pin modes',
       () => {
-        for (const [branch, deploySha, url, other, timeout, localTimeout] of [
-          ['main', SHA, API, WEB, 7, undefined],
-          ['staging', 'b'.repeat(40), WEB, API, undefined, 7],
-        ] as const) {
+        const cases = {
+          main: { deploySha: SHA, url: API, other: WEB, timeout: 7 },
+          staging: { deploySha: 'b'.repeat(40), url: WEB, other: API, timeout: undefined },
+        }
+        for (const [branch, { deploySha, url, other, timeout }] of Object.entries(cases)) {
           const content = JSON.stringify({ timeoutMinutes: timeout, targets: { [branch]: [url] } })
-          for (const [expected, pin] of [
-            [deploySha, ''],
-            [NEXT, NEXT],
-          ] as const) {
+          const modes = [
+            { expected: deploySha, pin: '', target: `deploy/${branch}`, origin: 'promotion at ' },
+            { expected: NEXT, pin: NEXT, target: 'pinned', origin: 'now — until ' },
+          ]
+          for (const { expected, pin, target, origin } of modes) {
             health(url, { body: { versionTag: expected } })
             const r = preflight(content, deploySha, branch)
             assert.equal(r.status, 0, r.stderr)
-            assert.equal(r.outputs, 'configured=true\n')
-            assert.equal(r.setup, true)
-            assert.equal(r.verify, true)
+            assert.deepEqual([r.outputs, r.setup, r.verify], ['configured=true\n', true, true])
             assert.deepEqual(r.data, Buffer.from(content))
-            assert.match(r.calls, new RegExp(`api ${prefix}/commits/${deploySha}\\n`))
-            assert.ok(!r.calls.includes(`${prefix}/commits/${NEXT}`))
-            assert.equal(r.calls.trim().split('\n').length, 5)
+            const calls = r.calls.trimEnd().split('\n')
+            assert.deepEqual([calls[0], calls.length], [`api ${prefix}/commits/${deploySha}`, 5])
+            assert.ok(!calls.includes(`api ${prefix}/commits/${NEXT}`))
             const cli = runCli(r.data!, {
               SOURCE_BRANCH: branch,
               DEPLOY_SHA: deploySha,
               EXPECTED_SHA: pin,
               STUB_LOCAL_CONFIG: JSON.stringify({
-                timeoutMinutes: localTimeout,
+                timeoutMinutes: timeout === undefined ? 7 : undefined,
                 targets: { [branch]: [other] },
               }),
             })
             assert.equal(cli.code, 0, cli.stderr)
             assert.equal(cli.outputs, 'verdict=served\nalert=false\n')
-            assert.match(cli.stdout, new RegExp(`${timeout ?? 20} min from (now|promotion)`))
+            const timing = `deploy-verify: expecting ${expected} (${target}) on 1 target(s), ${timeout ?? 20} min from ${origin}`
+            assert.ok(cli.stdout.startsWith(timing) || cli.stdout.includes(`\n${timing}`))
             assert.ok(cli.calls.includes(`--url ${url}\n`))
             assert.ok(!cli.calls.includes(`--url ${other}\n`))
             assert.doesNotMatch(cli.calls, /git\/(commits|trees|blobs)\//)
