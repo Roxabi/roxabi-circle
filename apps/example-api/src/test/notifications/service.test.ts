@@ -142,7 +142,7 @@ describe('notification app service', () => {
     }
   })
 
-  it('continues sibling admissions after a postcommit failure and does not readmit duplicates', async () => {
+  it('reports the interrupted handoff after commit and does not readmit duplicates', async () => {
     const { db } = createSeededTenancyDb()
     await enableTasks(db)
     for (const channel of ['email', 'slack']) {
@@ -154,15 +154,17 @@ describe('notification app service', () => {
       )
     }
     const recording = createRecordingNotificationRuntime()
+    let committedAtHandoff = 0
     const service = createAppNotificationService(db, {
       ...recording.runtime,
-      async ensureDeliveryAdmission(ref) {
-        await recording.runtime.ensureDeliveryAdmission(ref)
-        expect(await db.select().from(kitNotificationDeliveries)).toHaveLength(2)
-        if (recording.admissions.length === 1) throw new Error('private failure')
+      async admitDeliveries(refs) {
+        committedAtHandoff = (await db.select().from(kitNotificationDeliveries)).length
+        await recording.runtime.admitDeliveries(refs)
+        return refs.slice(0, 1)
       },
     })
     const result = await service.notify({ ...task, userIds: [owner] })
+    expect(committedAtHandoff).toBe(2)
     expect(result.createdNotificationIds).toHaveLength(1)
     expect(result.createdDeliveries).toHaveLength(2)
     expect(recording.admissions).toEqual(result.createdDeliveries)

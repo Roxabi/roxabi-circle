@@ -99,6 +99,16 @@ export async function filterMemberUserIds(db: Db, orgId: string, userIds: string
   return rows.map((row) => row.userId)
 }
 
+/** Membership roles for the requested users in one organization, bounded by the D1 bind limit. */
+export async function listMembershipRoles(db: Db, orgId: string, userIds: readonly string[]) {
+  return mapInChunks(userIds, D1_IN_ARRAY_CHUNK, (chunk) =>
+    db
+      .select({ userId: baMember.userId, role: baMember.role })
+      .from(baMember)
+      .where(and(eq(baMember.organizationId, orgId), inArray(baMember.userId, chunk))),
+  )
+}
+
 /** Batch members across orgs (avoids N+1 when scoping staff admin directory). */
 export async function listMembersInOrgs(db: Db, orgIds: string[]) {
   if (orgIds.length === 0) return []

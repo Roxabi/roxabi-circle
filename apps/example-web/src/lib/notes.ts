@@ -22,6 +22,7 @@ export function useCreateNote() {
     mutationFn: (input: { title: string; body: string }) =>
       apiFetch('/api/notes', { method: 'POST', body: JSON.stringify(input) }),
     onSuccess: async () => {
+      await qc.cancelQueries({ queryKey: ['notes', 'palette'] })
       await qc.invalidateQueries({ queryKey: notesQueryKey })
     },
   })
@@ -32,6 +33,7 @@ export function useDeleteNote() {
   return useMutation({
     mutationFn: (id: string) => apiFetch(`/api/notes/${id}`, { method: 'DELETE' }),
     onSuccess: async () => {
+      await qc.cancelQueries({ queryKey: ['notes', 'palette'] })
       await qc.invalidateQueries({ queryKey: notesQueryKey })
     },
   })

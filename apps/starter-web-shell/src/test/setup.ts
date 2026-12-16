@@ -1,6 +1,9 @@
 import '@testing-library/jest-dom/vitest'
-import { cleanup } from '@testing-library/react'
+import { cleanup, configure } from '@testing-library/react'
 import { afterEach, vi } from 'vitest'
+import { domTestingLibraryConfig } from '../../../../packages/config/vitest-dom.mts'
+
+configure(domTestingLibraryConfig)
 
 afterEach(() => {
   cleanup()

@@ -59,7 +59,7 @@ function registryFailure(name: string, status: number | undefined, variable: str
 }
 
 async function getPackument(name: string, row: Row, registry: Registry, fetch: Fetch) {
-  const url = `${registry.url}${name.replace('/', '%2f')}`
+  const url = `${registry.url}${name.replaceAll('/', '%2f')}`
   let result = await requestPackument(url, registry, fetch)
   const { status } = result
   if (

@@ -293,7 +293,8 @@ async function scan(carried: string[], cwd: string) {
   async function search(pattern: string, paths: string[], framed: boolean) {
     if (!executable) throw new Error(`Executable not found in $PATH: ${tool}`)
     const operands = files === undefined ? paths : ['--', ...paths]
-    const framing = framed ? [tool === 'rg' ? '--null' : '-Z'] : []
+    // On macOS grep, -Z means decompress, not a NUL after the filename.
+    const framing = framed ? ['--null'] : []
     const child = Bun.spawn([executable, ...framing, ...baseArgs, pattern, ...operands], {
       stdin: 'ignore',
       stdout: 'pipe',

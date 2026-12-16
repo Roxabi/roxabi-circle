@@ -1,8 +1,11 @@
 import { prettyJSON } from 'hono/pretty-json'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import * as z from 'zod'
 import { createToolCatalogue, toolRefusal } from '../index'
 import { fixture } from './oauth-fixture.test-support'
+
+// The in-memory fixture does not need the Workers KV write window.
+vi.mock('./grant-write-window', () => ({ waitForGrantWriteWindow: async () => {} }))
 
 const catalogue = createToolCatalogue([
   {

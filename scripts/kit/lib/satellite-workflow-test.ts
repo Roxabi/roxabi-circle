@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { data, Evaluator, Lexer, Parser } from '@actions/expressions'
+import { deployAlertCases } from './deploy-verify-alert-test'
 import { run, type SelfTestSuite, tempDir } from './self-test'
 
 type Context = { [name: string]: string | boolean | Context }
@@ -118,19 +119,34 @@ export async function verifyWorkflowCases(
   root: string,
   check: (name: string, body: () => void) => Promise<void>,
 ) {
-  type Step = { run?: string }
-  const { jobs } = workflow(root, 'deploy-verify') as {
+  type Step = {
+    id?: string
+    if?: string
+    run?: string
+    uses?: string
+    env?: Record<string, string>
+    with?: Record<string, string>
+  }
+  const { jobs: caller } = workflow(root, 'deploy-verify') as {
     jobs: {
       evaluated: { steps: Step[] }
-      verify: { if: string; strategy: { matrix: { branch: string } }; steps: Step[] }
+      verify: { if: string; strategy: { matrix: { branch: string } }; uses: string }
     }
   }
+  assert.equal(caller.verify.uses, './.github/workflows/deploy-verify-branch.yml')
+  const { jobs: branch } = workflow(root, 'deploy-verify-branch') as {
+    jobs: {
+      verify: { steps: Step[]; outputs: Record<string, string> }
+      alert: { concurrency: { group: string }; steps: Step[] }
+    }
+  }
+  const jobs = { evaluated: caller.evaluated, ...branch }
   const tmp = tempDir('verify-workflow-')
   const log = join(tmp, 'calls.log')
   const outputs = join(tmp, 'github-output')
   const sha = 'c'.repeat(40)
 
-  function runStep(job: keyof typeof jobs, env: Record<string, string> = {}) {
+  function runStep(job: 'evaluated' | 'verify', env: Record<string, string> = {}) {
     const script = jobs[job].steps[0].run
     assert.ok(script, `${job} should start with the branch lookup`)
     writeFileSync(log, '')
@@ -143,6 +159,8 @@ export async function verifyWorkflowCases(
         GITHUB_REPOSITORY: 'example/product',
         GITHUB_OUTPUT: outputs,
         EVENT_NAME: 'workflow_run',
+        DEFAULT_BRANCH: 'trunk',
+        GITHUB_REF: 'refs/heads/trunk',
         GATE_RUN_ID: '41',
         GATE_RUN_ATTEMPT: '2',
         DISPATCH_BRANCH: 'main',
@@ -180,10 +198,10 @@ export async function verifyWorkflowCases(
         assert.equal(r.outputs, `branches=${expected}\n`)
         const branches = r.outputs.trim().slice('branches='.length)
         const context = { needs: { evaluated: { outputs: { branches } } } }
-        const allocate = workflowValue(jobs.verify.if, context) === 'true'
+        const allocate = workflowValue(caller.verify.if, context) === 'true'
         assert.equal(allocate, expected !== '[]')
         if (allocate) {
-          const matrix = workflowValue(jobs.verify.strategy.matrix.branch, context, true)
+          const matrix = workflowValue(caller.verify.strategy.matrix.branch, context, true)
           assert.deepEqual(JSON.parse(matrix), JSON.parse(expected))
         }
       }
@@ -217,9 +235,10 @@ export async function verifyWorkflowCases(
     })
 
     await check('workflow: dispatch checks only its chosen literal branch', () => {
+      const dispatch = (env = {}) =>
+        runStep('evaluated', { EVENT_NAME: 'workflow_dispatch', ...env })
       for (const branch of ['main', 'staging']) {
-        const r = runStep('evaluated', {
-          EVENT_NAME: 'workflow_dispatch',
+        const r = dispatch({
           DISPATCH_BRANCH: branch,
           STUB_MAIN: branch === 'main' ? '200' : '500',
           STUB_STAGING: branch === 'staging' ? '200' : '500',
@@ -228,16 +247,19 @@ export async function verifyWorkflowCases(
         assert.equal(r.outputs, `branches=["${branch}"]\n`)
         assert.deepEqual(r.requests, [`git/ref/heads/deploy/${branch}`])
       }
-      const missing = runStep('evaluated', { EVENT_NAME: 'workflow_dispatch' })
+      const missing = dispatch()
       assert.equal(missing.code, 0, missing.stdout)
       assert.equal(missing.outputs, 'branches=[]\n')
-      const invalid = runStep('evaluated', {
-        EVENT_NAME: 'workflow_dispatch',
-        DISPATCH_BRANCH: 'feature',
-      })
-      assert.equal(invalid.code, 1, invalid.stdout)
-      assert.equal(invalid.outputs, '')
-      assert.deepEqual(invalid.requests, [])
+      for (const [ref, target, reason] of [
+        ['refs/heads/staging', 'staging', /dispatch this workflow from the default branch/],
+        ['refs/heads/trunk', 'feature', /expected dispatch branch main or staging/],
+      ] as const) {
+        const refused = dispatch({ GITHUB_REF: ref, DISPATCH_BRANCH: target })
+        assert.equal(refused.code, 1, refused.stdout)
+        assert.match(refused.stdout, reason)
+        assert.equal(refused.outputs, '')
+        assert.deepEqual(refused.requests, [])
+      }
     })
 
     await check('workflow: verification re-reads the tip and only tolerates 404', () => {
@@ -254,6 +276,23 @@ export async function verifyWorkflowCases(
       assert.equal(invalid.code, 1, invalid.stdout)
       assert.equal(invalid.outputs, '')
     })
+
+    await check('workflow: tool, config and tag use distinct SHAs', () => {
+      const steps = jobs.verify.steps
+      const checkout = steps.find((s) => s.uses?.startsWith('actions/checkout@'))
+      const { DEPLOY_SHA, EXPECTED_SHA } = steps.find((s) => s.id === 'verify')?.env ?? {}
+      assert.ok(checkout?.with?.ref && DEPLOY_SHA && EXPECTED_SHA)
+      const github = { workflow_sha: 'a'.repeat(40) }
+      const inputs = { expected_sha: 'b'.repeat(40) }
+      const context = { github, inputs, steps: { deploy: { outputs: { sha } } } }
+      assert.equal(workflowValue(checkout.with.ref, context), github.workflow_sha)
+      assert.equal(workflowValue(DEPLOY_SHA, context), sha)
+      assert.equal(workflowValue(EXPECTED_SHA, context), inputs.expected_sha)
+    })
+
+    await check('workflow: alert handoff and retries do not need an artifact download', () =>
+      deployAlertCases(jobs.verify, jobs.alert, workflowValue),
+    )
   } finally {
     rmSync(tmp, { recursive: true, force: true })
   }

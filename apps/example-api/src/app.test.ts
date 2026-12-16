@@ -2,6 +2,7 @@ import type { BetterAuthEnvSlice } from '@kit/auth'
 import { assertRateLimit } from '@kit/auth/repos/rate-limit'
 import { baOrganization, rateLimitBuckets } from '@kit/auth/schema'
 import { createDb } from '@kit/db'
+import { evaluateReadiness, readinessResponse } from '@kit/health'
 import { eq } from 'drizzle-orm'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApp } from './app'
@@ -112,6 +113,33 @@ describe('createApp shipped entry — health & errors', () => {
     // A cache must not answer for the Worker version: the reference route forbids storing it.
     const res = await app.request('/health', {}, createMemoryEnv())
     expect(res.headers.get('cache-control')).toBe('no-store')
+  })
+
+  it('a live new deployment cannot reuse an observation from the previous deployment', async () => {
+    const app = createApp()
+    async function observe(tag: string) {
+      const env = createMemoryEnv({
+        CF_VERSION_METADATA: { id: tag, timestamp: '2026-01-01T00:00:00.000Z', tag },
+      })
+      const res = await app.request('/health', {}, env)
+      expect(res.status).toBe(200)
+      const { versionTag, ok } = (await res.json()) as { versionTag: string; ok: boolean }
+      return { version: versionTag, measuredAt: Date.parse('2026-01-01T00:01:00Z'), ok }
+    }
+    const previous = await observe('a'.repeat(40))
+    const current = await observe('b'.repeat(40))
+    const ready = (measurement: typeof current) =>
+      readinessResponse(
+        evaluateReadiness({
+          version: current.version,
+          now: current.measuredAt,
+          checks: [{ measurement, maxAgeMs: 120_000 }],
+        }),
+      )
+    const pending = ready(previous)
+    expect(pending.status).toBe(503)
+    expect(await pending.json()).toEqual({ ok: false })
+    expect(ready(current).status).toBe(200)
   })
 
   it('unknown route returns nested NOT_FOUND envelope', async () => {

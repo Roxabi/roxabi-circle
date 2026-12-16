@@ -1,9 +1,12 @@
 import '@testing-library/jest-dom/vitest'
-import { cleanup } from '@testing-library/react'
+import { cleanup, configure } from '@testing-library/react'
 import { aroundEach, vi } from 'vitest'
+import { domTestingLibraryConfig } from '../../../../packages/config/vitest-dom.mts'
 import { assertNoUnexpectedApiRequests } from './api-mock'
 import { clearTestQueryClients } from './query-client'
 import { beginRuntimeErrorCapture, finishRuntimeErrorCapture } from './runtime-errors'
+
+configure(domTestingLibraryConfig)
 
 aroundEach(async (runTest) => {
   const failures: unknown[] = []
